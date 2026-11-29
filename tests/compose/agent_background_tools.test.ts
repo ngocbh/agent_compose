@@ -25,3 +25,55 @@ test("background_tools loads as a bool, defaults to false, and changes the finge
     "`background_tools:` must be true or false",
   );
 });
+
+test("background_tools needs a steer_inbox whose events can be a Message", async () => {
+  await expect(loadFlow(chatLoop().replace("        steer_inbox: ${input.m}\n", ""))).rejects.toThrow(
+    "background_tools needs a steer_inbox",
+  );
+  await expect(loadFlow(chatLoop().replaceAll("Inbox(Message)", "Inbox(str)"))).rejects.toThrow(
+    "background_tools needs a steer_inbox whose events can be a Message, such as `Inbox(Message)`",
+  );
+  for (const element of ["Any", "Optional(Message)"]) {
+    await loadFlow(chatLoop().replaceAll("Inbox(Message)", `Inbox(${element})`));
+  }
+});
+
+/** A def `inner` whose agent sets `background_tools: true`, granted to the outer agent as a tool. */
+const GRANTED_FLOW_WITH_A_BACKGROUND_AGENT = `
+id: outer
+name: outer
+llm_config: {provider: openai, model: test-model}
+defs:
+  inner:
+    description: Work in the background.
+    input:
+      m: !Inbox(Message)
+    nodes:
+      work:
+        kind: agent
+        prompt: work
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !Optional(str)
+    output: \${work.output}
+nodes:
+  helper:
+    kind: agent
+    prompt: Help.
+    tools: [inner]
+    output: !Optional(str)
+output: \${helper.output}
+`;
+
+test("background_tools inside a flow granted as a tool is refused by name", async () => {
+  await expect(loadFlow(GRANTED_FLOW_WITH_A_BACKGROUND_AGENT)).rejects.toThrow(
+    "background_tools isn't supported in a flow granted as a tool",
+  );
+  // The def itself loads, and runs as a call.
+  const called = GRANTED_FLOW_WITH_A_BACKGROUND_AGENT.replace(
+    "    kind: agent\n    prompt: Help.\n    tools: [inner]\n    output: !Optional(str)\n",
+    "    kind: call\n    call: inner\n    input: {m: \"${input.m}\"}\n",
+  ).replace("nodes:\n  helper:", "input:\n  m: !Inbox(Message)\nnodes:\n  helper:");
+  await loadFlow(called);
+});
