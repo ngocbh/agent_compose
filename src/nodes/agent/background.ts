@@ -98,13 +98,13 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  * `ToolContext.background`. Resolve with its value when it ends in the window (a `backgroundEnd`'s
  * `reply`), or reject with what it throws.
  *
- * When the window ends first, the call moves: `moved` aborts, a label is claimed, and the yield is
- * written, with nothing awaited between, so the call either ends in its window or moves. Only once
- * the yield is written does the call's signal stop following `group`'s, so a call that didn't
- * move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and this
- * resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) doesn't move.
- * A yield whose write throws gives its label back, and this rejects with what it threw; so does
- * an adoption that throws, which aborts the call.
+ * When the window ends first (at once for a wait of 0), the call moves: `moved` aborts, a label
+ * is claimed, and the yield is written, with nothing awaited between, so the call either ends in
+ * its window or moves. Only once the yield is written does the call's signal stop following
+ * `group`'s, so a call that didn't move dies with its group. Then the process adopts it, its end
+ * rendered by `callEnd`, and this resolves with `Moved`. A call whose signal aborted (a stop, or a
+ * sibling's failure) doesn't move. A yield whose write throws gives its label back, and this
+ * rejects with what it threw; so does an adoption that throws, which aborts the call.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -177,10 +177,9 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         else if (state === "window") over(() => reject(error));
       },
     );
-    ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(
-      () => move("window"),
-      () => {},
-    );
+    // A wait of 0 moves before the tool's first await.
+    if (call.plan.waitMs === 0) move("at_once");
+    else ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
   });
 }
 

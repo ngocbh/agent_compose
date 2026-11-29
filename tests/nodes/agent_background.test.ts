@@ -194,3 +194,17 @@ test("the adopted call's end is the agent's rendering: a value, an error, a back
   const ended = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: inside.tool }, background: fakeBackground() }));
   expect(resultText(ended.steps, "c1")).toBe("r");
 });
+
+test("a tool whose default wait is 0 moves before its first await", async () => {
+  const build = slowTool({ wait: 0 });
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground() }));
+  expect(yieldOf(steps, "c1")).toMatchObject({ moved: "at_once" });
+  expect(resultText(steps, "c1")).toContain("0 s so far");
+  expect(build.calls[0]!.ctx.background!.moved.aborted).toBe(true);
+  // Even a call that would end at once moves: its value is its end note's.
+  const quick = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
+  const background = fakeBackground();
+  const moved = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: quick.tool }, background }));
+  expect(yieldOf(moved.steps, "c1")).toMatchObject({ moved: "at_once" });
+  expect(await background.adopted[0]!.ended).toEqual({ outcome: "done", text: "built", result: "built" });
+});
