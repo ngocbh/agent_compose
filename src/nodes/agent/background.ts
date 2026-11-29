@@ -3,7 +3,8 @@
  * `background_tools: true`, and the run gives it a `NodeBackground` and a steer inbox that holds
  * `Message`s. Such a call runs in a window of its tool's `wait`. One that ends in it is an
  * ordinary result. One still running when the window ends moves to the background: its yield, a
- * `tool_result` the model reads as "still running", is recorded under a label claimed for it.
+ * `tool_result` the model reads as "still running", is recorded under a label claimed for it, and
+ * the process adopts it, with its end as the agent renders it for the end note.
  *
  * Knows about: defaults, nodes/base, nodes/agent (its context), platform (`Scheduler`), tools.
  */
@@ -11,10 +12,13 @@
 import { current } from "../../defaults.ts";
 import type { Scheduler } from "../../platform.ts";
 import { isBackgroundEnd, recordedBackground } from "../../tools/background.ts";
-import type { BackgroundContext } from "../../tools/context.ts";
+import { type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
-import type { BackgroundMove, NodeBackground } from "../base.ts";
+import type { BackgroundMove, CallEnd, NodeBackground } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
+import { isFlowCall } from "./flow_tools.ts";
+import { errorName } from "./live.ts";
+import { reportedText, toolText } from "./results.ts";
 
 /** A call in background mode, as its check plans it. */
 export interface WindowPlan {
@@ -60,6 +64,8 @@ export interface WindowedCall {
   readonly tool: string;
   /** The steer inbox its notes go to. */
   readonly inbox: string;
+  /** The agent that made it. */
+  readonly node: string;
   /** When it started, by the run's clock (epoch milliseconds). */
   readonly startedAt: number;
 }
@@ -95,9 +101,10 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  * When the window ends first, the call moves: `moved` aborts, a label is claimed, and the yield is
  * written, with nothing awaited between, so the call either ends in its window or moves. Only once
  * the yield is written does the call's signal stop following `group`'s, so a call that didn't
- * move dies with its group. Then this resolves with `Moved`. A call whose signal aborted (a stop,
- * or a sibling's failure) doesn't move. A yield whose write throws gives its label back, and this
- * rejects with what it threw.
+ * move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and this
+ * resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) doesn't move.
+ * A yield whose write throws gives its label back, and this rejects with what it threw; so does
+ * an adoption that throws, which aborts the call.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -112,6 +119,9 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     note: async () => ({ sent: false, reason: NO_NOTES }),
   };
   let state: "window" | "moved" | "over" = "window";
+  /** Settles the adopted call's end, once it moved. */
+  let end: (outcome: Outcome) => void = () => {};
+  const ended = new Promise<CallEnd>((settle) => (end = (outcome) => settle(callEnd(call.tool, outcome))));
   return new Promise((resolve, reject) => {
     /** End the call in its window as `finish` does. */
     const over = (finish: () => void) => {
@@ -141,6 +151,14 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       state = "moved";
       timer.abort();
       unlink();
+      try {
+        const { node, startedAt } = call;
+        background.adopt({ ...fields, node, startedAt, ended, abort: (reason) => own.abort(reason) });
+      } catch (error) {
+        own.abort(error);
+        reject(error);
+        return;
+      }
       resolve(new Moved(text));
     };
     let running: Promise<unknown>;
@@ -151,10 +169,12 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     }
     running.then(
       (value) => {
-        if (state === "window") over(() => resolve(isBackgroundEnd(value) ? value.reply : value));
+        if (state === "moved") end({ value });
+        else if (state === "window") over(() => resolve(isBackgroundEnd(value) ? value.reply : value));
       },
       (error) => {
-        if (state === "window") over(() => reject(error));
+        if (state === "moved") end({ error });
+        else if (state === "window") over(() => reject(error));
       },
     );
     ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(
@@ -162,6 +182,29 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       () => {},
     );
   });
+}
+
+/** How a call ended: its value, or what it threw. */
+type Outcome = { readonly value: unknown } | { readonly error: unknown };
+
+/**
+ * Return the end of a moved call of `tool` that ended as `outcome`, as its note reads it: a value
+ * as the model would read it (`toolText`), a `backgroundEnd`'s `note`, or what it threw. A value only
+ * the foreground can honour, `pending()` or a flow call, fails it. Never throws.
+ */
+export function callEnd(tool: string, outcome: Outcome): CallEnd {
+  const failed = (text: string): CallEnd => ({ outcome: "failed", text, result: text });
+  try {
+    if ("error" in outcome) return failed(reportedText(tool, outcome.error));
+    const { value } = outcome;
+    if (isPending(value)) return failed("a call in the background can't pend");
+    if (isFlowCall(value)) return failed("a call in the background can't run a flow");
+    const text = isBackgroundEnd(value) ? value.note : toolText(tool, value);
+    return { outcome: "done", text, result: text };
+  } catch (error) {
+    // A result no text can carry, as `toolText` refuses it.
+    return failed(`the call's result can't be read: ${errorName(error)}`);
+  }
 }
 
 /** The text the model reads for a call that moved: yian's fixed text, then the call's last progress. */

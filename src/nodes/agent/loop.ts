@@ -1911,7 +1911,7 @@ async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
 /** The facts of `planned`, a call in background mode that started at `startedAt`. */
 function windowCall(turn: ToolTurn, planned: PlannedCall, startedAt: number) {
   const inbox = turn.ctx.steerInbox!.inbox;
-  return { plan: planned.window!, handle: planned.callId!, tool: planned.call.name, inbox, startedAt };
+  return { plan: planned.window!, handle: planned.callId!, tool: planned.call.name, inbox, node: turn.ctx.nodeId, startedAt };
 }
 
 /** What `planned`, a call in background mode that started at `startedAt`, runs through: its yield is its `tool_result` step. */

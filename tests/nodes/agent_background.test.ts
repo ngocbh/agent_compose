@@ -14,6 +14,8 @@ import { ScriptedModel } from "../../src/llm/testing.ts";
 import { Output } from "../../src/nodes/base.ts";
 import { virtualScheduler } from "../../src/platform.ts";
 import { runFlow } from "../../src/run.ts";
+import { backgroundEnd } from "../../src/tools/background.ts";
+import { pending } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
@@ -161,4 +163,34 @@ test("a sibling's fault kills a call whose yield didn't commit, but not one whos
   expect([cut.failed, (cut.error as Error).message]).toEqual([true, "refused yield"]);
   expect(refused.calls[0]!.ctx.signal.aborted).toBe(true);
   expect(yieldOf(cut.steps, "c1")).toBeUndefined();
+});
+
+test("the adopted call's end is the agent's rendering: a value, an error, a backgroundEnd's note, or a refusal of pending()", async () => {
+  const background = fakeBackground();
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((name) => slowTool({ wait: 5 }, {}, { name, safe: true }));
+  const model = new ScriptedModel([callReply(["a", {}, "c1"], ["b", {}, "c2"], ["c", {}, "c3"], ["d", {}, "c4"]), textReply("done")], CONFIG);
+  const tools = { a: a!.tool, b: b!.tool, c: c!.tool, d: d!.tool };
+  await runAgentWith(agentContext({ model, tools, background }));
+  expect(background.adopted.map(({ handle, inbox, tool, label, node, startedAt }) => [handle, inbox, tool, label, node, startedAt])).toEqual([
+    ["r/chat/1/0", "m", "a", "a 1", "chat", 0],
+    ["r/chat/1/1", "m", "b", "b 1", "chat", 0],
+    ["r/chat/1/2", "m", "c", "c 1", "chat", 0],
+    ["r/chat/1/3", "m", "d", "d 1", "chat", 0],
+  ]);
+  a!.finish("exit 0");
+  b!.fail(new Error("boom"));
+  c!.finish(backgroundEnd({ reply: "r", note: "n" }));
+  d!.finish(pending()); // only the foreground can pend
+  expect(await Promise.all(background.adopted.map((call) => call.ended))).toEqual([
+    { outcome: "done", text: "exit 0", result: "exit 0" },
+    { outcome: "failed", text: "boom", result: "boom" },
+    { outcome: "done", text: "n", result: "n" },
+    { outcome: "failed", text: "a call in the background can't pend", result: "a call in the background can't pend" },
+  ]);
+  background.adopted[0]!.abort(new Error("stop it"));
+  expect(a!.calls[0]!.ctx.signal.reason).toEqual(new Error("stop it"));
+
+  const inside = slowTool({ wait: 5 }, {}, { endsAtOnce: true, value: backgroundEnd({ reply: "r", note: "n" }) });
+  const ended = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: inside.tool }, background: fakeBackground() }));
+  expect(resultText(ended.steps, "c1")).toBe("r");
 });
