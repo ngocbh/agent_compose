@@ -838,7 +838,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -1252,6 +1252,37 @@ describe("the run scan, shared by inspectRun and the index", () => {
     for (const envelope of readRunLog(log)) foldRunScan(scan, envelope);
     expect(scanStatus(scan)).toBe("succeeded");
     expect(scan.background.calls.get(CALL)).toMatchObject({ state: "open", label: "build 1" });
+  });
+
+  test("a stored scan keeps its background calls, and an index of version 14, whose scans hold none, is rebuilt", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+    const scan = scanOf(log);
+    expect(runScanFromJson(JSON.stringify(scan)).background).toEqual(scan.background);
+    const runs = freshRuns();
+    mkdirSync(join(runs, "r"));
+    writeFileSync(join(runs, "r", "log.jsonl"), readFileSync(log));
+    updateRunIndex(runs);
+    const stored = () => {
+      const reader = openSqlite(join(runs, "index.sqlite"), { readonly: true });
+      try {
+        const { scan: text } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
+        return { background: runScanFromJson(text).background, version: reader.prepare("PRAGMA user_version").get() };
+      } finally {
+        reader.close();
+      }
+    };
+    expect(stored()).toEqual({ background: scan.background, version: { user_version: 15 * 1000 + SCHEMA_VERSION } });
+    const db = openSqlite(join(runs, "index.sqlite"));
+    db.exec(`UPDATE runs SET scan = json_remove(scan, '$.background'); PRAGMA user_version = ${14 * 1000 + SCHEMA_VERSION}`);
+    db.close();
+    const warnings: string[] = [];
+    withWarnings((message) => warnings.push(message), () => {
+      expect(readRunIndex(runs)).toEqual([]);
+      updateRunIndex(runs);
+    });
+    expect(warnings).toEqual([]);
+    expect(stored().background).toEqual(scan.background);
   });
 });
 
