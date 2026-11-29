@@ -9,7 +9,7 @@
  * the only topology writers. Everything here is synchronous.
  *
  * Knows about: compile/declared_types, compile/manifest, compile/model, compile/validation,
- *              defaults, diagnostics, events, expr, nodes, runtime/common,
+ *              defaults, diagnostics, events, expr, nodes, runtime/background, runtime/common,
  *              runtime/eval_node, runtime/log, runtime/sources, runtime/waits, skills/tool,
  *              tools/context, tools/gate, tools/grants, typesys.
  */
@@ -86,6 +86,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
+import { BackgroundState } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -358,6 +359,8 @@ export class RunState {
   result: RunSucceeded | RunFailed | RunCancelled | null = null;
   /** The inbox and call fold: the waiting set, registered calls, inboxes and records-only status facts. */
   readonly waits = new WaitsState();
+  /** The run's background calls by handle, kept for the whole run. */
+  readonly background = new BackgroundState();
   /** Each send's value by its seq, kept until its consumer settles. */
   readonly inboxEvents = new Map<number, TypedValue>();
   /** Who made each send whose call said, by its seq, kept as `inboxEvents` keeps its value. */
@@ -3891,6 +3894,7 @@ function hasReducerContainers(state: RunState): boolean {
     isExactly(state.flowFailures, Map) &&
     isExactly(state.wiringOverrides, Map) &&
     isExactly(state.waits, WaitsState) &&
+    isExactly(state.background, BackgroundState) &&
     isExactly(state.inboxEvents, Map) &&
     isExactly(state.sendBy, Map) &&
     isExactly(state.sends, Map) &&
@@ -6885,6 +6889,7 @@ function requirePristine(state: RunState): void {
     state.sends.size === 0 &&
     state.withdrawnSeqs.length === 0 &&
     state.sendKeys.size === 0 &&
+    state.background.calls.size === 0 &&
     state.waits.waiting.size === 0 &&
     state.waits.calls.size === 0 &&
     state.waits.inboxes.size === 0 &&
