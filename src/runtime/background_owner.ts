@@ -14,7 +14,9 @@
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
+import { codePointCount } from "../typesys/values.ts";
 import type { DeliveryOp } from "./engine.ts";
 import type { BackgroundSend } from "./log.ts";
 
@@ -157,11 +159,68 @@ export class LogOwner {
     }
   }
 
-  /** The send of `call`'s end: keyed by its handle, signed by its label, made by its tool. */
+  /** The send of `call`'s end, which ends now: keyed by its handle, signed by its label, made by its tool. */
   #endOp(call: AdoptedCall, end: CallEnd): DeliveryOp {
-    const by: Author = { kind: "tool", name: call.tool, run: this.#segment.runId, node: call.node };
-    const event = { role: "user", author: call.label, parts: [{ type: "text", text: end.text }] };
-    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: end.result };
-    return { kind: "send", inbox: call.inbox, event, key: `background:${call.handle}:end`, by, background };
+    const { runId, scheduler, limits } = this.#segment;
+    const note = endNote(call, end, { ...limits, now: scheduler.now() });
+    const by: Author = { kind: "tool", name: call.tool, run: runId, node: call.node };
+    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
+    return { kind: "send", inbox: call.inbox, event: note.message, key: `background:${call.handle}:end`, by, background };
   }
+}
+
+/** A call's end note: the text its agent reads, the message that carries it, and the result to record. */
+export interface EndNote {
+  readonly text: string;
+  /** A user message signed by the call's label, as an `Inbox(Message)` takes it. */
+  readonly message: { readonly role: "user"; readonly author: string; readonly parts: readonly [{ type: "text"; text: string }] };
+  /** The call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. */
+  readonly result: string;
+}
+
+/**
+ * Return the end note of `call`, which ended as `end` at `limits.now` (the run's clock): a head
+ * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
+ * `limits.noteChars` characters (code points), then further until the message fits
+ * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
+ * `maxEventBytes`. A cut text ends with where it was cut.
+ */
+export function endNote(
+  call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
+  end: CallEnd,
+  limits: NoteLimits & { readonly now: number },
+): EndNote {
+  const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
+  const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
+  const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
+  const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
+  const body = fitted(end.text, limits.noteChars, (cut) => fits(head + cut));
+  const text = fits(head + body) ? head + body : fitted(head + end.text, Number.POSITIVE_INFINITY, fits);
+  const result = fitted(end.result, Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
+  return { text, message: message(text), result };
+}
+
+/** `text` cut after its first `chars` characters (code points), with a line saying so. */
+function cutAt(text: string, chars: number): string {
+  let index = 0;
+  for (let count = 0; count < chars; count++) index += text.codePointAt(index)! > 0xffff ? 2 : 1;
+  return `${text.slice(0, index)}\n… cut at ${chars} characters`;
+}
+
+/**
+ * Return `text` when it has at most `most` characters and `fits` holds for it; else the longest
+ * `cutAt(text, k)`, `k` at most `most` and under its length, that fits, or `cutAt(text, 0)` when
+ * none does.
+ */
+function fitted(text: string, most: number, fits: (text: string) => boolean): string {
+  const chars = codePointCount(text);
+  if ((chars <= most && fits(text)) || chars === 0) return text;
+  // A cut of more characters is never shorter, so the cuts that fit are the first ones.
+  let [low, high] = [0, Math.min(most, chars - 1)];
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(cutAt(text, mid))) low = mid;
+    else high = mid - 1;
+  }
+  return cutAt(text, low);
 }

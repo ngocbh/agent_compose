@@ -1,6 +1,6 @@
 /**
  * A process's owner of background calls: it adopts a call that moved, and sends its end once as a
- * keyed note signed by the call's label.
+ * keyed note signed by the call's label, cut to fit the run's limits.
  */
 
 import { expect, test } from "bun:test";
@@ -12,9 +12,14 @@ import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
+  endNote,
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
+import { canonicalTyped } from "../../src/runtime/log.ts";
+import { eventBytes } from "../../src/typesys/json.ts";
+import { builtinType } from "../../src/typesys/types.ts";
+import { fromHost } from "../../src/typesys/values.ts";
 
 /** A call's handle. */
 const H = "r/chat/1/0";
@@ -71,19 +76,59 @@ test("an adopted call's end is sent once, keyed and signed by its label", async 
   expect(log.live()).toEqual([]);
 });
 
-test("the owner sends with the delivery options of the segment that last moved the run", async () => {
-  const seen: unknown[] = [];
+test("the owner sends with the delivery options, the clock and the limits of the segment that last moved the run", async () => {
+  const seen: [unknown, DeliveryOp][] = [];
   const { owners: background } = owners({
-    deliver: async (_log, _op, options) => {
-      seen.push(options);
+    deliver: async (_log, op, options) => {
+      seen.push([options, op]);
       return { seq: 1 };
     },
   });
   const log = background.forLog(LOG, SEGMENT);
   const ended = Promise.withResolvers<CallEnd>();
-  log.adopt(buildCall(ended.promise));
-  background.forLog(LOG, { ...SEGMENT, delivery: { second: true } });
+  log.adopt(buildCall(ended.promise, 1_000));
+  const limits = { ...LIMITS, noteChars: 4 };
+  background.forLog(LOG, { ...SEGMENT, delivery: { second: true }, scheduler: virtualScheduler(9_000), limits });
   ended.resolve(END);
   await log.settledAll();
-  expect(seen).toEqual([{ second: true }]);
+  const [[options, op]] = seen as [[unknown, DeliveryOp & { event: { parts: { text: string }[] } }]];
+  expect(options).toEqual({ second: true });
+  expect(op.event.parts[0]!.text).toBe(`build 1 (handle \`${H}\`) ended after 8 s: done.\n\nexit\n… cut at 4 characters`);
+});
+
+/** The run-log bytes of `message` as an event to an `Inbox(Message)`, as a send sizes it. */
+function eventSize(message: unknown): number {
+  const [wire] = canonicalTyped(fromHost(message, "the event"), builtinType("Message")!);
+  return eventBytes(wire.value);
+}
+
+test("the end note names its label, handle, outcome and time, and is cut to fit both limits", () => {
+  const call = { label: "build 1", handle: H, startedAt: 0 };
+  const limits = { now: 40_000, noteChars: 16_000, maxEventBytes: 1024 * 1024 };
+  const ok = endNote(call, { outcome: "done", text: "ok", result: "ok" }, limits);
+  expect(ok.text).toBe(`build 1 (handle \`${H}\`) ended after 40 s: done.\n\nok`);
+  expect(ok.message).toEqual({ role: "user", author: "build 1", parts: [{ type: "text", text: ok.text }] });
+  expect(endNote(call, { outcome: "failed", text: "boom", result: "boom" }, limits).text).toContain("ended after 40 s: failed.\n\nboom");
+  // Cut at the note's characters, which a surrogate pair counts as one; the result stays whole.
+  const cut = endNote(call, { outcome: "done", text: "x".repeat(20), result: "x".repeat(20) }, { ...limits, noteChars: 10 });
+  expect(cut.text.endsWith("\n\nxxxxxxxxxx\n… cut at 10 characters")).toBe(true);
+  expect(cut.text).not.toContain("background_wait");
+  expect(cut.result).toBe("x".repeat(20));
+  const faces = endNote(call, { outcome: "done", text: "😀".repeat(20), result: "😀" }, { ...limits, noteChars: 10 });
+  expect(faces.text.endsWith(`\n\n${"😀".repeat(10)}\n… cut at 10 characters`)).toBe(true);
+  // Cut further until the message fits the run's events, as long as fits; the result too.
+  const wide = endNote(call, { outcome: "done", text: "é".repeat(5000), result: "é".repeat(5000) }, { ...limits, maxEventBytes: 2_000 });
+  expect(eventSize(wide.message)).toBeLessThanOrEqual(2_000);
+  const kept = Number(/… cut at (\d+) characters$/.exec(wide.text)![1]);
+  const head = wide.text.slice(0, wide.text.indexOf("é"));
+  const cutAfter = (chars: number) => `${head}${"é".repeat(chars)}\n… cut at ${chars} characters`;
+  expect(wide.text).toBe(cutAfter(kept));
+  expect(eventSize({ ...wide.message, parts: [{ type: "text", text: cutAfter(kept + 1) }] })).toBeGreaterThan(2_000);
+  expect(wide.result.length).toBeLessThan(5000);
+  expect(eventBytes(wide.result)).toBeLessThanOrEqual(2_000);
+  expect(wide.result.endsWith(" characters")).toBe(true);
+  // A head over the limit is cut too.
+  const tight = endNote(call, { outcome: "done", text: "ok", result: "ok" }, { ...limits, maxEventBytes: 120 });
+  expect(eventSize(tight.message)).toBeLessThanOrEqual(120);
+  expect(tight.text).toMatch(/^build 1 \(handle .*\n… cut at \d+ characters$/s);
 });
