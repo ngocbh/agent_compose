@@ -972,6 +972,8 @@ export class NodeStepRecord {
 /** How a background call ended, as its end note says: it returned, it threw, or it ran out of time. */
 export type BackgroundEndOutcome = "done" | "failed" | "timed_out";
 
+const BACKGROUND_END_OUTCOMES: readonly BackgroundEndOutcome[] = ["done", "failed", "timed_out"];
+
 /**
  * The background call a send speaks for: its end note (`outcome`, with the call's whole `result`),
  * which settles it; a note `n` it sent while it ran; or the note that it was lost.
@@ -980,6 +982,40 @@ export type BackgroundSend =
   | { readonly handle: string; readonly outcome: BackgroundEndOutcome; readonly result: string }
   | { readonly handle: string; readonly note: number }
   | { readonly handle: string; readonly lost: true };
+
+/** The keys of each form of `BackgroundSend`, sorted. */
+const BACKGROUND_SEND_FORMS = [["handle", "outcome", "result"], ["handle", "note"], ["handle", "lost"]] as const;
+
+/**
+ * Return a frozen copy of a send's `background`, or `null` for `null` or `undefined`.
+ *
+ * @throws TypeError when it isn't an object, or its result isn't a string.
+ * @throws RangeError when it holds no form's keys, its handle is empty, its outcome is unknown, its
+ *   note isn't a positive int, or its `lost` isn't `true`.
+ */
+function validatedBackgroundSend(value: unknown): BackgroundSend | null {
+  if (value === null || value === undefined) return null;
+  const shape = "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}";
+  if (!isRecord(value)) throw new YianTypeError(shape);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  const form = BACKGROUND_SEND_FORMS.find((names) => names.length === keys.length && names.every((name, at) => name === keys[at]));
+  if (form === undefined || (form[1] === "lost" && value["lost"] !== true)) throw new YianRangeError(shape);
+  const handle = requireName(value["handle"], "background handle");
+  if (form[1] === "note") {
+    const note = value["note"];
+    if (typeof note !== "number" || !Number.isSafeInteger(note) || note < 1) {
+      throw new YianRangeError("background note must be a positive int");
+    }
+    return Object.freeze({ handle, note });
+  }
+  if (form[1] === "lost") return Object.freeze({ handle, lost: true });
+  const { outcome, result } = value;
+  if (!BACKGROUND_END_OUTCOMES.includes(outcome as BackgroundEndOutcome)) {
+    throw new YianRangeError(`background outcome must be one of ${BACKGROUND_END_OUTCOMES.join(", ")}`);
+  }
+  if (typeof result !== "string") throw new YianTypeError("background result must be a string");
+  return Object.freeze({ handle, outcome: outcome as BackgroundEndOutcome, result });
+}
 
 /**
  * Write one value to the variable pool under `key`. Frozen.
@@ -1013,6 +1049,8 @@ export class PoolCommitRecord {
   readonly sendKey: string | null;
   /** Who made a send, as the host's call said (`validatedBy`); `null` for any other commit. */
   readonly by: Author | null;
+  /** The background call a keyed send speaks for, frozen; `null` for any other commit. */
+  readonly background: BackgroundSend | null;
 
   /**
    * @param value A typed value's wire form (see `TypedValue.fromWire`), or `null` with `from`,
@@ -1022,13 +1060,16 @@ export class PoolCommitRecord {
    * @param options.steps A messages commit's step seqs.
    * @param options.sendKey A send's idempotency key, with `value`.
    * @param options.by Who made a send, with `value`.
+   * @param options.background The background call a send speaks for, with `sendKey`.
    * @throws TypeError when an id or the send key isn't a string, `from` isn't a `Map` or `null`,
-   *   `take` isn't an object or has a field of the wrong type, or `by` isn't an author or null.
+   *   `take` isn't an object or has a field of the wrong type, `by` isn't an author or null, or
+   *   `background` isn't an object.
    * @throws RangeError when an id is empty, `value` isn't a typed-value wire form, a `from` name is
    *   empty or its seq isn't a positive safe integer, `take` breaks the take commit rules, `steps`
    *   aren't strictly increasing positive safe integers, the commit doesn't hold exactly one of
-   *   `value`, `from`, `take` and `steps`, a send key is empty or given without `value`, or `by`
-   *   has an empty field or is given without `value`.
+   *   `value`, `from`, `take` and `steps`, a send key is empty or given without `value`, `by`
+   *   has an empty field or is given without `value`, or `background` isn't a `BackgroundSend` or
+   *   is given without `sendKey`.
    * @throws TypeCheckError when the value holds NaN or another non-JSON value.
    */
   constructor(
@@ -1041,6 +1082,7 @@ export class PoolCommitRecord {
       steps?: readonly number[] | null;
       sendKey?: string | null;
       by?: Author | null;
+      background?: BackgroundSend | null;
     } = {},
   ) {
     this.nodeId = requireName(nodeId, "node_id");
@@ -1058,6 +1100,8 @@ export class PoolCommitRecord {
     }
     this.by = validatedBy(options.by, "by");
     if (this.by !== null && this.value === null) throw new YianRangeError("only a pool_commit that holds a value holds by");
+    this.background = validatedBackgroundSend(options.background);
+    if (this.background !== null && this.sendKey === null) throw new YianRangeError("only a send holds background");
     Object.freeze(this);
   }
 }
@@ -3525,9 +3569,17 @@ const RECORD_CODECS: readonly RecordCodec[] = [
     kind: "pool_commit",
     encode: (record): JsonObject => {
       if (record.value !== null) {
-        const { nodeId: node_id, key, sendKey } = record;
+        const { nodeId: node_id, key, sendKey, background } = record;
         const value = record.value.value as JsonValue;
-        return { node_id, key, kind: record.value.kind, value, ...(sendKey === null ? {} : { send_key: sendKey }), ...byPayload(record.by) };
+        return {
+          node_id,
+          key,
+          kind: record.value.kind,
+          value,
+          ...(sendKey === null ? {} : { send_key: sendKey }),
+          ...byPayload(record.by),
+          ...(background === null ? {} : { background: backgroundPayload(background) }),
+        };
       }
       if (record.take !== null) {
         const { inbox, events, closed } = record.take;
@@ -3546,12 +3598,20 @@ const RECORD_CODECS: readonly RecordCodec[] = [
           : Object.hasOwn(payload, "inbox")
             ? "take"
             : "value";
-      // A send's key and by ride its value form, and only when it has them.
+      // A send's key, by and background ride its value form, and only when it has them.
       const keyed = form === "value" && Object.hasOwn(payload, "send_key");
       const sent = form === "value" && Object.hasOwn(payload, "by");
+      const background = form === "value" && Object.hasOwn(payload, "background");
       requireFields(
         payload,
-        ["node_id", "key", ...POOL_COMMIT_FORM_FIELDS[form], ...(keyed ? ["send_key"] : []), ...(sent ? ["by"] : [])],
+        [
+          "node_id",
+          "key",
+          ...POOL_COMMIT_FORM_FIELDS[form],
+          ...(keyed ? ["send_key"] : []),
+          ...(sent ? ["by"] : []),
+          ...(background ? ["background"] : []),
+        ],
         label,
       );
       let wire: TypedWire | null = null;
@@ -3569,6 +3629,7 @@ const RECORD_CODECS: readonly RecordCodec[] = [
           steps: form === "steps" ? wireItems(payload["steps"], `${label} steps`, wireInt) : null,
           sendKey: keyed ? requireName(payload["send_key"], `${label} send_key`) : null,
           by: byFromPayload(payload, label),
+          background: background ? backgroundFromPayload(payload["background"], `${label} background`) : null,
         },
       );
     },
@@ -3767,6 +3828,22 @@ function wireInt(value: unknown, label: string): number {
 function fromFromPayload(value: unknown, label: string): Map<string, number> {
   const object = wireObject(value, label);
   return new Map(Object.entries(object).map(([name, seq]) => [name, wireInt(seq, `${label} ${reprText(name)}`)]));
+}
+
+/** A send's `background` as its payload holds it, its note an int token. */
+function backgroundPayload(background: BackgroundSend): JsonObject {
+  return "note" in background ? { ...background, note: BigInt(background.note) } : { ...background };
+}
+
+/**
+ * Decode a send's `background` as the record takes it, its note an int; the record checks the rest.
+ *
+ * @throws TypeError when it isn't an object, or its note isn't an int token.
+ * @throws RangeError when its note is beyond ±(2^53 - 1).
+ */
+function backgroundFromPayload(value: unknown, label: string): BackgroundSend {
+  const wire = wireObject(value, label);
+  return (Object.hasOwn(wire, "note") ? { ...wire, note: wireInt(wire["note"], `${label} note`) } : wire) as BackgroundSend;
 }
 
 /** The fields of each `pool_commit` form besides `node_id` and `key`. */
