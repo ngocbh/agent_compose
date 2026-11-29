@@ -96,9 +96,8 @@ test("only the final log-only runtime and run API remain", () => {
     scheduler: true,
     random: true,
     models: true,
-    parent: true,
   };
-  expect(Object.keys(options)).toHaveLength(19);
+  expect(Object.keys(options)).toHaveLength(18);
   expect(run.runFlow.length).toBe(2);
   const advanceOptions: Record<keyof run.AdvanceOptions, true> = {
     log: true,

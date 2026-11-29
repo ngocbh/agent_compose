@@ -2626,7 +2626,7 @@ type TraceRow = readonly [string | null, readonly string[]];
 const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   [
     "run_started",
-    [null, ["num_workers", "defaults", "effective_llm_by_static_path", "call_time_llm", "parent", "gated"]],
+    [null, ["num_workers", "defaults", "effective_llm_by_static_path", "call_time_llm", "gated"]],
   ],
   ["run_resumed", [null, ["retry_node_ids", "num_workers", "closed_calls", "gated"]]],
   ["run_stopped", [null, ["reason", "node_ids"]]],
@@ -2651,7 +2651,7 @@ const TIMED_KEYS: ReadonlySet<string> = new Set(["system.now", "system.today"]);
 /** The fields of a node step that are times (an AGENT's model calls and tool results). */
 const STEP_TIMES: readonly string[] = ["started_at", "first_token_at"];
 const LEFT_OUT_WHEN_EMPTY: ReadonlySet<string> = new Set([
-  "defaults", "effective_llm_by_static_path", "call_time_llm", "parent", "waits", "timed_out", "closed_calls",
+  "defaults", "effective_llm_by_static_path", "call_time_llm", "waits", "timed_out", "closed_calls",
 ]);
 const FAILURE_FIELDS: ReadonlyMap<string, string> = new Map([
   ["node_failed", "failure"],

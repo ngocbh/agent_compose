@@ -143,7 +143,6 @@ const GOLDEN_RUN_STARTED = {
     flow: { code_root: null, dir: "<dir>", files: { "<flow>": { refs: {}, text: FLOW } }, root: "<flow>" },
     flow_fingerprint: "3d9b9bbd0808d27babce1bded77b3e90b642d179cc9678abcae0f4da66d4bfa7",
     num_workers: 8,
-    parent: null,
     skills: {},
     start_wiring_override: { topic: "${input.topic}" },
     tool_groups: {},

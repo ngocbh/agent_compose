@@ -57,7 +57,6 @@ import {
   PoolCommitRecord,
   RunCancelledRecord,
   RunFailedRecord,
-  type RunParent,
   type RunRecord,
   RunResumedRecord,
   RunStartedRecord,
@@ -91,15 +90,14 @@ function steppingClock(): () => number {
 /** The record time `seconds` after 2026-10-23T00:00:00.000Z. */
 const timeAt = (seconds: number) => new Date(Date.parse("2026-10-23T00:00:00.000Z") + seconds * 1000).toISOString();
 
-/** A run-start record of the flow `<dir>/flow.yaml`, with `parent` when given. */
-function runStarted(parent: RunParent | null = null): RunStartedRecord {
+/** A run-start record of the flow `<dir>/flow.yaml`. */
+function runStarted(): RunStartedRecord {
   return new RunStartedRecord({
     flowFingerprint: "a".repeat(64),
     startWiringOverride: {},
     effectiveLlmByStaticPath: {},
     numWorkers: 0,
     flow: { root: "flow.yaml", dir: "/flows", codeRoot: null, files: { "flow.yaml": { text: "id: f\n", refs: {} } } },
-    parent,
   });
 }
 
@@ -160,14 +158,14 @@ async function memoryRun(runs: string, runId: string): Promise<void> {
 }
 
 /** The start of every test run: `run_started`, then the START inputs' commit. */
-function start(log: JsonlRunLog, parent: RunParent | null = null): void {
-  log.append(runStarted(parent));
+function start(log: JsonlRunLog): void {
+  log.append(runStarted());
   log.append(new PoolCommitRecord(START_ID, START_ID, { kind: "object", value: { topic: "clouds" } }));
 }
 
 /** A run whose agent failed one call, succeeded the next, and whose END succeeded. Ends at seq 9. */
 function succeededRun(log: JsonlRunLog): void {
-  start(log, { runId: "parent-run", node: "spawner", inbox: null, label: null });
+  start(log);
   log.append(new NodeStartedRecord("agent"));
   log.append(new NodeStepRecord("agent", 1, modelCall([100, 3, null, 4, null], true)));
   log.append(new NodeStepRecord("agent", 2, modelCall([120, 30, 64, 16, 8])));
@@ -212,7 +210,7 @@ function fourRuns(runs: string): JsonlRunLog {
 }
 
 describe("updateRunIndex and readRunIndex", () => {
-  test("one row per run: status, times, parent, result and usage sums, failed calls included", () => {
+  test("one row per run: status, times, result and usage sums, failed calls included", () => {
     const runs = freshRuns();
     const held = fourRuns(runs);
     try {
@@ -227,7 +225,6 @@ describe("updateRunIndex and readRunIndex", () => {
         status: "succeeded",
         startedAt: timeAt(0),
         endedAt: timeAt(9),
-        parentRunId: "parent-run",
         memories: [],
         lastSeq: 9,
         result: '{"answer":"rain","n":2}',
@@ -245,7 +242,6 @@ describe("updateRunIndex and readRunIndex", () => {
       expect(rows["run-failed"]).toMatchObject({
         status: "failed",
         endedAt: timeAt(4),
-        parentRunId: null,
         lastSeq: 4,
         result: null,
         inputTokens: 10,
@@ -841,7 +837,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 13 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -857,6 +853,25 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     expect(readRunIndex(runs)).toEqual([]);
     updateRunIndex(runs);
     expect(readRunIndex(runs).map((row) => [row.runId, row.cacheCreationTokens])).toEqual([["run-1", 20]]);
+  });
+
+  test("an index of version 13, which has a parent column, is rebuilt without it", () => {
+    const runs = freshRuns();
+    writeRun(runs, "run-1", succeededRun);
+    updateRunIndex(runs);
+    const db = openSqlite(join(runs, "index.sqlite"));
+    db.exec(`ALTER TABLE runs ADD COLUMN parent_run_id TEXT; PRAGMA user_version = ${13 * 1000 + SCHEMA_VERSION}`);
+    db.close();
+    expect(readRunIndex(runs)).toEqual([]);
+    updateRunIndex(runs);
+    expect(readRunIndex(runs).map((row) => [row.runId, "parentRunId" in row])).toEqual([["run-1", false]]);
+    const reader = openSqlite(join(runs, "index.sqlite"), { readonly: true });
+    try {
+      const columns = reader.prepare("PRAGMA table_info(runs)").all().map((column) => column["name"]);
+      expect(columns).not.toContain("parent_run_id");
+    } finally {
+      reader.close();
+    }
   });
 
   test("a run's memory identities come from its START inputs; a run without memories has none", async () => {

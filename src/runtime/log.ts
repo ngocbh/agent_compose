@@ -41,12 +41,12 @@ import { formatRecordTime as recordTimeText, RECORD_TIME } from "../typesys/temp
 import { isList, isRecord, jsonPart, requireFields, valueRepr, writeAsText } from "../typesys/values.ts";
 
 /** The only run-record schema that this version writes and reads. */
-export const SCHEMA_VERSION = 39;
+export const SCHEMA_VERSION = 40;
 
 /** Older TS schemas, which this version names instead of reporting as unknown. */
 const RETIRED_SCHEMAS: ReadonlySet<number> = new Set([
   10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
-  35, 36, 37, 38,
+  35, 36, 37, 38, 39,
 ]);
 
 /** A typed value's wire object `{kind, value}`. */
@@ -184,21 +184,6 @@ export type RecordedSkill = {
   readonly instructions: string;
 };
 
-/** The run that started this one, a host-started child run. */
-export interface RunParent {
-  /** The parent run's id. */
-  readonly runId: string;
-  /** The parent's node that started this run, or `null` when no one node did. */
-  readonly node: string | null;
-  /** The parent's inbox the child's reports go to, or `null` when it takes none. */
-  readonly inbox: string | null;
-  /**
-   * The child's author label, which the host chose and which signs its reports; `null` when it has
-   * none. An inbox needs one.
-   */
-  readonly label: string | null;
-}
-
 /** The fields of a `RunStartedRecord`. */
 export interface RunStartedFields {
   /** The authored flow's SHA-256 identity, 64 lowercase hex digits. */
@@ -238,8 +223,6 @@ export interface RunStartedFields {
   toolModules?: Readonly<Record<string, readonly RecordedTool[]>>;
   /** The yian version that started the run; defaults to this one's `VERSION`. */
   yianVersion?: string;
-  /** The run that started this one; `null` (the default) for a run the host started on its own. */
-  parent?: RunParent | null;
   /** Whether a host checks each agent tool call before it runs (`beforeToolCall`); defaults to `false`. */
   gated?: boolean;
 }
@@ -276,8 +259,6 @@ export class RunStartedRecord {
   readonly toolModules: Readonly<Record<string, readonly RecordedTool[]>>;
   /** The yian version that started the run. */
   readonly yianVersion: string;
-  /** The frozen parent run, or `null`. */
-  readonly parent: RunParent | null;
   /** Whether a host checks each agent tool call before it runs; a resume of a gated run needs one too. */
   readonly gated: boolean;
 
@@ -287,14 +268,14 @@ export class RunStartedRecord {
    * @throws TypeError when the fingerprint isn't a string, the wiring override, the agent
    *   configuration or one agent's configuration isn't a JSON object, `numWorkers` isn't a safe
    *   integer, `defaults` isn't a plain object of `bigint`s, `callTimeLlm` or one of its parts
-   *   isn't a plain object, a part of `flow`, `skills`, `tools`, `toolModules`, `yianVersion` or
-   *   `parent` has the wrong type, or `gated` isn't a boolean.
+   *   isn't a plain object, a part of `flow`, `skills`, `tools`, `toolModules` or `yianVersion` has
+   *   the wrong type, or `gated` isn't a boolean.
    * @throws RangeError when the fingerprint isn't 64 lowercase hex digits, `numWorkers` is
    *   negative, a defaults name is empty, `callTimeLlm` has
    *   missing or extra fields, no agent, an empty agent path or a non-JSON value, `flow.files`
    *   lacks `flow.root` or a file its refs name, a name, the flow's root or folder or the version
    *   is empty, a tool's parameters aren't JSON, a tool group names a tool `tools` lacks, a tool
-   *   module lists a tool twice, a text of `parent` is empty, or `parent` has an inbox but no label.
+   *   module lists a tool twice.
    * @throws TypeCheckError at the bad part's path when the wiring override or the agent
    *   configuration holds NaN or another non-JSON value (see `jsonPart`).
    */
@@ -308,7 +289,6 @@ export class RunStartedRecord {
       toolGroups = {},
       toolModules = {},
       yianVersion = VERSION,
-      parent = null,
       gated = false,
     } = fields;
     this.flowFingerprint = requireSha256(fields.flowFingerprint, "flow_fingerprint");
@@ -335,7 +315,6 @@ export class RunStartedRecord {
     this.toolGroups = validatedToolGroups(toolGroups, this.tools);
     this.toolModules = validatedToolModules(toolModules);
     this.yianVersion = requireName(yianVersion, "RunStarted yian_version");
-    this.parent = parent === null ? null : validatedParent(parent);
     this.gated = wireBool(gated, "RunStarted gated");
     Object.freeze(this);
   }
@@ -360,19 +339,6 @@ function requireText(value: unknown, label: string): string {
 function requireName(value: unknown, label: string): string {
   if (typeof value !== "string") throw new YianTypeError(`${label} must be a non-empty string`);
   if (value === "") throw new YianRangeError(`${label} must be a non-empty string`);
-  return value;
-}
-
-/**
- * Return `value` when it is `null` or a non-empty string.
- *
- * @throws TypeError when it is neither `null` nor a string.
- * @throws RangeError when it is empty.
- */
-function nullableName(value: unknown, label: string): string | null {
-  if (value === null) return null;
-  if (typeof value !== "string") throw new YianTypeError(`${label} must be a non-empty string or null`);
-  if (value === "") throw new YianRangeError(`${label} must be a non-empty string or null`);
   return value;
 }
 
@@ -516,24 +482,6 @@ function validatedEntries<T>(
   });
   // `Object.fromEntries` defines own data properties, so a `__proto__` name stays a key.
   return Object.freeze(Object.fromEntries(entries));
-}
-
-/**
- * Return a frozen copy of a `RunStarted.parent` value. `runFlow` checks its `parent` option with it
- * before anything is opened.
- *
- * @throws TypeError when a part has the wrong type.
- * @throws RangeError when a text is empty, or an inbox has no label.
- */
-export function validatedParent(parent: RunParent): RunParent {
-  if (!isRecord(parent)) throw new YianTypeError("RunStarted parent must be an object or null");
-  const runId = requireName(parent.runId, "RunStarted parent run_id");
-  const node = nullableName(parent.node, "RunStarted parent node");
-  const inbox = nullableName(parent.inbox, "RunStarted parent inbox");
-  const label = nullableName(parent.label, "RunStarted parent label");
-  // An unsigned report would read as the parent's own user.
-  if (inbox !== null && label === null) throw new YianRangeError("RunStarted parent inbox needs a label to sign the child's reports");
-  return Object.freeze({ runId, node, inbox, label });
 }
 
 /**
@@ -3175,27 +3123,6 @@ function wireEntries<T extends JsonObject>(value: unknown, label: string, fields
   return wire as Record<string, T>;
 }
 
-/** Encode a `run_started` parent. */
-function parentPayload(parent: RunParent): JsonObject {
-  return { run_id: parent.runId, node: parent.node, inbox: parent.inbox, label: parent.label };
-}
-
-/**
- * Decode a `run_started` parent; `label` names it in errors.
- *
- * @throws RangeError for missing or extra fields.
- * @throws TypeError when a field has the wrong JSON type.
- */
-function parentFromPayload(value: unknown, label: string): RunParent {
-  const wire = wireObject(value, label, ["run_id", "node", "inbox", "label"]);
-  return {
-    runId: requireText(wire["run_id"], `${label} run_id`),
-    node: wireNullableText(wire["node"], `${label} node`),
-    inbox: wireNullableText(wire["inbox"], `${label} inbox`),
-    label: wireNullableText(wire["label"], `${label} label`),
-  };
-}
-
 /** Encode a `run_started` record's tool modules. */
 function toolModulesPayload(modules: Readonly<Record<string, readonly RecordedTool[]>>): JsonObject {
   return Object.fromEntries(Object.entries(modules).map(([key, tools]) => [key, [...tools]]));
@@ -3280,7 +3207,6 @@ const RUN_STARTED_FIELDS = [
   "tools",
   "tool_groups",
   "yian_version",
-  "parent",
 ];
 
 /**
@@ -3344,7 +3270,6 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       // Left out when empty, so a run without tool modules records what it did before them.
       ...(Object.keys(record.toolModules).length === 0 ? {} : { tool_modules: toolModulesPayload(record.toolModules) }),
       yian_version: record.yianVersion,
-      parent: record.parent === null ? null : parentPayload(record.parent),
       // Left out unless a host gates the run, like tool_modules.
       ...(record.gated ? { gated: true } : {}),
     }),
@@ -3369,7 +3294,6 @@ const RECORD_CODECS: readonly RecordCodec[] = [
         toolGroups: wireObject(payload["tool_groups"], `${label} tool_groups`) as Record<string, string[]>,
         toolModules: modules ? toolModulesFromPayload(payload["tool_modules"], `${label} tool_modules`) : {},
         yianVersion: requireText(payload["yian_version"], `${label} yian_version`),
-        parent: payload["parent"] === null ? null : parentFromPayload(payload["parent"], `${label} parent`),
         gated: gatedFromPayload(payload, label),
       });
     },

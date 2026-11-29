@@ -25,7 +25,7 @@ import { type ChatModel, EventStream, TextDelta } from "../../src/llm/events.ts"
 import { type Message, type Request, Response, ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { inspectRun } from "../../src/run.ts";
-import { NodeStepRecord, PoolCommitRecord, readRunLog, type RunStartedRecord } from "../../src/runtime/log.ts";
+import { NodeStepRecord, PoolCommitRecord, readRunLog } from "../../src/runtime/log.ts";
 import { toHost } from "../../src/typesys/values.ts";
 import {
   callReply,
@@ -569,10 +569,8 @@ test(
     expect(sent).toEqual([{ kind: "user", name: "the user" }, report, report]);
     const log = join(home, ".yian", "runs", "chat-1-r1", "log.jsonl");
     expect(inspectRun(log).status).toBe("succeeded");
-    // The run knows the chat by its run, its inbox and its label, and the answer as the assistant's.
+    // The run records the answer as the assistant's.
     const records = readRunLog(log).map(({ record }) => record);
-    const parent = (records[0] as RunStartedRecord).parent;
-    expect(parent).toMatchObject({ runId: "chat-1", inbox: "owner_messages", label: "region r1" });
     const answers = records.filter((record) => record instanceof NodeStepRecord && record.by !== null);
     const assistant = { kind: "agent", name: "yian-chat", run: "chat-1" } as const;
     expect(answers.map((record) => (record as NodeStepRecord).by)).toEqual([assistant]);

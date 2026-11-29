@@ -470,8 +470,7 @@ export function chatRunTools(
       let id: string;
       try {
         const flow = await load();
-        const { signal, node } = ctx;
-        ({ id } = await owner.start(flow, inputs, { signal, node, tools, skills: options.skills }));
+        ({ id } = await owner.start(flow, inputs, { signal: ctx.signal, tools, skills: options.skills }));
       } catch (error) {
         if (error instanceof Error) return `not started: ${error.message}`;
         throw error;
@@ -558,7 +557,7 @@ export function chatRunTools(
         try {
           const flow = await loadReportFlow(host.env);
           const tools = { file_issue: options.fileIssue };
-          ({ id } = await owner.start(flow, inputs, { signal: ctx.signal, node: ctx.node, tools }));
+          ({ id } = await owner.start(flow, inputs, { signal: ctx.signal, tools }));
         } catch (error) {
           if (error instanceof Error) return `not started: ${error.message}`;
           throw error;

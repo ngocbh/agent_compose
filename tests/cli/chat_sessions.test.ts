@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { loadChatFlow } from "../../src/cli/chat.ts";
 import {
+  chatOf,
   chatSessions,
   chosenModel,
   modelMessage,
@@ -60,7 +61,8 @@ const line = (text: string) => ({ role: "user", parts: [{ type: "text", text }] 
  * Run a chat `runId` in `folder`: send each of `sent` (a line, or a message), then each line of
  * `queued` to its queue, and advance after each, the model replying `re: <n>` to the n-th, and
  * naming the chat `name` after its first reply; queue each of `withdrawn` and take it back; close
- * it when `end`. `inputs` go to its start. Returns its log.
+ * it when `end`. `inputs` go to its start. Returns its log. A run named as a chat's flow
+ * (`<chat>-r<n>`) stands in for one the chat started.
  */
 async function chatRun(
   runId: string,
@@ -68,14 +70,12 @@ async function chatRun(
   sent: readonly (string | Record<string, unknown>)[],
   {
     end = true,
-    parent = null,
     name = "A named chat",
     inputs = {},
     queued = [],
     withdrawn = [],
   }: {
     end?: boolean;
-    parent?: string | null;
     name?: string;
     inputs?: Record<string, unknown>;
     queued?: readonly string[];
@@ -98,12 +98,7 @@ async function chatRun(
   };
   const log = runLogPath(runsDir, runId);
   const flow = await loadChatFlow(NO_ENV, folder);
-  await runFlow(flow, { flow: null, focus: null, ...inputs }, {
-    ...options,
-    log,
-    runId,
-    parent: parent === null ? null : { runId: parent },
-  });
+  await runFlow(flow, { flow: null, focus: null, ...inputs }, { ...options, log, runId });
   for (const each of sent) {
     await send(log, "owner_messages", typeof each === "string" ? line(each) : each);
     await advance({ ...options, log });
@@ -193,6 +188,24 @@ test(
     expect(seed.messages).toBe(4);
     // A chat that tried keeps its empty name, so the one going on from it isn't named either.
     expect((await sessionSeed(sessions[2]!, runsDir, NO_ENV)).title).toBe("");
+  },
+  TIMEOUT,
+);
+
+test("a run's chat is its run id less the -r<n> of each flow below the chat, and a chat's is its own", () => {
+  expect(["4f1c", "chat-r1", "chat-r2-r3", "chat-1", "chat-1-r1", "chat-r", "chat-r1x", "chat-r1-x"].map(chatOf)).toEqual([
+    "4f1c", "chat", "chat", "chat-1", "chat-1", "chat-r", "chat-r1x", "chat-r1-x",
+  ]);
+});
+
+test(
+  "the folder's chats leave out the runs of the flows they started, and theirs, by run id",
+  async () => {
+    await chatRun("chat", root, ["a chat"]);
+    // Runs of the chat flow in the same folder, named as the chat's flow and its flow's try.
+    await chatRun("chat-r1", root, ["a flow of it"]);
+    await chatRun("chat-r1-r2", root, ["a try of that"]);
+    expect(chatSessions(runsDir, root).map((each) => each.runId)).toEqual(["chat"]);
   },
   TIMEOUT,
 );
@@ -336,11 +349,13 @@ test(
   "a seed lists the earlier chat's children, and theirs, left waiting, not those that ended",
   async () => {
     await chatRun("chat", root, ["hi"]);
-    const waiting = await chatRun("chat-r1", tmp, ["child"], { end: false, parent: "chat" });
-    await chatRun("chat-r2", tmp, ["child"], { end: true, parent: "chat" });
+    const waiting = await chatRun("chat-r1", tmp, ["child"], { end: false });
+    await chatRun("chat-r2", tmp, ["child"], { end: true });
     // A run a child started, as an authoring run starts its tries.
-    const nested = await chatRun("chat-r2-r3", tmp, ["try"], { end: false, parent: "chat-r2" });
-    await chatRun("other-r4", tmp, ["x"], { end: false, parent: "other" });
+    const nested = await chatRun("chat-r2-r3", tmp, ["try"], { end: false });
+    // Another chat's, and a chat whose id only starts with this one's.
+    await chatRun("other-r4", tmp, ["x"], { end: false });
+    await chatRun("chat-1-r5", tmp, ["x"], { end: false });
     const [session] = chatSessions(runsDir, root);
     const seed = await sessionSeed(session!, runsDir, NO_ENV);
     expect(seed.waiting.sort((a, b) => a.run.localeCompare(b.run))).toEqual([

@@ -60,7 +60,7 @@ import { applyWaitsRecord, nodeCalls, type WaitInfo, WaitsState, wakeableNodes, 
 const INDEX_FILE = "index.sqlite";
 
 /** The index layout's version. */
-const INDEX_VERSION = 13;
+const INDEX_VERSION = 14;
 
 /**
  * What `PRAGMA user_version` holds: the layout version and the run-log schema the stored scans
@@ -84,7 +84,6 @@ const SCHEMA = `CREATE TABLE runs (
   flow TEXT,
   started_at TEXT,
   ended_at TEXT,
-  parent_run_id TEXT,
   last_seq INTEGER,
   result TEXT,
   input_tokens INTEGER NOT NULL,
@@ -107,7 +106,6 @@ const COLUMNS = [
   "flow",
   "started_at",
   "ended_at",
-  "parent_run_id",
   "last_seq",
   "result",
   "input_tokens",
@@ -166,8 +164,6 @@ export interface RunIndexRow {
   readonly startedAt: string | null;
   /** For a `succeeded`, `failed` or `cancelled` run, the time of the log's last record; otherwise `null`. */
   readonly endedAt: string | null;
-  /** The id of the run that started this one (`run_started.parent`), or `null`. */
-  readonly parentRunId: string | null;
   /**
    * The memories the run was bound to, as its START inputs recorded them, in input-name order; an
    * Optional memory left out recorded none. `yian memory` finds the runs that used a memory here.
@@ -411,7 +407,6 @@ interface StoredRow {
   flow: string | null;
   startedAt: string | null;
   endedAt: string | null;
-  parentRunId: string | null;
   memories: RunIndexMemory[];
   lastSeq: number | null;
   /** The value END's success names, whatever the status; `null` until END succeeded. */
@@ -905,7 +900,6 @@ function readRun(log: string, runId: string, saved: StoredRow | null, stat: fs.S
         row.flow = record.flow === null ? null : join(record.flow.dir, record.flow.root);
         declared = declaredMemories(record.flow);
         row.startedAt = entry.at;
-        row.parentRunId = record.parent?.runId ?? null;
       }
       // Read before the row changes, so a failure leaves it at the record before this one.
       let result = row.result;
@@ -1048,7 +1042,6 @@ function emptyRow(runId: string): StoredRow {
     flow: null,
     startedAt: null,
     endedAt: null,
-    parentRunId: null,
     memories: [],
     lastSeq: null,
     result: null,
@@ -1106,7 +1099,6 @@ function toColumns(row: StoredRow): (string | number | null)[] {
     row.flow,
     row.startedAt,
     row.endedAt,
-    row.parentRunId,
     row.lastSeq,
     row.result,
     row.inputTokens,
@@ -1133,7 +1125,6 @@ function fromColumns(columns: SqliteRow): StoredRow {
     flow: columns["flow"] as string | null,
     startedAt: columns["started_at"] as string | null,
     endedAt: columns["ended_at"] as string | null,
-    parentRunId: columns["parent_run_id"] as string | null,
     memories: memoriesFromJson(columns["memories"]),
     lastSeq: columns["last_seq"] as number | null,
     result: columns["result"] as string | null,

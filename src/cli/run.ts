@@ -1728,8 +1728,8 @@ function runFolderMismatch(log: string, runId: string | null, runsDir: string): 
  * (`unreadable at seq N` for a log yian can't read from seq N), start time and flow file (`-` for
  * none, or a flow built in code), each cell showing its control characters on a terminal; nothing
  * when there are no runs. With `json`, one document whose
- * `runs` holds each row: `run_id`, `flow`, `status`, `started_at`, `ended_at`, `parent_run_id`,
- * `memories` (each memory input's `input`, `identity` and `type`, never its location), `last_seq`,
+ * `runs` holds each row: `run_id`, `flow`, `status`, `started_at`, `ended_at`, `memories` (each
+ * memory input's `input`, `identity` and `type`, never its location), `last_seq`,
  * `result` (the run's output, `null` until it succeeded), the token sums, for a waiting
  * run `ready` and `wake_at` (`false` and `null` otherwise), and `unreadable` (`seq` and `reason`,
  * or `null`). A log the update can't read is a `warning:` line on stderr: once until it changes, or
@@ -1770,7 +1770,6 @@ async function listRuns({ json }: { json: boolean }, io: CliIo): Promise<number>
       status: row.status,
       started_at: row.startedAt,
       ended_at: row.endedAt,
-      parent_run_id: row.parentRunId,
       memories: row.memories.map(({ input, identity, type }) => ({ input, identity, type })),
       last_seq: row.lastSeq === null ? null : BigInt(row.lastSeq),
       result: row.result === null ? null : parseJson(row.result, "codec"),

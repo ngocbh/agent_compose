@@ -496,7 +496,8 @@ test("run_started records the flow files, the yian version and no parent", async
   const dir = freshDir("start");
   writeTree(dir, SHAPES["two levels"]!.files);
 
-  const record = started(await runInto(await loadRoot(dir)));
+  const log = await runInto(await loadRoot(dir));
+  const record = started(log);
 
   expect(record.flow).toEqual({
     root: "flow.yaml",
@@ -505,7 +506,9 @@ test("run_started records the flow files, the yian version and no parent", async
     files: SHAPES["two levels"]!.keys,
   });
   expect(record.yianVersion).toBe(VERSION);
-  expect(record.parent).toBeNull();
+  // A log describes one run: how runs connect is the host's to keep.
+  expect("parent" in record).toBe(false);
+  expect(Object.keys(readRunLog(log)[0]!.payload)).not.toContain("parent");
   // A TOOL node's tool is not one an AGENT grants.
   expect(record.tools).toEqual({});
   expect(record.skills).toEqual({});
@@ -526,33 +529,19 @@ test.each(["", ".", "..", "/"])("a source label %p with no file name keys the ro
   await runInto(loaded, {}, {});
 });
 
-test("run_started records the parent the host names", async () => {
+test("runFlow refuses the removed parent option by name, before the log is made", async () => {
   const dir = freshDir("parent");
-  writeTree(dir, SHAPES["one level"]!.files);
-  const flow = await loadRoot(dir);
-
-  const owned = { runId: "p", node: "n", inbox: "messages", label: "review r1" };
-  expect(started(await runInto(flow, { parent: owned })).parent).toEqual(owned);
-  expect(started(await runInto(flow, { parent: { runId: "p" } })).parent).toEqual({
-    runId: "p",
-    node: null,
-    inbox: null,
-    label: null,
-  });
-});
-
-test("a parent inbox without a label is refused before the log is made", async () => {
-  const dir = freshDir("unlabelled");
   writeTree(dir, SHAPES["one level"]!.files);
   const flow = await loadRoot(dir);
   const log = freshLog();
 
+  const parent = { runId: "p", inbox: "m", label: "review r1" };
   const error = await rejected(
-    runFlow(flow, { q: "x" }, { log, env: hostEnv(logs), tools: { lookup: lookup() }, parent: { runId: "p", inbox: "m" } }),
+    runFlow(flow, { q: "x" }, { log, env: hostEnv(logs), tools: { lookup: lookup() }, parent } as never),
   );
 
   expect(error).toBeInstanceOf(RangeError);
-  expect((error as Error).message).toBe("RunStarted parent inbox needs a label to sign the child's reports");
+  expect((error as Error).message).toBe("parent was removed: a run log describes one run; keep links between runs in your host");
   expect(existsSync(log)).toBe(false);
 });
 

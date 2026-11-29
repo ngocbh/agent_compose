@@ -30,6 +30,7 @@ import {
   RunLogLineTooLongError,
   RunLogSchemaError,
   runRecordOffsets,
+  RunStartedRecord,
   RunStoppedRecord,
   SCHEMA_VERSION,
 } from "../../src/runtime/log.ts";
@@ -158,8 +159,8 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("the schema version is 39", () => {
-  expect(SCHEMA_VERSION).toBe(39);
+test("the schema version is 40", () => {
+  expect(SCHEMA_VERSION).toBe(40);
 });
 
 test.each([7, 8, 9])("retired schema %d record is rejected by name", (schema) => {
@@ -188,11 +189,28 @@ test.each<[number, string]>([
   [36, "a take could read a list of inboxes, which its records name"],
   [37, "an interrupt could cut only the agents reading its inbox, leaving no Stop"],
   [38, "a resumed take re-read only its own claim"],
+  [39, "a run's start named the run that started it"],
 ])("a schema %d record, from before %s, is retired", (schema) => {
   const line = `{"kind":"node_started","payload":{"node_id":"work"},"run_id":"run","schema":${schema},"seq":0}`;
   const error = expectError(() => decodeRecord(line), RunLogSchemaError, retired(schema)) as RunLogSchemaError;
   expect(error.schema).toBe(schema);
   expectError(() => new RecordEnvelope(schema, "run", 0, new NodeStartedRecord("work")), RunLogSchemaError, retired(schema));
+});
+
+test("a schema-39 log, whose run start names the run that started it, is refused by name and left as it was", () => {
+  const file = path.join(dir, "child.jsonl");
+  const start = new RunStartedRecord({ flowFingerprint: DIGEST, startWiringOverride: {}, effectiveLlmByStaticPath: {}, numWorkers: 0 });
+  const parent = '"parent":{"inbox":"news","label":"greet r1","node":null,"run_id":"chat"},';
+  const line = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "chat-r1", 0, start, AT))
+    .replace(`"schema":${SCHEMA_VERSION}`, '"schema":39')
+    .replace('"num_workers":0,', `"num_workers":0,${parent}`);
+  expect(line).toContain(parent);
+  fs.writeFileSync(file, `${line}\n`);
+  const message = `run log ${file} line 1 (seq 0): ${retired(39)}`;
+  expectError(() => JsonlRunLog.resume(file), RunLogSchemaError, message);
+  expectError(() => [...iterRunRecords(file)], RunLogSchemaError, message);
+  expect(fs.readFileSync(file, "utf8")).toBe(`${line}\n`);
+  expectUnlocked(file);
 });
 
 test.each<[number, string]>([
