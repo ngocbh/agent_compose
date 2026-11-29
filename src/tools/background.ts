@@ -12,6 +12,15 @@ import { isRecord, jsTypeName } from "../typesys/values.ts";
 import type { ToolContext } from "./context.ts";
 import type { FunctionTool } from "./function_tools.ts";
 
+/** The built-in that lists an agent's background calls. */
+export const BACKGROUND_LIST = "background_list";
+/** The built-in that waits for one of an agent's background calls to end. */
+export const BACKGROUND_WAIT = "background_wait";
+/** The built-in that stops one of an agent's background calls. */
+export const BACKGROUND_CANCEL = "background_cancel";
+/** The background built-ins' names, which no host tool may take, whatever an agent sets. */
+export const BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set([BACKGROUND_LIST, BACKGROUND_WAIT, BACKGROUND_CANCEL]);
+
 /** What a tool's `onYield` hook gives when its call moves to the background. */
 export interface YieldInfo {
   /** The call's label, in place of the declared one. */

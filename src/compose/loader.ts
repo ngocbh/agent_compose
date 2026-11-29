@@ -330,8 +330,8 @@ function validateSystem(system: ValueRecord, cursor: SourceCursor | null = null)
 
 /**
  * Reject a file-scoped callable declaration under a reserved name, at its key: a name in the
- * inline-flow namespace, or a built-in's name (`take`, `sleep`, `ask`, `ask_user`, `load_skill`),
- * so such a name never means two things.
+ * inline-flow namespace, or a built-in's name (`take`, `sleep`, `ask`, `ask_user`, `load_skill`,
+ * `background_list`, `background_wait`, `background_cancel`), so such a name never means two things.
  *
  * @throws LoadError when a `defs:` name or `uses:` alias starts with `INLINE_FLOW_PREFIX` or is a
  *   built-in's name.

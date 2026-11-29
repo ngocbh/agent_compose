@@ -13,8 +13,8 @@
  * serves both the agent's `ask_user` tool and the TOOL built-in `ask`, through
  * `new ToolSet({ ask: handler, ... })`.
  *
- * Knows about: `tools/context`, `tools/errors`, `tools/function_tools`, `tools/gate` (the hook's
- * type), `tools/grants`, `tools/mcp`, `tools/modules` (a started module's type), `tools/types`,
+ * Knows about: `tools/background` (the built-ins' names), `tools/context`, `tools/errors`,
+ * `tools/function_tools`, `tools/gate` (the hook's type), `tools/grants`, `tools/mcp`, `tools/modules` (a started module's type), `tools/types`,
  * `skills/tool` (the reserved `load_skill` name), `defaults`, typesys and diagnostics.
  */
 
@@ -36,6 +36,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
+import { BACKGROUND_TOOL_NAMES } from "./background.ts";
 import { ASK, ASK_USER, isPending, SLEEP, TAKE, ToolContext, toolCallId } from "./context.ts";
 import { isToolCheckError, ToolCheckError, toolErrorKinds } from "./errors.ts";
 import { FunctionTool, isFunctionTool, type StandardIssue, type StandardResult } from "./function_tools.ts";
@@ -50,8 +51,18 @@ export { ASK, ASK_USER };
 /** Maps tool id to the `FunctionTool` registered under it. */
 export const TOOL_REGISTRY = new Map<string, FunctionTool>();
 
-/** Names no host tool may take: the engine built-ins, the run's ask slot and the skills tool. */
-export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([TAKE, SLEEP, ASK, ASK_USER, LOAD_SKILL]);
+/**
+ * Names no host tool may take: the engine built-ins, the run's ask slot, the skills tool and the
+ * background built-ins.
+ */
+export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  TAKE,
+  SLEEP,
+  ASK,
+  ASK_USER,
+  LOAD_SKILL,
+  ...BACKGROUND_TOOL_NAMES,
+]);
 
 /**
  * Return why a model can't be granted `tool` of `group` (a library's def or a module's tool): it
@@ -75,6 +86,7 @@ const ASK_HINT = "pass tools: {...registeredTools(), ask: handler} to runFlow or
 function reservedReason(name: string): string {
   if (name === TAKE || name === SLEEP) return `an engine built-in; reach it with \`call: ${name}\``;
   if (name === ASK || name === ASK_USER) return ASK_HINT;
+  if (BACKGROUND_TOOL_NAMES.has(name)) return "a background built-in, granted to an agent with background_tools: true";
   return "granting skills binds it";
 }
 

@@ -87,6 +87,13 @@ test("a listed module tool that would show under a built-in's name is refused at
   );
 });
 
+test("a module alias `background` can't list a tool `list`, which would show as a background built-in", async () => {
+  const text = app({ background: "./crm.ts" }, ["a: {kind: agent, prompt: hi, tools: [{background: [list]}]}"]);
+  expect(await refusal(text)).toBe(
+    "node 'a': tool `list` of `background` would show as `background_list`, a name yian reserves; rename the alias or the tool",
+  );
+});
+
 test("a module resolves in the importing file's folder, never on system: paths", async () => {
   mkdirSync(join(tmp, "sub"));
   writeFileSync(join(tmp, "sub", "own.ts"), MODULE);

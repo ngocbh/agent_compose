@@ -17,6 +17,8 @@ import {
   invokeToolTrusted,
   registeredTools,
   registerTool,
+  RESERVED_TOOL_NAMES,
+  reservedShownError,
   resolveTools,
   TOOL_REGISTRY,
   ToolSet,
@@ -1079,4 +1081,19 @@ describe("sourceOf", () => {
     const unsourced = run.withNodeScope({ groups, tools: [] });
     expect(() => unsourced.sourceOf({ group: "lessons", name: "read" })).toThrow(missing);
   });
+});
+
+test("the background built-ins' names are reserved, by the name the model sees", () => {
+  for (const name of ["background_list", "background_wait", "background_cancel"]) {
+    expect(RESERVED_TOOL_NAMES.has(name)).toBe(true);
+  }
+  expect(reservedShownError("tool", "background", "list")).toContain(
+    "would show as `background_list`, a name yian reserves",
+  );
+  expect(() => new ToolSet({ background_wait: tool("background_wait") })).toThrow(
+    'tools["background_wait"]: the name is reserved by yian: a background built-in, granted to an agent with background_tools: true',
+  );
+  expect(() => new ToolSet({ background: [tool("wait")] })).toThrow(
+    "background's 'wait' could show as 'background_wait', a reserved name; rename one",
+  );
 });

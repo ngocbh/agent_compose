@@ -117,3 +117,11 @@ test("a granted def that would show under a built-in's name is refused, whole or
     );
   }
 });
+
+test("a library alias `background` can't grant a def `cancel`, which would show as a background built-in", async () => {
+  const lib = await loadFlow(LIBRARY.replace("  quote:", "  cancel:"), { sourceLabel: "background.yaml" });
+  const text = "id: app\nname: app\nuses:\n  background: ./background\nnodes:\n  a: {kind: agent, prompt: hi, tools: [background]}\n";
+  expect((await loadErrorAsync(loadFlow(text, { childResolver: () => lib }))).message).toBe(
+    "node 'a': def `cancel` of `background` would show as `background_cancel`, a name yian reserves; rename the alias or the def",
+  );
+});
