@@ -137,3 +137,28 @@ test("the yield's text ends with the call's last progress", async () => {
   const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background: fakeBackground(), scheduler }));
   expect(resultText(steps, "c1")).toEndWith("don't poll it.\n\nlinking 3 of 4");
 });
+
+test("a sibling's fault kills a call whose yield didn't commit, but not one whose yield did", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = slowTool({ wait: 5 }, {}, { safe: true });
+  // Its throw at 6 s, after build's yield at 5 s, fails the node.
+  const fault = tool({
+    name: "fault",
+    description: "Fail.",
+    parameters: { type: "object" },
+    isConcurrencySafe: () => true,
+    execute: () => scheduler.sleep(6_000).then(() => Promise.reject(new Error("boom"))),
+  });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["fault", {}, "c2"])], CONFIG);
+  const after = await runAgentWith(agentContext({ model, tools: { build: build.tool, fault }, background: fakeBackground(), scheduler }));
+  expect(after.failed).toBe(true);
+  expect(yieldOf(after.steps, "c1")).toBeDefined();
+  expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
+
+  // The yield's write throws, so the call never left its group, whose failure aborts it.
+  const refused = slowTool({ wait: 5 });
+  const cut = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: refused.tool }, background: fakeBackground(), refuseYields: true }));
+  expect([cut.failed, (cut.error as Error).message]).toEqual([true, "refused yield"]);
+  expect(refused.calls[0]!.ctx.signal.aborted).toBe(true);
+  expect(yieldOf(cut.steps, "c1")).toBeUndefined();
+});

@@ -93,10 +93,11 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  * `reply`), or reject with what it throws.
  *
  * When the window ends first, the call moves: `moved` aborts, a label is claimed, and the yield is
- * written, with nothing awaited between, so the call either ends in its window or moves. Then this
- * resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) doesn't move:
- * it ends with its group. A yield whose write throws gives its label back, and this rejects with
- * what it threw.
+ * written, with nothing awaited between, so the call either ends in its window or moves. Only once
+ * the yield is written does the call's signal stop following `group`'s, so a call that didn't
+ * move dies with its group. Then this resolves with `Moved`. A call whose signal aborted (a stop,
+ * or a sibling's failure) doesn't move. A yield whose write throws gives its label back, and this
+ * rejects with what it threw.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -112,7 +113,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
   };
   let state: "window" | "moved" | "over" = "window";
   return new Promise((resolve, reject) => {
-    /** End the window as `finish` does. */
+    /** End the call in its window as `finish` does. */
     const over = (finish: () => void) => {
       state = "over";
       timer.abort();
@@ -132,12 +133,14 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         ports.write(text, fields);
       } catch (error) {
         claim.drop();
-        over(() => reject(error));
+        state = "over";
+        reject(error);
         return;
       }
       claim.committed();
       state = "moved";
       timer.abort();
+      unlink();
       resolve(new Moved(text));
     };
     let running: Promise<unknown>;
