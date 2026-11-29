@@ -304,7 +304,7 @@ export function prepareDelivery(state: RunState, op: DeliveryOp): PreparedTransi
   const by = op.by ?? null;
   switch (op.kind) {
     case "send":
-      return prepareSend(state, op.inbox, op.event, op.key ?? null, by);
+      return prepareSend(state, op.inbox, op.event, op.key ?? null, by, op.background ?? null);
     case "withdraw":
       return prepareWithdraw(state, op.inbox, op.events ?? null, by);
     case "complete":

@@ -4,8 +4,8 @@
  * run scan (`RunScan`), so both read the same calls from the same records, and one reader of a
  * yield's shape serves the fold and the reducer's check.
  *
- * Knows about: runtime/log (records, record times), runtime/waits (`intOrNull`), nodes/base
- * (`BackgroundMove`), diagnostics, typesys.
+ * Knows about: runtime/log (records, record times, `BackgroundSend`), runtime/waits (`intOrNull`),
+ * nodes/base (`BackgroundMove`), diagnostics, typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -13,7 +13,7 @@ import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
-import { NodeStepRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import { type BackgroundSend, NodeStepRecord, PoolCommitRecord, type RunRecord, recordTimeMs } from "./log.ts";
 import { intOrNull } from "./waits.ts";
 
 /** How a background call ended. */
@@ -24,7 +24,7 @@ export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdr
 const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
-/** One background call, opened by its yield. Its last four fields change once, when it settles. */
+/** One background call, opened by its yield. Its last five fields change once, when it settles. */
 export interface BackgroundCall {
   /** The call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
@@ -50,6 +50,11 @@ export interface BackgroundCall {
   delivered: BackgroundDelivery | null;
   /** The seq of the record that settled it; `null` while open, or when a scan reads the run's end. */
   settledAt: number | null;
+  /**
+   * The call's whole result, from the end note that settled it. Only the run's state keeps it: a
+   * scan folds `null`, and the JSON form leaves it out.
+   */
+  result: string | null;
 }
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
@@ -62,9 +67,9 @@ const CALL_KEYS = [
 export class BackgroundState {
   readonly calls = new Map<string, BackgroundCall>();
 
-  /** Return the plain JSON form, the map as its `[handle, call]` entries in order. */
-  toJSON(): { calls: [string, BackgroundCall][] } {
-    return { calls: [...this.calls] };
+  /** Return the plain JSON form, the map as its `[handle, call]` entries in order, each without its `result`. */
+  toJSON(): { calls: [string, Omit<BackgroundCall, "result">][] } {
+    return { calls: [...this.calls].map(([handle, { result: _, ...call }]) => [handle, call]) };
   }
 
   /**
@@ -127,6 +132,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     outcome: outcome as BackgroundOutcome | null,
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
+    result: null,
   };
 }
 
@@ -213,16 +219,51 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     outcome: settled ? "cancelled" : null,
     delivered: settled ? "none" : null,
     settledAt: settled ? seq : null,
+    result: null,
   };
 }
 
 /**
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
- * `cancelled` when it was cancelled as it moved. A handle already in the map is never opened again.
+ * `cancelled` when it was cancelled as it moved, and an end note's send settles its open call
+ * `note`, keeping its result when `full` (the run's state) says so. A handle already in the map is
+ * never opened again, and a send the run would refuse (`backgroundSendRefusal`) settles nothing.
  */
-export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly seq: number; readonly record: RunRecord }): void {
-  const call = openedBy(envelope.seq, envelope.record);
+export function applyBackgroundRecord(
+  b: BackgroundState,
+  envelope: { readonly seq: number; readonly record: RunRecord },
+  options: { readonly full?: boolean } = {},
+): void {
+  const { seq, record } = envelope;
+  if (record instanceof PoolCommitRecord && record.background !== null && "outcome" in record.background) {
+    // A send's key is `<START>.<inbox>`, and the START writes it.
+    const inbox = record.key.slice(record.nodeId.length + 1);
+    if (backgroundSendRefusal(b, inbox, record.background) !== null) return;
+    const { outcome, result } = record.background;
+    const kept = options.full === true ? result : null;
+    Object.assign(b.calls.get(record.background.handle)!, { state: "settled", outcome, delivered: "note", settledAt: seq, result: kept });
+    return;
+  }
+  const call = openedBy(seq, record);
   if (call !== null && !b.calls.has(call.handle)) b.calls.set(call.handle, call);
+}
+
+/**
+ * Return why the run refuses a send to `inbox` that speaks for the background call `send` names,
+ * or `null`: no call of the inbox has its handle (`unknown_call`), or the call already settled
+ * (`settled`).
+ */
+export function backgroundSendRefusal(
+  b: BackgroundState,
+  inbox: string,
+  send: BackgroundSend,
+): { readonly reason: "unknown_call" | "settled"; readonly message: string } | null {
+  const call = b.calls.get(send.handle);
+  const handle = reprText(send.handle);
+  if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
+  if (call.inbox !== inbox) return { reason: "unknown_call", message: `background call ${handle} isn't a call of inbox ${reprText(inbox)}` };
+  if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
+  return null;
 }
 
 /** Settle every open call `cancelled` at `seq`, the commit that ended the run; none was delivered. */
