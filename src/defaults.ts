@@ -251,20 +251,23 @@ export const ENTRIES = Object.freeze([
   // resume reads the values the run started with.
   entry("BACKGROUND_WAIT_SECONDS", {
     default: 5,
-    description: "Seconds an agent's background-capable tool call runs before it moves to the background, when the tool and the call set no `wait`",
+    description:
+      "Seconds an agent's background-capable tool call runs before it moves to the background, when the tool and the call set no `wait`",
     group: "setting",
     minimum: 0,
   }),
   entry("BACKGROUND_MAX_WAIT_SECONDS", {
     default: 120,
-    description: "Longest wait in seconds a call may ask for before it moves to the background, when its tool sets no `maxWait`; also caps `background_wait`",
+    description:
+      "Longest wait in seconds a call may ask for before it moves to the background, when its tool sets no `maxWait`; also caps `background_wait`",
     group: "setting",
     minimum: 1,
   }),
   // A call in the background runs unseen, so it is stopped at a limit unless its tool asks for none.
   entry("BACKGROUND_TIME_LIMIT_SECONDS", {
     default: 1800,
-    description: "Longest a background tool call runs, in seconds from its start, when its tool sets no `timeLimit`; -1 is no limit",
+    description:
+      "Longest a background tool call runs, in seconds from its start, when its tool sets no `timeLimit`; -1 is no limit",
     group: "setting",
     minimum: 1,
     noLimit: -1,

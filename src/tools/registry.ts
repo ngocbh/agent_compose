@@ -14,8 +14,9 @@
  * `new ToolSet({ ask: handler, ... })`.
  *
  * Knows about: `tools/background` (the built-ins' names), `tools/context`, `tools/errors`,
- * `tools/function_tools`, `tools/gate` (the hook's type), `tools/grants`, `tools/mcp`, `tools/modules` (a started module's type), `tools/types`,
- * `skills/tool` (the reserved `load_skill` name), `defaults`, typesys and diagnostics.
+ * `tools/function_tools`, `tools/gate` (the hook's type), `tools/grants`, `tools/mcp`,
+ * `tools/modules` (a started module's type), `tools/types`, `skills/tool` (the reserved
+ * `load_skill` name), `defaults`, typesys and diagnostics.
  */
 
 import { current } from "../defaults.ts";
@@ -55,14 +56,7 @@ export const TOOL_REGISTRY = new Map<string, FunctionTool>();
  * Names no host tool may take: the engine built-ins, the run's ask slot, the skills tool and the
  * background built-ins.
  */
-export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([
-  TAKE,
-  SLEEP,
-  ASK,
-  ASK_USER,
-  LOAD_SKILL,
-  ...BACKGROUND_TOOL_NAMES,
-]);
+export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([TAKE, SLEEP, ASK, ASK_USER, LOAD_SKILL, ...BACKGROUND_TOOL_NAMES]);
 
 /**
  * Return why a model can't be granted `tool` of `group` (a library's def or a module's tool): it

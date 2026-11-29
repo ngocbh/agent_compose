@@ -8,8 +8,8 @@
  * reducer, so the same validated carriers can back memory and JSONL logs without creating an
  * authority cycle.
  *
- * Knows about: diagnostics, memory/base (`Author`), nodes/base, nodes/contracts, platform, typesys, and
- * tools/background (`RecordedBackground`).
+ * Knows about: diagnostics, memory/base (`Author`), nodes/base, nodes/contracts, platform,
+ * tools/background (`RecordedBackground`), typesys.
  */
 
 import fs from "node:fs";

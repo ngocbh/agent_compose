@@ -841,8 +841,8 @@ export class AgentDescriptor extends NodeDescriptor {
 
   /**
    * Check the `prompt:`, `system_prompt:`, `tools:`, `retries:`, `skills:`, `steer_inbox:` and
-   * `background_tools:` shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into its source and
-   * `steerRender`.
+   * `background_tools:` shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into
+   * its source and `steerRender`.
    *
    * @throws LoadError at the field for a bad shape or a lone surrogate in a prompt.
    */
