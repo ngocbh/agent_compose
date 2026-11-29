@@ -14,6 +14,8 @@
  *              tools/context, tools/gate, tools/grants, typesys.
  */
 
+import { createHash } from "node:crypto";
+
 import { localTypes } from "../compile/declared_types.ts";
 import { expansionDigest } from "../compile/manifest.ts";
 import { CompiledFlow, copyGraph, Edge, END_ID, Flow, GrowthRejected, START_ID, validateGrowthMetadata } from "../compile/model.ts";
@@ -86,10 +88,11 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState, settleAtEnd, yieldFacts } from "./background.ts";
+import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, settleAtEnd, yieldFacts } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
+  type BackgroundSend,
   canonicalSeed,
   canonicalTyped,
   decodeRecord,
@@ -230,7 +233,8 @@ export type DeliveryRefusal =
   | "call_settled"
   | "not_host_call"
   | "not_held"
-  | "unknown_send";
+  | "unknown_send"
+  | "settled";
 
 /** A send, withdraw, complete, release, close, interrupt or cancel the run refuses; nothing was appended. */
 export class DeliveryRefused extends YianRangeError {
@@ -1052,6 +1056,8 @@ export interface SentKey {
   readonly value: string;
   /** Who made the send, as the run log writes it; `null` when its call said no one. */
   readonly by: string | null;
+  /** The sha256 of the background call's part the send held, as the run log writes it; `null` for none. */
+  readonly background: string | null;
 }
 
 /** A send that repeats a keyed send the run holds: it appends nothing, and its seq is that send's. */
@@ -1273,9 +1279,9 @@ const TAKE_ENVELOPE_LEVELS = 2;
  * Prepare a host's send of `event` to the top-level inbox `inbox`: a commit by the START under
  * `<START>.<inbox>`, applied at once to the inbox store, never to the pool.
  *
- * With `key`, the send is recorded with it, and a later send with the same key, inbox, value and
- * `by` is its repeat: it appends nothing and gives the first send's seq, even once the inbox is
- * closed.
+ * With `key`, the send is recorded with it, and a later send with the same key, inbox, value, `by`
+ * and `background` is its repeat: it appends nothing and gives the first send's seq, even once the
+ * inbox is closed.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1283,19 +1289,24 @@ const TAKE_ENVELOPE_LEVELS = 2;
  *   checked against `T`.
  * @param key The send's idempotency key, or `null` for none.
  * @param by Who makes the send, recorded with it; `null` for none.
+ * @param background The background call a keyed send speaks for (its owner's), recorded with it;
+ *   an end note settles the call. `null` for none.
  * @returns The canonical `PoolCommitRecord` and its plan, with no observers; or, for a repeat of a
  *   keyed send, that send's seq.
- * @throws TypeError when `state` or `inbox` has the wrong type, `key` isn't a string or null, or
- *   `by` isn't an author or null.
- * @throws RangeError when a field of `by` is empty.
+ * @throws TypeError when `state` or `inbox` has the wrong type, `key` isn't a string or null, `by`
+ *   isn't an author or null, or `background` isn't an object or null.
+ * @throws RangeError when a field of `by` is empty, or `background` is no `BackgroundSend` or
+ *   comes without `key`.
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
  *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no
  *   such inbox; `inbox_closed` once it is closed (unless `key` repeats a send); `invalid_value`
  *   when `event` isn't a host value, nests deeper than two levels under the run's
  *   `MAX_VALUE_NESTING` (a take reads it inside `{events: [...]}`), or fails `T` (the
- *   `TypeCheckError` is the cause); `key_reused`
- *   when an earlier send holds `key` with another inbox, value or `by`; `too_large` when its
- *   run-log JSON is over the run's `MAX_EVENT_BYTES`.
+ *   `TypeCheckError` is the cause); for `background`, `unknown_call` when no call of the inbox
+ *   has its handle, `settled` once that call settled, and `too_large` when its result is over the
+ *   run's `MAX_EVENT_BYTES`; `key_reused` when an earlier send holds `key` with another inbox,
+ *   value, `by` or `background`; `too_large` when its run-log JSON is over the run's
+ *   `MAX_EVENT_BYTES`.
  */
 export function prepareSend(state: RunState, inbox: string, event: unknown): PreparedTransition;
 export function prepareSend(
@@ -1304,6 +1315,7 @@ export function prepareSend(
   event: unknown,
   key: string | null,
   by?: Author | null,
+  background?: BackgroundSend | null,
 ): PreparedTransition | RepeatedSend;
 export function prepareSend(
   state: RunState,
@@ -1311,6 +1323,7 @@ export function prepareSend(
   event: unknown,
   key: string | null = null,
   by: Author | null = null,
+  background: BackgroundSend | null = null,
 ): PreparedTransition | RepeatedSend {
   if (!isExactly(state, RunState)) throw new YianTypeError("prepareSend expects a RunState");
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
@@ -1356,18 +1369,44 @@ export function prepareSend(
       cause: error,
     });
   }
+  const record = new PoolCommitRecord(state.flow.startId, sendKey(state, inbox), wire, { sendKey: key, by: sender, background });
+  const same = sent?.inbox === inbox && sent.value === logJson(wire) && sent.by === byJson(sender);
+  if (same && sent!.background === backgroundDigest(record.background)) return { repeatOf: sent!.seq };
+  const refused = record.background === null ? null : backgroundRefusal(state, inbox, record.background);
+  if (refused !== null) throw new DeliveryRefused(refused.reason, refused.message);
   if (sent !== undefined) {
-    if (sent.inbox === inbox && sent.value === logJson(wire) && sent.by === byJson(sender)) return { repeatOf: sent.seq };
-    throw new DeliveryRefused(
-      "key_reused",
-      `send key ${reprText(key!)} was used by send ${sent.seq} with another value, inbox or by`,
-    );
+    const what = same ? "a different background" : "another value, inbox or by";
+    throw new DeliveryRefused("key_reused", `send key ${reprText(key!)} was used by send ${sent.seq} with ${what}`);
   }
   const size = eventBytes(wire.value);
   if (size > state.runDefaults.maxEventBytes) {
     throw new DeliveryRefused("too_large", eventTooLarge(`the event to inbox ${reprText(inbox)}`, size, state));
   }
-  return prepareRecord(state, new PoolCommitRecord(state.flow.startId, sendKey(state, inbox), wire, { sendKey: key, by: sender }));
+  return prepareRecord(state, record);
+}
+
+/**
+ * The sha256 of a send's `background` as the run log writes it, so two can be compared without the
+ * run keeping a result; `null` for none.
+ */
+function backgroundDigest(background: BackgroundSend | null): string | null {
+  return background === null ? null : createHash("sha256").update(logJson(background)).digest("hex");
+}
+
+/**
+ * Return why the run refuses a send to `inbox` that speaks for `background`'s call, or `null`:
+ * `backgroundSendRefusal`'s reasons, or `too_large` for a result over the run's `MAX_EVENT_BYTES`.
+ */
+function backgroundRefusal(
+  state: RunState,
+  inbox: string,
+  background: BackgroundSend,
+): { readonly reason: DeliveryRefusal; readonly message: string } | null {
+  const refused = backgroundSendRefusal(state.background, inbox, background);
+  if (refused !== null || !("result" in background)) return refused;
+  const size = eventBytes(background.result);
+  if (size <= state.runDefaults.maxEventBytes) return null;
+  return { reason: "too_large", message: eventTooLarge(`the result of background call ${reprText(background.handle)}`, size, state) };
 }
 
 /** `by` as the run log writes it, so two can be compared; `null` for none. */
@@ -3402,7 +3441,17 @@ function commitPoolCommit(log: RunLog, state: RunState, prepared: PreparedTransi
     seqs.push(prepared.expectedSequence);
     if (by !== null) state.sendBy.set(prepared.expectedSequence, by);
     if (sent !== null) {
-      state.sendKeys.set(sent, Object.freeze({ seq: prepared.expectedSequence, inbox, value: plan.valueJson!, by: byJson(by) }));
+      const { background } = prepared.record as PoolCommitRecord;
+      state.sendKeys.set(
+        sent,
+        Object.freeze({
+          seq: prepared.expectedSequence,
+          inbox,
+          value: plan.valueJson!,
+          by: byJson(by),
+          background: backgroundDigest(background),
+        }),
+      );
     }
   } else if (plan.commitKind === "messages") {
     const pending: PendingMessages = { seq: prepared.expectedSequence, key: plan.key, valueJson: plan.messagesJson! };
@@ -6236,6 +6285,8 @@ function validateSend(state: RunState, record: PoolCommitRecord): void {
   if (size > state.runDefaults.maxEventBytes) throw new YianRangeError(eventTooLarge(`the send to ${reprText(name)}`, size, state));
   const held = record.sendKey === null ? undefined : state.sendKeys.get(record.sendKey);
   if (held !== undefined) throw new YianRangeError(`send key ${reprText(record.sendKey!)} is already held by send ${held.seq}`);
+  const refused = record.background === null ? null : backgroundRefusal(state, name, record.background);
+  if (refused !== null) throw new YianRangeError(refused.message);
 }
 
 /**

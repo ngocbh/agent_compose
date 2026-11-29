@@ -46,6 +46,7 @@ import {
   stripTypes,
   syncFolder,
   TypeStripError,
+  unrefScheduler,
   USER_AGENT,
   VERSION,
   virtualScheduler,
@@ -620,6 +621,33 @@ describe("realScheduler", () => {
 
   test("now() is the wall clock", () => {
     expect(Math.abs(realScheduler.now() - Date.now())).toBeLessThan(1000);
+  });
+});
+
+describe("unrefScheduler", () => {
+  test("it sleeps on the system clock, and an abort rejects with its reason", async () => {
+    expect(Math.abs(unrefScheduler.now() - Date.now())).toBeLessThan(1000);
+    // Its timer holds nothing, so a ref'd one keeps Node's event loop running through the sleep.
+    const keep = setInterval(() => {}, 1000);
+    try {
+      const started = performance.now();
+      await unrefScheduler.sleep(30);
+      // Node may fire a timer up to 1 ms early, as for realScheduler.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(29);
+    } finally {
+      clearInterval(keep);
+    }
+    const reason = new Error("stop");
+    expect(await rejection(unrefScheduler.sleep(10_000, AbortSignal.abort(reason)))).toBe(reason);
+  });
+
+  test.if(runtime === "bun")("its timers never hold the process open", () => {
+    // A child that only sleeps a minute on it exits at once.
+    const script = `const { unrefScheduler } = await import(${JSON.stringify(SOURCE_URL)}); void unrefScheduler.sleep(60_000);`;
+    const started = performance.now();
+    const child = spawnSync(process.execPath, ["-e", script], { cwd: ROOT, timeout: 20_000 });
+    expect(child.status).toBe(0);
+    expect(performance.now() - started).toBeLessThan(20_000);
   });
 });
 

@@ -2375,7 +2375,8 @@ async function deliverTo(
  * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
  *   result, `unknown_inbox`, `inbox_closed` (not for a repeat of a keyed send), `invalid_value`
  *   (the `TypeCheckError` is the cause), `key_reused` (an earlier send holds the key with another
- *   inbox, value or `by`) or `too_large` (over the run's `YIAN_MAX_EVENT_BYTES`).
+ *   inbox, value or `by`, or is a background call's note, which a host's send never repeats) or
+ *   `too_large` (over the run's `YIAN_MAX_EVENT_BYTES`).
  * @throws RunBusyError when another writer holds the log.
  * @throws RangeError when the log is empty or doesn't start with `RunStarted`, the run's flow was
  *   built in code and `options.flow` is missing (or was recorded and it is given),

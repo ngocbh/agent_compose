@@ -1,22 +1,32 @@
 /**
- * The run's map of background calls: a yield opens its handle, the run's end settles the open
- * ones, the map's JSON form, and the checks the run makes of a yield step before it records it.
+ * The run's map of background calls: a yield opens its handle, an end note or the run's end
+ * settles it, the map's JSON form, and the checks the run makes of a yield step and of a send that
+ * speaks for a call before it records them.
  */
 
 import { expect, test } from "bun:test";
 
+import { buildGrow } from "../../src/compile/expand.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
+import { virtualScheduler } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
-import { NodeStepRecord, readRunLog, type RecordEnvelope } from "../../src/runtime/log.ts";
+import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
+import { prepareDelivery } from "../../src/runtime/engine.ts";
+import { type BackgroundSend, NodeStepRecord, PoolCommitRecord, readRunLog, type RecordEnvelope } from "../../src/runtime/log.ts";
+import { emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import {
   commitPrepared,
+  DeliveryRefused,
   prepareNodeStarted,
   prepareNodeStep,
+  prepareRecord,
+  prepareRunCancelled,
   prepareRunStarted,
   prepareSend,
   PreparedTransition,
+  replayRecords,
   RunState,
 } from "../../src/runtime/state.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
@@ -120,9 +130,10 @@ class BackgroundNode extends FuncNode {
   }
 }
 
-/** A run whose agent `node` is running, its latest reply (its step 1) calling `build` once as `c1`. */
-function runningAgent(node: string, options: { backgroundTools?: boolean } = {}) {
-  const run = started(paramFlow(INBOXES, new BackgroundNode(node, options.backgroundTools ?? true)), { fingerprint: FINGERPRINT });
+/** A run whose agent `node` is running, its latest reply (its step 1) calling `build` once as `c1`; `defaults` are its recorded settings. */
+function runningAgent(node: string, options: { backgroundTools?: boolean; defaults?: Record<string, bigint> } = {}) {
+  const flow = paramFlow(INBOXES, new BackgroundNode(node, options.backgroundTools ?? true));
+  const run = started(flow, { fingerprint: FINGERPRINT, defaults: options.defaults ?? {} });
   const { log, state } = run;
   commitPrepared(log, state, prepareNodeStarted(state, node));
   const reply = { role: "assistant", parts: [{ type: "tool_call", id: "c1", name: "build", arguments: {} }] };
@@ -206,6 +217,117 @@ test("the fold and the reducer agree on a yield's shape: the fold skips each yie
   }
   expect(prepareNodeStep(state, "chat", yieldStep())).toBeInstanceOf(PreparedTransition);
   expect(folded(yieldStep())).toBe(1);
+});
+
+/** `runningAgent("chat")`'s run, its call `build` moved to the background: `H` is open on inbox `m`. */
+function withOpenHandle(defaults: Record<string, bigint> = {}) {
+  const run = runningAgent("chat", { defaults });
+  commitPrepared(run.log, run.state, prepareNodeStep(run.state, "chat", yieldStep()));
+  return run;
+}
+
+/** An end note of `build 1`, and who sends it. */
+const NOTE = { role: "user", author: "build 1", parts: [{ type: "text", text: "build 1 ended: done." }] };
+const BY = { kind: "tool", name: "build", run: RUN_ID, node: "chat" } as const;
+const END_KEY = `background:${H}:end`;
+
+/** The result the send at `seq` of `log` holds for its background call. */
+function resultAt(log: string, seq: number): string | undefined {
+  const { background } = readRunLog(log).find((envelope) => envelope.seq === seq)!.record as PoolCommitRecord;
+  return background !== null && "result" in background ? background.result : undefined;
+}
+
+/** What `prepare` throws; fails when it returns. */
+function thrown(prepare: () => unknown): unknown {
+  try {
+    prepare();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a throw");
+}
+
+test("an end-note send settles its handle, its result kept in the send, and a second is refused settled", () => {
+  const { log, state } = withOpenHandle();
+  const end: BackgroundSend = { handle: H, outcome: "done", result: "ok" };
+  const send = prepareSend(state, "m", NOTE, END_KEY, BY, end) as PreparedTransition;
+  commitPrepared(log, state, send);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "note", settledAt: send.expectedSequence });
+  expect(resultAt(log.path, send.expectedSequence)).toBe("ok");
+  // The run keeps a digest of the send's background to know a repeat, never a copy of the result.
+  expect(state.sendKeys.get(END_KEY)!.background).toMatch(/^[0-9a-f]{64}$/);
+  // A repeat of the same send is the first one; a host's send under its key is none.
+  expect(prepareSend(state, "m", NOTE, END_KEY, BY, end)).toEqual({ repeatOf: send.expectedSequence });
+  const host = thrown(() => prepareSend(state, "m", NOTE, END_KEY, BY)) as DeliveryRefused;
+  expect([host.reason, host.message]).toEqual([
+    "key_reused",
+    `send key '${END_KEY}' was used by send ${send.expectedSequence} with a different background`,
+  ]);
+  // Another settling send is refused.
+  expect((thrown(() => prepareSend(state, "m", NOTE, `${END_KEY}2`, BY, end)) as DeliveryRefused).reason).toBe("settled");
+  expect((thrown(() => prepareSend(state, "m", NOTE, `${END_KEY}2`, BY, { handle: H, lost: true })) as DeliveryRefused).reason).toBe(
+    "settled",
+  );
+  const unknown = thrown(() => prepareSend(state, "m", NOTE, `background:${OTHER}:end`, BY, { ...end, handle: OTHER }));
+  expect([unknown instanceof DeliveryRefused, (unknown as DeliveryRefused).reason]).toEqual([true, "unknown_call"]);
+  // A replay settles it the same way, and refuses a second settle as a damaged log.
+  const records = readRunLog(log.path);
+  const replayed = replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow });
+  expect(replayed.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  const second = new PoolCommitRecord("__start__", "__start__.m", (records.at(-1)!.record as PoolCommitRecord).value!, {
+    sendKey: `${END_KEY}2`,
+    by: BY,
+    background: end,
+  });
+  expect(() => prepareRecord(replayed, second)).toThrow(`background call '${H}' already settled`);
+  // A scan folds the same settle, and its stored form reads back.
+  const scan = emptyRunScan();
+  for (const envelope of records) foldRunScan(scan, envelope);
+  expect(scan.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(scan.background)))).toEqual(scan.background);
+});
+
+test("a send settles only an open call of its own inbox, within the run's limits, and the run's end still wins", () => {
+  const { log, state } = withOpenHandle();
+  const end: BackgroundSend = { handle: H, outcome: "done", result: "ok" };
+  const elsewhere = thrown(() => prepareSend(state, "n", NOTE, END_KEY, BY, end)) as DeliveryRefused;
+  expect([elsewhere.reason, elsewhere.message]).toEqual(["unknown_call", `background call '${H}' isn't a call of inbox 'n'`]);
+  const huge = thrown(() => prepareSend(state, "m", NOTE, END_KEY, BY, { ...end, result: "x".repeat(2 * 1024 * 1024) })) as DeliveryRefused;
+  expect(huge.reason).toBe("too_large");
+  // A host's send that took the note's key first, with the same value and by, is no repeat of it.
+  const host = prepareSend(state, "m", NOTE, END_KEY, BY) as PreparedTransition;
+  commitPrepared(log, state, host);
+  const reused = thrown(() => prepareSend(state, "m", NOTE, END_KEY, BY, end)) as DeliveryRefused;
+  expect([reused.reason, reused.message]).toEqual([
+    "key_reused",
+    `send key '${END_KEY}' was used by send ${host.expectedSequence} with a different background`,
+  ]);
+  expect(state.background.calls.get(H)!.state).toBe("open");
+  const cancelled = withOpenHandle();
+  commitPrepared(cancelled.log, cancelled.state, prepareRunCancelled(cancelled.state));
+  expect((thrown(() => prepareSend(cancelled.state, "m", NOTE, END_KEY, BY, end)) as DeliveryRefused).reason).toBe("ended");
+});
+
+test("an owner's end note, cut to fit the run's recorded limit, settles its call", async () => {
+  const { log, state } = withOpenHandle({ MAX_EVENT_BYTES: 2_000n });
+  const deliver: BackgroundDeliver = async (_key, op) => {
+    const prepared = prepareDelivery(state, op) as PreparedTransition;
+    commitPrepared(log, state, prepared);
+    return { seq: prepared.expectedSequence };
+  };
+  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const startedAt = state.background.calls.get(H)!.startedAt;
+  const segment = { runId: RUN_ID, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes } };
+  const owner = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) }).forLog(log.path, segment);
+  const ended = Promise.resolve({ outcome: "done" as const, text: "é".repeat(5000), result: "é".repeat(5000) });
+  owner.adopt({ handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} });
+  await owner.settledAll();
+  const call = state.background.calls.get(H)!;
+  expect(call).toMatchObject({ state: "settled", outcome: "done", delivered: "note" });
+  expect(resultAt(log.path, call.settledAt!)!.length).toBeLessThan(5000);
+  const note = state.inboxEvents.get(call.settledAt!)!.toObject() as { author: string; parts: { text: string }[] };
+  expect(note.author).toBe("build 1");
+  expect(note.parts[0]!.text).toStartWith(`build 1 (handle \`${H}\`) ended after 40 s: done.`);
 });
 
 test("a committed yield opens its handle, and a second yield for it is refused", () => {

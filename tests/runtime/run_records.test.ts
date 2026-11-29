@@ -742,6 +742,14 @@ const ROUND_TRIP_RECORDS: [string, RunRecord][] = [
     new PoolCommitRecord("__start__", "__start__.m", { kind: "str", value: "hi" }, { sendKey: "k", by: { kind: "user", name: "Ada" } }),
   ],
   ["PoolCommitRecord, a take", new PoolCommitRecord("heard", "heard", null, { take: { inbox: "msgs", events: [4, 6], closed: true } })],
+  [
+    "PoolCommitRecord, a send that ends a background call",
+    new PoolCommitRecord("__start__", "__start__.m", { kind: "str", value: "done" }, {
+      sendKey: "background:r/chat/1/0:end",
+      by: { kind: "tool", name: "build", run: "r", node: "chat" },
+      background: { handle: "r/chat/1/0", outcome: "done", result: "ok" },
+    }),
+  ],
   ["NodeSucceededRecord", new NodeSucceededRecord("agent", 3)],
   ["NodeSucceededRecord with its messages commit", new NodeSucceededRecord("agent", 3, { messages: 4 })],
   ["PoolCommitRecord, a messages commit", new PoolCommitRecord("agent", "agent.new_messages", null, { steps: [2, 3] })],
@@ -789,6 +797,38 @@ test("run_started records each tool's background and reads it back", () => {
   expect(() => runStarted({ tools: { build: { ...build, background: { ...background, wait_s: 200 } } } })).toThrow(
     "wait_s 200 is over max_wait_s 120",
   );
+});
+
+test("a send's background round-trips in each form, and only a send holds it", () => {
+  const H = "r/chat/1/0";
+  const WIRE = { kind: "str", value: "done" } as const;
+  const sent = (background: unknown) =>
+    new PoolCommitRecord("__start__", "__start__.m", WIRE, { sendKey: `background:${H}:end`, background: background as never });
+  for (const background of [{ handle: H, outcome: "failed", result: "" }, { handle: H, note: 2 }, { handle: H, lost: true }]) {
+    const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 4, sent(background));
+    expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
+    expect((decodeRecord(encodeRecord(envelope)).record as PoolCommitRecord).background).toEqual(background as never);
+  }
+  expect(encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 4, new PoolCommitRecord("a", "a", WIRE)))).not.toContain("background");
+  expect(new PoolCommitRecord("a", "a", WIRE).background).toBeNull();
+  expect(() => new PoolCommitRecord("a", "a", WIRE, { background: { handle: H, outcome: "done", result: "ok" } })).toThrow(
+    "only a send holds background",
+  );
+  const refused: [unknown, string][] = [
+    [{ handle: H, outcome: "later", result: "ok" }, "background outcome must be one of done, failed, timed_out"],
+    [{ handle: H, outcome: "done" }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+    [{ handle: H, outcome: "done", result: 1 }, "background result must be a string"],
+    [{ handle: H, outcome: "done", result: "a\ud800" }, "background result must be well-formed text, with no lone surrogate"],
+    [{ handle: "", note: 1 }, "background handle must be a non-empty string"],
+    [{ handle: H, note: 0 }, "background note must be a positive int"],
+    [{ handle: H, lost: false }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+    [{ handle: H, note: 1, lost: true }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+    ["done", "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+  ];
+  for (const [background, message] of refused) expect(() => sent(background)).toThrow(message);
+  const line = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 4, sent({ handle: H, note: 1 })));
+  expect(() => decodeRecord(line.replace('"note":1', '"note":1.5'))).toThrow("pool_commit payload background note must be an integer");
+  expect(() => decodeRecord(line.replace('"note":1', '"note":1,"extra":true'))).toThrow("background must be {handle, outcome, result}");
 });
 
 test.each<[string, (payload: Record<string, unknown>) => void, new (...args: never[]) => Error, string]>([

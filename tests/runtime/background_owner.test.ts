@@ -1,0 +1,251 @@
+/**
+ * A process's owner of background calls: it adopts a call that moved, and sends its end once as a
+ * keyed note signed by the call's label, cut to fit the run's limits, and again while the log is
+ * busy, on its own timers.
+ */
+
+import { expect, test } from "bun:test";
+
+import type { Message } from "../../src/llm/messages.ts";
+import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
+import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
+import {
+  type BackgroundDeliver,
+  BackgroundOwners,
+  type BackgroundOwnersOptions,
+  endNote,
+  type LogOwner,
+  type OwnerSegment,
+} from "../../src/runtime/background_owner.ts";
+import type { DeliveryOp } from "../../src/runtime/engine.ts";
+import { canonicalTyped } from "../../src/runtime/log.ts";
+import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
+import { eventBytes } from "../../src/typesys/json.ts";
+import { builtinType } from "../../src/typesys/types.ts";
+import { fromHost } from "../../src/typesys/values.ts";
+
+/** A call's handle. */
+const H = "r/chat/1/0";
+/** Three logs, by their real paths. */
+const LOG = "/runs/r.jsonl";
+const OTHER_LOG = "/runs/q.jsonl";
+const LOG2 = "/runs/s.jsonl";
+/** The run's recorded limits that cut a note. */
+const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024 };
+/** What the segment that moved run `r` gives its owner. */
+const SEGMENT: OwnerSegment = { runId: "r", delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+/** A plain end. */
+const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
+
+/** The call `build 1` of `chat`, which ends when `ended` settles. */
+function buildCall(ended: Promise<CallEnd>, startedAt = 0): AdoptedCall {
+  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} };
+}
+
+/**
+ * A `BackgroundOwners` whose `deliver` records each op and lands it, unless `options` gives
+ * another, with owner ids `o1`, `o2`, … and a virtual scheduler as its timers.
+ */
+function owners(options: Partial<BackgroundOwnersOptions> = {}) {
+  const sent: DeliveryOp[] = [];
+  let ids = 0;
+  const deliver: BackgroundDeliver = async (_log, op) => {
+    sent.push(op);
+    return { seq: 20 + sent.length };
+  };
+  const made = new BackgroundOwners({ deliver, newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0), ...options });
+  return { owners: made, sent };
+}
+
+test("an adopted call's end is sent once, keyed and signed by its label", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  expect([log.owner(), log.owner()]).toEqual(["o1", "o1"]);
+  expect(background.forLog(OTHER_LOG, SEGMENT).owner()).toBe("o2");
+  expect(background.forLog(LOG, SEGMENT)).toBe(log);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise));
+  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  ended.resolve(END);
+  await log.settledAll();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    kind: "send",
+    inbox: "m",
+    key: `background:${H}:end`,
+    background: { handle: H, outcome: "done", result: "exit 0" },
+  });
+  expect(sent[0]!.by).toEqual({ kind: "tool", name: "build", run: "r", node: "chat" });
+  expect((sent[0] as { event: Message }).event).toMatchObject({ role: "user", author: "build 1" });
+  expect(log.live()).toEqual([]);
+});
+
+test("the owner sends with the delivery options, the clock and the limits of the segment that last moved the run", async () => {
+  const seen: [unknown, DeliveryOp][] = [];
+  const { owners: background } = owners({
+    deliver: async (_log, op, options) => {
+      seen.push([options, op]);
+      return { seq: 1 };
+    },
+  });
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise, 1_000));
+  const limits = { ...LIMITS, noteChars: 4 };
+  background.forLog(LOG, { ...SEGMENT, delivery: { second: true }, scheduler: virtualScheduler(9_000), limits });
+  ended.resolve(END);
+  await log.settledAll();
+  const [[options, op]] = seen as [[unknown, DeliveryOp & { event: { parts: { text: string }[] } }]];
+  expect(options).toEqual({ second: true });
+  expect(op.event.parts[0]!.text).toBe(`build 1 (handle \`${H}\`) ended after 8 s: done.\n\nexit\n… cut at 4 characters`);
+});
+
+/** The run-log bytes of `message` as an event to an `Inbox(Message)`, as a send sizes it. */
+function eventSize(message: unknown): number {
+  const [wire] = canonicalTyped(fromHost(message, "the event"), builtinType("Message")!);
+  return eventBytes(wire.value);
+}
+
+test("the end note names its label, handle, outcome and time, and is cut to fit both limits", () => {
+  const call = { label: "build 1", handle: H, startedAt: 0 };
+  const limits = { now: 40_000, noteChars: 16_000, maxEventBytes: 1024 * 1024 };
+  const ok = endNote(call, { outcome: "done", text: "ok", result: "ok" }, limits);
+  expect(ok.text).toBe(`build 1 (handle \`${H}\`) ended after 40 s: done.\n\nok`);
+  expect(ok.message).toEqual({ role: "user", author: "build 1", parts: [{ type: "text", text: ok.text }] });
+  expect(endNote(call, { outcome: "failed", text: "boom", result: "boom" }, limits).text).toContain("ended after 40 s: failed.\n\nboom");
+  // Cut at the note's characters, which a surrogate pair counts as one; the result stays whole.
+  const cut = endNote(call, { outcome: "done", text: "x".repeat(20), result: "x".repeat(20) }, { ...limits, noteChars: 10 });
+  expect(cut.text.endsWith("\n\nxxxxxxxxxx\n… cut at 10 characters")).toBe(true);
+  expect(cut.text).not.toContain("background_wait");
+  expect(cut.result).toBe("x".repeat(20));
+  const faces = endNote(call, { outcome: "done", text: "😀".repeat(20), result: "😀" }, { ...limits, noteChars: 10 });
+  expect(faces.text.endsWith(`\n\n${"😀".repeat(10)}\n… cut at 10 characters`)).toBe(true);
+  // Cut further until the message fits the run's events, as long as fits; the result too.
+  const wide = endNote(call, { outcome: "done", text: "é".repeat(5000), result: "é".repeat(5000) }, { ...limits, maxEventBytes: 2_000 });
+  expect(eventSize(wide.message)).toBeLessThanOrEqual(2_000);
+  const kept = Number(/… cut at (\d+) characters$/.exec(wide.text)![1]);
+  const head = wide.text.slice(0, wide.text.indexOf("é"));
+  const cutAfter = (chars: number) => `${head}${"é".repeat(chars)}\n… cut at ${chars} characters`;
+  expect(wide.text).toBe(cutAfter(kept));
+  expect(eventSize({ ...wide.message, parts: [{ type: "text", text: cutAfter(kept + 1) }] })).toBeGreaterThan(2_000);
+  expect(wide.result.length).toBeLessThan(5000);
+  expect(eventBytes(wide.result)).toBeLessThanOrEqual(2_000);
+  expect(wide.result.endsWith(" characters")).toBe(true);
+  // A head over the limit is cut too.
+  const tight = endNote(call, { outcome: "done", text: "ok", result: "ok" }, { ...limits, maxEventBytes: 120 });
+  expect(eventSize(tight.message)).toBeLessThanOrEqual(120);
+  expect(tight.text).toMatch(/^build 1 \(handle .*\n… cut at \d+ characters$/s);
+});
+
+/** Adopt `build 1` on `log`, ended as `end`, and wait until the owner is done with it. */
+async function adoptAndEnd(log: LogOwner, end: CallEnd): Promise<void> {
+  log.adopt(buildCall(Promise.resolve(end)));
+  await log.settledAll();
+}
+
+/** `scheduler`, recording in `sleeps` the milliseconds of each sleep. */
+function recordingSleeps(scheduler: Scheduler, sleeps: number[]): Scheduler {
+  return { now: () => scheduler.now(), sleep: (ms, signal) => (sleeps.push(ms), scheduler.sleep(ms, signal)) };
+}
+
+/** A `deliver` that finds the log busy `times` times, then refuses for `reason`; `calls` counts its calls. */
+function refusingAfter(times: number, reason: DeliveryRefusal) {
+  const deliver = Object.assign(
+    async () => {
+      deliver.calls++;
+      if (deliver.calls <= times) return { busy: true } as const;
+      throw new DeliveryRefused(reason, `refused: ${reason}`);
+    },
+    { calls: 0 },
+  );
+  return deliver;
+}
+
+test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the owner's timers", async () => {
+  let busy = 7;
+  const deliver: BackgroundDeliver = async () => (busy-- > 0 ? { busy: true } : { seq: 30 });
+  const sleeps: number[] = [];
+  const timers = recordingSleeps(virtualScheduler(0), sleeps);
+  const segmentSleeps: number[] = [];
+  const scheduler = recordingSleeps(virtualScheduler(0), segmentSleeps);
+  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers }).forLog(LOG, { ...SEGMENT, scheduler });
+  await adoptAndEnd(log, END);
+  expect(sleeps).toEqual([100, 200, 400, 800, 1600, 3200, 5000]);
+  // The run's clock never moved for it.
+  expect(segmentSleeps).toEqual([]);
+  expect(busy).toBe(-1);
+  // The run's end stops the retries.
+  const stopped = refusingAfter(2, "ended");
+  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0) }).forLog(LOG2, SEGMENT), END);
+  expect(stopped.calls).toBe(3);
+});
+
+test.each<[DeliveryRefusal, "dropped" | "warned"]>([
+  ["ended", "dropped"],
+  ["settled", "dropped"],
+  ["inbox_closed", "warned"],
+  ["key_reused", "warned"],
+])("a note refused %s is %s, and nothing throws out of the owner", async (reason, how) => {
+  const warnings: string[] = [];
+  const { owners: background } = owners({ deliver: refusingAfter(0, reason), warn: (text) => void warnings.push(text) });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  expect(warnings).toEqual(how === "warned" ? [`background call build 1 (handle '${H}') sent no end note, so it stays open: refused: ${reason}`] : []);
+  // The call is no longer this owner's.
+  expect(log.live()).toEqual([]);
+});
+
+test("a deliver or an end that fails is warned of, and nothing throws out of the owner", async () => {
+  const warnings: string[] = [];
+  const { owners: background } = owners({
+    deliver: async () => {
+      throw new Error("the disk is full");
+    },
+    warn: (text) => void warnings.push(text),
+  });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  log.adopt(buildCall(Promise.reject(new Error("no end"))));
+  await log.settledAll();
+  expect(warnings).toEqual([
+    `background call build 1 (handle '${H}') sent no end note, so it stays open: the disk is full`,
+    `background call build 1 (handle '${H}') sent no end note, so it stays open: no end`,
+  ]);
+  expect(log.live()).toEqual([]);
+});
+
+test("a warn that throws is caught, so the owner's end still never rejects", async () => {
+  const warned: string[] = [];
+  const { owners: background } = owners({
+    deliver: refusingAfter(0, "inbox_closed"),
+    warn: (text) => {
+      warned.push(text);
+      throw new Error("no sink");
+    },
+  });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  expect(warned).toHaveLength(1);
+  expect(log.live()).toEqual([]);
+});
+
+test("a call this owner still has is refused a second adoption, and adopted again once it is done", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise));
+  expect(() => log.adopt(buildCall(Promise.resolve(END)))).toThrow(new RangeError(`background call '${H}' is already adopted`));
+  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  ended.resolve(END);
+  await log.settledAll();
+  await adoptAndEnd(log, END);
+  expect(sent).toHaveLength(2);
+});
+
+test("a lone surrogate in a call's text or result is made U+FFFD, so the note can be written", () => {
+  const call = { label: "build 1", handle: H, startedAt: 0 };
+  const note = endNote(call, { outcome: "done", text: "a\ud800b", result: "c\udc00" }, { ...LIMITS, now: 0 });
+  expect(note.text.endsWith("\n\na�b")).toBe(true);
+  expect(note.result).toBe("c�");
+  expect(eventSize(note.message)).toBeGreaterThan(0);
+});

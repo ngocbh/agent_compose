@@ -879,8 +879,11 @@ function mustWait(ms: number, signal: AbortSignal | undefined): boolean {
   return true;
 }
 
-/** Wait one timer of `ms`, settling early with `signal.reason` on abort. */
-function timer(ms: number, signal: AbortSignal | undefined): Promise<void> {
+/**
+ * Wait one timer of `ms`, settling early with `signal.reason` on abort. An `unref` timer doesn't
+ * keep the process alive.
+ */
+function timer(ms: number, signal: AbortSignal | undefined, unref = false): Promise<void> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const onAbort = () => {
@@ -893,6 +896,7 @@ function timer(ms: number, signal: AbortSignal | undefined): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
+    if (unref) id.unref();
     signal?.addEventListener("abort", onAbort);
   });
 }
@@ -906,17 +910,28 @@ function timer(ms: number, signal: AbortSignal | undefined): Promise<void> {
  * runtime's timer granularity (whole milliseconds) sets the exact delay. Callers
  * waiting for a wall-clock deadline re-read `now()` between chunks themselves.
  */
-export const realScheduler: Scheduler = {
-  now: () => Date.now(),
-  async sleep(ms, signal) {
-    if (!mustWait(ms, signal)) return;
-    while (ms > SLEEP_CHUNK_MS) {
-      await timer(SLEEP_CHUNK_MS, signal);
-      ms -= SLEEP_CHUNK_MS;
-    }
-    await timer(ms, signal);
-  },
-};
+export const realScheduler: Scheduler = systemScheduler(false);
+
+/**
+ * The system clock, as `realScheduler`, whose timers never keep the process alive: for waits that
+ * outlive their caller, such as a background call's owner's.
+ */
+export const unrefScheduler: Scheduler = systemScheduler(true);
+
+/** A scheduler on the system clock and `setTimeout`, its timers `unref`'d when `unref` holds. */
+function systemScheduler(unref: boolean): Scheduler {
+  return {
+    now: () => Date.now(),
+    async sleep(ms, signal) {
+      if (!mustWait(ms, signal)) return;
+      while (ms > SLEEP_CHUNK_MS) {
+        await timer(SLEEP_CHUNK_MS, signal, unref);
+        ms -= SLEEP_CHUNK_MS;
+      }
+      await timer(ms, signal, unref);
+    },
+  };
+}
 
 /**
  * @internal Resolve once `scheduler`'s clock reaches `at` (epoch milliseconds), re-reading it

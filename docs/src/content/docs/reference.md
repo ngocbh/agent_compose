@@ -292,5 +292,11 @@ stops an agent opening the inbox after a Stop copies that Stop's `by`. No model 
 payload's `by` is an author; an agent's `interrupted` step holds a different `by`, the seq of the
 `interrupted` record it honors.
 
+A background call's end note is a send to its agent's steer inbox, keyed `background:<handle>:end`,
+by `{kind: tool, name, run, node}` (the tool, as the model sees it, and the call's run and node).
+Its `pool_commit` also holds `background: {handle, outcome, result}`: `outcome` is `done` or
+`failed`, and `result` is the call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. That
+send settles the call. A second one for a settled call is refused `settled`.
+
 `yian status` reads these records to say where a run stands. See [How yian works](/how-it-works/)
 for how yian replays a log to recover a run.

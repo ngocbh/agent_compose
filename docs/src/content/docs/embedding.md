@@ -313,13 +313,14 @@ A refused call appends nothing and throws `DeliveryRefused`, whose `reason` says
 | `unknown_inbox` | The flow has no such inbox input |
 | `inbox_closed` | The inbox is closed |
 | `invalid_value` | The value doesn't fit the inbox's type or the call's output type, or nests deeper than `YIAN_MAX_VALUE_NESTING` (a message two levels less, since a take reads it inside `{events: [...]}`) |
-| `key_reused` | An earlier send used the send's `key` with another inbox, value or `by` |
+| `key_reused` | An earlier send used the send's `key` with another inbox, value or `by`, or was yian's note for a background call with that key |
 | `too_large` | The message is over `YIAN_MAX_EVENT_BYTES` (1 MiB by default) |
 | `unknown_call` | No open call has that id |
 | `not_host_call` | The id names a take, a sleep or an agent's [flow call](/agents/#flows-as-tools), which the run answers itself |
 | `not_held` | `release` of a call no `beforeToolCall` held: its tool ran and pended |
 | `call_settled` | The call already has an answer, timed out, was closed or was released |
 | `unknown_send` | `withdraw`'s `events` names a seq that is no message sent to that inbox or, with `by`, one sent with another `by` |
+| `settled` | yian's note for a [background call](/agents/#background-calls) that has already settled |
 
 ### Record a person's action
 

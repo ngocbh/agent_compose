@@ -847,7 +847,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -1263,7 +1263,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
     expect(scan.background.calls.get(CALL)).toMatchObject({ state: "open", label: "build 1" });
   });
 
-  test("a stored scan keeps its background calls, and an index of version 14, whose scans hold none, is rebuilt", async () => {
+  test("a stored scan keeps its background calls, and an index of version 14 or 15 is rebuilt", async () => {
     const { log } = await ranToEnd(BRANCH);
     yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
     const scan = scanOf(log);
@@ -1283,17 +1283,20 @@ describe("the run scan, shared by inspectRun and the index", () => {
         reader.close();
       }
     };
-    expect(stored()).toEqual({ background: scan.background, version: { user_version: 15 * 1000 + SCHEMA_VERSION } });
-    const db = openSqlite(join(runs, "index.sqlite"));
-    db.exec(`UPDATE runs SET scan = json_remove(scan, '$.background'); PRAGMA user_version = ${14 * 1000 + SCHEMA_VERSION}`);
-    db.close();
-    const warnings: string[] = [];
-    withWarnings((message) => warnings.push(message), () => {
-      expect(readRunIndex(runs)).toEqual([]);
-      updateRunIndex(runs);
-    });
-    expect(warnings).toEqual([]);
-    expect(stored().background).toEqual(scan.background);
+    expect(stored()).toEqual({ background: scan.background, version: { user_version: 16 * 1000 + SCHEMA_VERSION } });
+    // Version 14's scans hold no background calls; version 15's fold no end note's settle.
+    for (const version of [14, 15]) {
+      const db = openSqlite(join(runs, "index.sqlite"));
+      db.exec(`UPDATE runs SET scan = json_remove(scan, '$.background'); PRAGMA user_version = ${version * 1000 + SCHEMA_VERSION}`);
+      db.close();
+      const warnings: string[] = [];
+      withWarnings((message) => warnings.push(message), () => {
+        expect(readRunIndex(runs)).toEqual([]);
+        updateRunIndex(runs);
+      });
+      expect(warnings).toEqual([]);
+      expect(stored()).toEqual({ background: scan.background, version: { user_version: 16 * 1000 + SCHEMA_VERSION } });
+    }
   });
 
   test("a yield the reducer would refuse, with an empty label, is left out of the scan, and the index still lists the run", async () => {
