@@ -142,6 +142,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
+| `background` | none | `{people, reserved}`, which background calls' labels are checked against (see [Tools and skills](#tools-and-skills)). `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -882,6 +883,23 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
     },
   });
   ```
+- **Background calls.** `background: {wait, maxWait, timeLimit, label, onYield}`, each
+  optional, lets an agent with [`background_tools: true`](/agents/#background-calls) move the
+  tool's calls to the background. The numbers are seconds: `wait` 0 or more, `maxWait` above 0
+  and at least `wait`, and `timeLimit` above 0 and at least both, or `null` for none. `label` is
+  non-empty text and `onYield` a function. `tool()` throws for any other option or value. A
+  number left out takes its `YIAN_BACKGROUND_*` setting (see [Reference](/reference/#all-defaults-and-limits)),
+  and `run_started` records each granted tool's resolved values, so a resume whose tool's
+  `background:` differs is refused. In this version every call runs to its end.
+
+  The `background` option of `runFlow` and `advance` is `{people, reserved}`, each optional:
+  `people` lists the names you sign people's messages with (default `["the user"]`), and
+  `reserved` keeps label stems for some tools by the name the model sees, as
+  `{shell: ["terminal_run"]}`. When a run with such an agent starts or resumes, each granted tool
+  that declares `background:` signs with its `label`, else the name the model sees. The run
+  throws a `RangeError` before it records anything when that label, or the part before its
+  number, fails [`labelRefusal`](#child-flows), reads as one of the people, or reads as a stem
+  `reserved` keeps for another tool. It throws one too without a `log`.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a
   `tools` entry and its tools become one group. `concurrencySafe: true` (or a list of tool names)

@@ -72,8 +72,9 @@ prompts read, such as `tone: !str plain`, or `examples: !include(list(str)) exam
 a group's tools show as `<group>_<tool>`; a `defs:` entry or `uses:` alias is a flow tool, which
 needs a `description:`; a library alias grants its defs, `billing` or `{billing: [quote]}`, shown
 as `billing_<def>`; a tool module alias grants its tools, `crm` or `{crm: [lookup]}`, shown as
-`crm_<tool>`), `skills` (names or `all`), `steer_inbox`, `llm_config`, `env`
-(`max_tool_iterations`).
+`crm_<tool>`), `skills` (names or `all`), `steer_inbox`, `background_tools` (`true` lets granted
+tools that declare `background:` run in the background; needs a `steer_inbox` of `Message`s),
+`llm_config`, `env` (`max_tool_iterations`).
 
 **code** ([Code and tools](https://yian.readthedocs.io/code-and-tools/)): `code` (an inline body
 or `./file.ts:fn`), `input`, `output`. The body reads `inputs.<name>` and returns a value.
