@@ -41,9 +41,18 @@ import {
   runLogPath,
   updateRunIndex,
 } from "../../src/run.ts";
-import { emptyRunScan, foldRunScan, indexRows, type RunScan, runScanFromJson, scanStatus } from "../../src/runtime/run_index.ts";
+import {
+  backgroundOf,
+  emptyRunScan,
+  foldRunScan,
+  indexRows,
+  type RunScan,
+  runScanFromJson,
+  scanStatus,
+} from "../../src/runtime/run_index.ts";
 import { WaitsState } from "../../src/runtime/waits.ts";
-import { BRANCH, CALL, ranToEnd, yieldIntoLog } from "../helpers/background_flows.ts";
+import { BRANCH, CALL, ranToEnd, replayLog, UNREACHABLE, withChat, yieldIntoLog } from "../helpers/background_flows.ts";
+import { requiredEndFlow } from "../helpers/run_state_fixtures.ts";
 import { DEADLINE, runStart, sleepWait, send as sendTo, takeWait as takeWaitOn, WAIT_LOGS } from "./wait_logs.ts";
 import {
   InboxClosedRecord,
@@ -1283,6 +1292,58 @@ describe("the run scan, shared by inspectRun and the index", () => {
     });
     expect(warnings).toEqual([]);
     expect(stored().background).toEqual(scan.background);
+  });
+
+  /** As `BRANCH`, but `side` waits for a code node after `chat`, so END succeeds while a node is still ready. */
+  const GAP = withChat(
+    "gap",
+    "",
+    `  mid:
+    kind: code
+    depends_on: [chat]
+    code: return 1
+  side:
+    kind: call
+    call: sleep
+    depends_on: [mid]
+    input:
+      for: 1s
+`,
+    "${chat.output}",
+  );
+
+  test("backgroundOf reads a terminal scan's open calls as cancelled, and agrees with the replay", async () => {
+    const runs = [
+      await ranToEnd(BRANCH),
+      await ranToEnd(requiredEndFlow(await loadFlow(UNREACHABLE)), { inputs: { score: 0.0 } }),
+      await ranToEnd(GAP),
+    ];
+    const gaps: number[] = [];
+    for (const { flow, log } of runs) {
+      yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+      const records = readRunLog(log);
+      const scan = emptyRunScan();
+      let gap = 0;
+      for (const [i, envelope] of records.entries()) {
+        foldRunScan(scan, envelope);
+        const state = replayLog(log, flow, { through: envelope.seq });
+        const replayed = state.background.calls.get(CALL);
+        const read = backgroundOf(scan).find((call) => call.handle === CALL);
+        // scanStatus's documented gap: it can't see a node still ready, so it reads the run as ended
+        // where the replay's run hasn't. Pinned below; everywhere else the two agree.
+        const inGap = state.result === null && ["succeeded", "failed", "cancelled"].includes(scanStatus(scan));
+        if (inGap) gap++;
+        if (inGap) expect([read?.state, replayed?.state]).toEqual(["settled", "open"]);
+        else expect([read?.state, read?.outcome]).toEqual([replayed?.state, replayed?.outcome]);
+        if (i === records.length - 1) {
+          expect(read).toMatchObject({ state: "settled", outcome: "cancelled", delivered: "none", settledAt: null });
+          expect(scan.background.calls.get(CALL)!.state).toBe("open");
+        }
+      }
+      gaps.push(gap);
+    }
+    // Only GAP's END succeeds while a node is still ready.
+    expect(gaps.map((gap) => gap > 0)).toEqual([false, false, true]);
   });
 });
 

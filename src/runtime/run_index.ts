@@ -26,7 +26,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import { logJson } from "../typesys/json.ts";
 import { parseType, type TypeExpr } from "../typesys/types.ts";
 import { isRecord, type MemoryRef, shownText, TypedValue, valueRepr } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState } from "./background.ts";
+import { applyBackgroundRecord, type BackgroundCall, BackgroundState } from "./background.ts";
 import {
   checkMaxLineBytes,
   type FlowSource,
@@ -385,6 +385,23 @@ export function scanStatus(scan: RunScan): "succeeded" | "failed" | "cancelled" 
   if (idle && scan.endSucceeded) return "succeeded";
   if (idle && scan.unreachableSeq !== null) return "failed";
   return unfinishedStatus(scan.waits, scan.lastStop);
+}
+
+/**
+ * Return the scanned run's background calls, in yield order. Once `scanStatus` reads the run as
+ * ended (`succeeded`, `failed` or `cancelled`), each call still open reads as the run's end
+ * settled it: `cancelled`, `delivered: none`, `settledAt: null`, since the scan doesn't know the
+ * seq. It shares `scanStatus`'s gap: a run whose END succeeded while a node was still ready reads
+ * as ended. The scan itself is never changed.
+ */
+export function backgroundOf(scan: RunScan): readonly BackgroundCall[] {
+  const status = scanStatus(scan);
+  const ended = status === "succeeded" || status === "failed" || status === "cancelled";
+  return [...scan.background.calls.values()].map((call) =>
+    ended && call.state === "open"
+      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null }
+      : { ...call },
+  );
 }
 
 /**
