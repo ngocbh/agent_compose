@@ -818,7 +818,7 @@ test("a server named like a registered tool exits", async () => {
   expect(result.code).toBe(1);
   expect(result.output).toContain(
     `${cfg}: server 'shadowed': the name is reserved (a registered tool or a yian built-in: take, sleep, ask, ` +
-      "ask_user, load_skill)",
+      "ask_user, load_skill, background_list, background_wait, background_cancel)",
   );
   expect(existsSync(pid)).toBe(false);
 });
