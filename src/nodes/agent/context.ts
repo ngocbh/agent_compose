@@ -165,7 +165,7 @@ export interface ToolResultFields {
   readonly closed?: "skipped" | "refused" | CloserReason;
   /** The host's audit note on the call it let run (`beforeToolCall`); the model never reads it. */
   readonly note?: string | null;
-  /** Set only on a call's yield: the result the model read when the call moved to the background. */
+  /** Set only on a call's yield: the facts of its move to the background, which open its handle. */
   readonly background?: YieldFields | null;
 }
 

@@ -282,7 +282,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Return `value`, an int as a number or a safe `bigint`, as a number; `null` when it isn't one. */
-function intOrNull(value: unknown): number | null {
+export function intOrNull(value: unknown): number | null {
   const n = typeof value === "bigint" ? Number(value) : value;
   return typeof n === "number" && Number.isSafeInteger(n) ? n : null;
 }

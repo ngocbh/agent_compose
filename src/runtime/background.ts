@@ -4,8 +4,8 @@
  * run scan (`RunScan`), so both read the same calls from the same records, and one reader of a
  * yield's shape serves the fold and the reducer's check.
  *
- * Knows about: runtime/log (records, record times), nodes/base (`BackgroundMove`), diagnostics,
- * typesys.
+ * Knows about: runtime/log (records, record times), runtime/waits (`intOrNull`), nodes/base
+ * (`BackgroundMove`), diagnostics, typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -14,6 +14,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
 import { NodeStepRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import { intOrNull } from "./waits.ts";
 
 /** How a background call ended. */
 export type BackgroundOutcome = "done" | "failed" | "cancelled" | "timed_out" | "lost";
@@ -96,10 +97,12 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     if (typeof json[key] !== "string" || json[key] === "") throw bad(`${key} must be a non-empty string`);
   }
   if (json["handle"] !== handle) throw bad(`holds handle ${reprText(String(json["handle"]))}`);
-  const startedAt = int(json["startedAt"]);
-  const yieldSeq = int(json["yieldSeq"]);
-  const settledAt = json["settledAt"] === null ? null : int(json["settledAt"]);
-  if (startedAt == null || yieldSeq == null || settledAt === undefined) throw bad("startedAt, yieldSeq and settledAt must be ints");
+  const startedAt = intOrNull(json["startedAt"]);
+  const yieldSeq = intOrNull(json["yieldSeq"]);
+  const settledAt = intOrNull(json["settledAt"]);
+  if (startedAt === null || yieldSeq === null || (settledAt === null && json["settledAt"] !== null)) {
+    throw bad("startedAt, yieldSeq and settledAt must be ints");
+  }
   const { moved, state, outcome, delivered } = json;
   if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) throw bad(`moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   if (state === "open") {
@@ -125,13 +128,6 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
   };
-}
-
-/** Return the int `value` (a number or a safe `bigint`) as a number, `null` for `null`, else `undefined`. */
-function int(value: unknown): number | null | undefined {
-  if (value === null) return null;
-  const n = typeof value === "bigint" ? Number(value) : value;
-  return typeof n === "number" && Number.isSafeInteger(n) ? n : undefined;
 }
 
 /** The keys of a yield's `background`. */

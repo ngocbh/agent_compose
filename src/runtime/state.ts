@@ -4553,8 +4553,8 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
   const latest = latestReply(state, nodeId);
   const reply = latest === null ? undefined : state.nodeSteps.get(nodeId)![latest - 1]!["output"];
   const parts = isRecord(reply) && Array.isArray(reply["parts"]) ? reply["parts"] : [];
-  const calls = parts.filter((part): part is JsonObject => isRecord(part) && part["type"] === "tool_call");
-  const index = calls.findIndex((part) => part["id"] === step["call_id"]);
+  const toolCalls = parts.filter((part): part is JsonObject => isRecord(part) && part["type"] === "tool_call");
+  const index = toolCalls.findIndex((part) => part["id"] === step["call_id"]);
   const expected = index < 0 ? null : `${state.runId}/${nodeId}/${latest}/${index}`;
   if (handle !== expected) {
     const call = expected === null ? `, which has no call ${writeAsText(step["call_id"] ?? null)}` : `: ${reprText(expected)}`;
@@ -4562,7 +4562,7 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
       `a yield's handle must be a call of node ${reprText(nodeId)} in its latest reply${call}; found ${reprText(handle)}`,
     );
   }
-  const named = calls[index]!["name"];
+  const named = toolCalls[index]!["name"];
   if (tool !== named) {
     throw new YianRangeError(`a yield's tool ${reprText(tool)} isn't the tool its call names, ${reprText(String(named))}`);
   }
@@ -4572,15 +4572,15 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
   if (typeRelation(builtinType("Message")!, element) === "disjoint") {
     throw new YianRangeError(`a yield's inbox ${reprText(inbox)} can't hold a Message`);
   }
-  const moved = [...state.background.calls.values()];
+  const calls = [...state.background.calls.values()];
   // What the state knows of the node's steer inbox: its steer steps' and its earlier yields' inbox.
   const steer = (state.nodeSteps.get(nodeId) ?? []).find((prior) => prior["kind"] === "steer");
-  const reads = steer?.["inbox"] ?? moved.find((call) => call.node === nodeId)?.inbox;
+  const reads = steer?.["inbox"] ?? calls.find((call) => call.node === nodeId)?.inbox;
   if (reads !== undefined && reads !== inbox) {
     throw new YianRangeError(`node ${reprText(nodeId)} reads steer inbox ${reprText(String(reads))}, not ${reprText(inbox)}`);
   }
   if (state.background.calls.has(handle)) throw new YianRangeError(`call ${reprText(handle)} already moved to the background`);
-  if (moved.some((call) => call.label === label)) throw new YianRangeError(`label \`${label}\` is already used in this run`);
+  if (calls.some((call) => call.label === label)) throw new YianRangeError(`label \`${label}\` is already used in this run`);
 }
 
 /** The steps' fields only an AGENT's `pending` step holds. */

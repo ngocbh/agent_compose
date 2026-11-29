@@ -483,9 +483,6 @@ test("resumedAttemptEvents follows the record's retryNodeIds", () => {
   ]);
 });
 
-// --- fixture sanity ---
-
-
 // --- capabilities ---
 
 /** A node that keeps the capabilities it was run with in `seen`, by its id. */
