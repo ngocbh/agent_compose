@@ -68,6 +68,7 @@ import {
   type ValueTemplate,
 } from "../../nodes/contracts.ts";
 import { LOAD_SKILL } from "../../skills/tool.ts";
+import { BACKGROUND_TOOL_NAMES } from "../../tools/background.ts";
 import { ASK, TAKE } from "../../tools/context.ts";
 import type { ToolModuleRef } from "../../tools/modules.ts";
 import { RESERVED_TOOL_NAMES } from "../../tools/registry.ts";
@@ -1888,11 +1889,13 @@ function callsToolRule(scope: CallableScope, memories: ReadonlySet<string>, diag
       return diagnostics.error(`${subject}: ${message}`, { range });
     };
     /**
-     * Built-in `name`, as `written`; a map or loop refuses `load_skill` as the TOOL node does, and a
-     * map refuses `take`.
+     * Built-in `name`, as `written`; a map or loop refuses `load_skill` and the background built-ins
+     * as the TOOL node does, and a map refuses `take`.
      */
     const builtin = (name: string, written = `call: ${name}`): true => {
-      if (name === LOAD_SKILL && !onCall) throw fail(`\`${written}\`: \`${LOAD_SKILL}\` is reserved by yian`);
+      if ((name === LOAD_SKILL || BACKGROUND_TOOL_NAMES.has(name)) && !onCall) {
+        throw fail(`\`${written}\`: \`${name}\` is reserved by yian`);
+      }
       if (name === TAKE && kind === "map") {
         throw fail(
           `\`${written}\` reads an inbox, and a map can't give each item its own (per-instance inboxes aren't ` +

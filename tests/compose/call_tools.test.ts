@@ -86,6 +86,9 @@ test.each<[string, string, string]>([
   ["sleep, input: {for: 1s}", "", "tool sleep"],
   ["ask_user, input: {prompt: hi}", "", "tool ask"],
   ["load_skill", "", "node 'n': `call: load_skill`: `load_skill` is reserved by yian"],
+  ["background_list", "", "node 'n': `call: background_list`: `background_list` is reserved by yian"],
+  ["background_wait", "", "node 'n': `call: background_wait`: `background_wait` is reserved by yian"],
+  ["background_cancel", "", "node 'n': `call: background_cancel`: `background_cancel` is reserved by yian"],
   ["greet", "", "flow greet"],
   ["clean", "", "flow clean"],
   ["billing", "", "call node 'n': callable 'billing' is a library; name a def: `call: {billing: quote}`"],
@@ -494,6 +497,11 @@ test.each<[string, string, string]>([
     "",
     "node 'n' input 'x' call(load_skill): `call(load_skill, ...)`: `load_skill` is reserved by yian",
   ],
+  [
+    "call(background_list)",
+    "",
+    "node 'n' input 'x' call(background_list): `call(background_list, ...)`: `background_list` is reserved by yian",
+  ],
   ["call(greet)", "", "flow greet"],
   ["call(billing.quote)", "", "flow billing.quote"],
   ["call(one, qty=3)", "", "tool one module one"],
@@ -670,6 +678,7 @@ test.each([
     "map node 'n': `call: {crm: sleep}`: sleep is a built-in, not a group's tool; write `call: sleep`",
   ],
   ["load_skill", "map node 'n': `call: load_skill`: `load_skill` is reserved by yian"],
+  ["background_wait", "map node 'n': `call: background_wait`: `background_wait` is reserved by yian"],
   ["lessons", "map node 'n': `lessons` is a memory input; name one of its tools: `call: {lessons: <tool>}`"],
   [
     "{greet: x}",
@@ -692,6 +701,7 @@ test.each([
   ["{lessons: read}", "tool lessons_read memory"],
   ["{crm: lookup}", "tool crm_lookup module crm"],
   ["load_skill", "loop node 'n': `call: load_skill`: `load_skill` is reserved by yian"],
+  ["background_cancel", "loop node 'n': `call: background_cancel`: `background_cancel` is reserved by yian"],
   ["lessons", "loop node 'n': `lessons` is a memory input; name one of its tools: `call: {lessons: <tool>}`"],
   [
     "{crm: take}",
