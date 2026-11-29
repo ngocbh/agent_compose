@@ -969,6 +969,18 @@ export class NodeStepRecord {
   }
 }
 
+/** How a background call ended, as its end note says: it returned, it threw, or it ran out of time. */
+export type BackgroundEndOutcome = "done" | "failed" | "timed_out";
+
+/**
+ * The background call a send speaks for: its end note (`outcome`, with the call's whole `result`),
+ * which settles it; a note `n` it sent while it ran; or the note that it was lost.
+ */
+export type BackgroundSend =
+  | { readonly handle: string; readonly outcome: BackgroundEndOutcome; readonly result: string }
+  | { readonly handle: string; readonly note: number }
+  | { readonly handle: string; readonly lost: true };
+
 /**
  * Write one value to the variable pool under `key`. Frozen.
  *

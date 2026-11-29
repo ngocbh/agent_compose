@@ -65,6 +65,7 @@ import {
 } from "./eval_node.ts";
 import type { LiveChannel } from "./live.ts";
 import {
+  type BackgroundSend,
   InterruptedRecord,
   isRunLog,
   type NodeStepRecord,
@@ -273,7 +274,14 @@ export function resumedAttemptEvents(state: RunState, record: RunResumedRecord):
  * `standing` (default true) says whether its Stop stands for a reader that opens the inbox later.
  */
 export type DeliveryOp = (
-  | { readonly kind: "send"; readonly inbox: string; readonly event: unknown; readonly key?: string | null }
+  | {
+      readonly kind: "send";
+      readonly inbox: string;
+      readonly event: unknown;
+      readonly key?: string | null;
+      /** The background call the send speaks for; only the call's owner sends one. */
+      readonly background?: BackgroundSend | null;
+    }
   | { readonly kind: "withdraw"; readonly inbox: string; readonly events?: readonly number[] | null }
   | { readonly kind: "complete"; readonly callId: string; readonly result: CompleteResult }
   | { readonly kind: "release"; readonly callId: string; readonly note?: string | null }

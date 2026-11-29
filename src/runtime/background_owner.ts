@@ -1,0 +1,167 @@
+/**
+ * A process's owner of its background calls. `BackgroundOwners` keeps one `LogOwner` per run log,
+ * which holds the calls that moved to the background in this process and sends each one's end to
+ * its agent once, as a keyed note signed by the call's label.
+ *
+ * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
+ * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
+ * only on its own timers.
+ *
+ * Knows about: memory/base (`Author`), nodes/base (`AdoptedCall`), platform, runtime/engine
+ * (`DeliveryOp`), runtime/log (`BackgroundSend`), typesys.
+ */
+
+import type { Author } from "../memory/base.ts";
+import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
+import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { defaultRunId } from "../typesys/seeding.ts";
+import type { DeliveryOp } from "./engine.ts";
+import type { BackgroundSend } from "./log.ts";
+
+/** What `deliver` gives back: the send's seq (`null` when it appended nothing), or that another writer holds the log. */
+export type DeliverResult = { readonly seq: number | null } | { readonly busy: true };
+
+/**
+ * Deliver `op` to the run at `log` (its real path) with `options`, the delivery options of the
+ * segment that last moved the run.
+ *
+ * @throws DeliveryRefused when the run refuses it; nothing was appended.
+ */
+export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) => Promise<DeliverResult>;
+
+/** The run's recorded limits that cut an end note. */
+export interface NoteLimits {
+  /** `YIAN_BACKGROUND_NOTE_CHARS`: the most characters of a call's text the agent reads. */
+  readonly noteChars: number;
+  /** `YIAN_MAX_EVENT_BYTES`: the largest event the run's inboxes take. */
+  readonly maxEventBytes: number;
+}
+
+/** What the segment that last moved a run gives the run's owner. */
+export interface OwnerSegment {
+  readonly runId: string;
+  /** The options `deliver` sends with; the owner only hands them back. */
+  readonly delivery: unknown;
+  /** The run's clock, read only for the time: the owner never sleeps on it. */
+  readonly scheduler: Scheduler;
+  /** From the run's recorded defaults. */
+  readonly limits: NoteLimits;
+}
+
+/** How a process's owner reaches its runs, makes its ids, waits and warns. */
+export interface BackgroundOwnersOptions {
+  readonly deliver: BackgroundDeliver;
+  /** Make the id a log's owner records on its calls; a fresh random id by default. */
+  readonly newOwnerId?: () => string;
+  /** Every wait of the owner sleeps here: by default the system clock, whose timers never keep the process alive. */
+  readonly timers?: Scheduler;
+  /** Where the owner's warnings go: yian's `warn` by default. */
+  readonly warn?: (message: string) => void;
+}
+
+/** The parts of `BackgroundOwnersOptions` each `LogOwner` shares, with the defaults filled in. */
+interface OwnerPorts {
+  readonly deliver: BackgroundDeliver;
+  readonly newOwnerId: () => string;
+  readonly timers: Scheduler;
+  readonly warn: (message: string) => void;
+}
+
+/** A process's owner of background calls: one `LogOwner` per run log. */
+export class BackgroundOwners {
+  /** Where every wait of the owner sleeps. */
+  readonly timers: Scheduler;
+  readonly #ports: OwnerPorts;
+  readonly #logs = new Map<string, LogOwner>();
+
+  constructor(options: BackgroundOwnersOptions) {
+    const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn } = options;
+    this.#ports = { deliver, newOwnerId, timers, warn };
+    this.timers = timers;
+  }
+
+  /**
+   * Return the owner of the log at `key` (its real path), made on first use, and take `segment`'s
+   * delivery options, clock and limits for it: the segment that moved the run last wins.
+   */
+  forLog(key: string, segment: OwnerSegment): LogOwner {
+    let log = this.#logs.get(key);
+    if (log === undefined) {
+      log = new LogOwner(key, this.#ports, segment);
+      this.#logs.set(key, log);
+    } else {
+      log.refresh(segment);
+    }
+    return log;
+  }
+}
+
+/** One run log's owner in this process: the calls that moved here, and their ends. */
+export class LogOwner {
+  /** The log's real path, which `deliver` is given. */
+  readonly key: string;
+  readonly #ports: OwnerPorts;
+  #segment: OwnerSegment;
+  #id: string | null = null;
+  /** The calls this owner still runs or still sends the end of, by handle, in adoption order. */
+  readonly #live = new Map<string, AdoptedCall>();
+  /** Each call's end, from when it is adopted until its note lands or is dropped. */
+  readonly #ending = new Set<Promise<void>>();
+
+  /** @internal Made by `BackgroundOwners.forLog`. */
+  constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
+    this.key = key;
+    this.#ports = ports;
+    this.#segment = segment;
+  }
+
+  /** @internal Take `segment`'s delivery options, clock and limits from now on. */
+  refresh(segment: OwnerSegment): void {
+    this.#segment = segment;
+  }
+
+  /** This process's owner id in the run: made at the first call, then kept for the log. */
+  owner(): string {
+    this.#id ??= this.#ports.newOwnerId();
+    return this.#id;
+  }
+
+  /** Take on `call`, whose yield committed: when it ends, send its end to its agent once. */
+  adopt(call: AdoptedCall): void {
+    this.#live.set(call.handle, call);
+    const ending: Promise<void> = this.#end(call).finally(() => {
+      this.#live.delete(call.handle);
+      this.#ending.delete(ending);
+    });
+    this.#ending.add(ending);
+  }
+
+  /** The calls this owner still runs, or whose end it still sends, in adoption order. */
+  live(): readonly AdoptedCall[] {
+    return [...this.#live.values()];
+  }
+
+  /** Resolve once every adopted call's end has been sent or dropped. */
+  async settledAll(): Promise<void> {
+    while (this.#ending.size > 0) await Promise.all(this.#ending);
+  }
+
+  /** Wait for `call` to end, then send its end note; never rejects. */
+  async #end(call: AdoptedCall): Promise<void> {
+    try {
+      const end = await call.ended;
+      await this.#ports.deliver(this.key, this.#endOp(call, end), this.#segment.delivery);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      this.#ports.warn(`background call ${call.label} (${call.handle}) sent no end note: ${why}`);
+    }
+  }
+
+  /** The send of `call`'s end: keyed by its handle, signed by its label, made by its tool. */
+  #endOp(call: AdoptedCall, end: CallEnd): DeliveryOp {
+    const by: Author = { kind: "tool", name: call.tool, run: this.#segment.runId, node: call.node };
+    const event = { role: "user", author: call.label, parts: [{ type: "text", text: end.text }] };
+    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: end.result };
+    return { kind: "send", inbox: call.inbox, event, key: `background:${call.handle}:end`, by, background };
+  }
+}
