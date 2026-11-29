@@ -1,31 +1,35 @@
 /**
  * A process's owner of background calls: it adopts a call that moved, and sends its end once as a
- * keyed note signed by the call's label, cut to fit the run's limits.
+ * keyed note signed by the call's label, cut to fit the run's limits, and again while the log is
+ * busy, on its own timers.
  */
 
 import { expect, test } from "bun:test";
 
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
-import { virtualScheduler } from "../../src/platform.ts";
+import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
   endNote,
+  type LogOwner,
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
 import { canonicalTyped } from "../../src/runtime/log.ts";
+import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { eventBytes } from "../../src/typesys/json.ts";
 import { builtinType } from "../../src/typesys/types.ts";
 import { fromHost } from "../../src/typesys/values.ts";
 
 /** A call's handle. */
 const H = "r/chat/1/0";
-/** Two logs, by their real paths. */
+/** Three logs, by their real paths. */
 const LOG = "/runs/r.jsonl";
 const OTHER_LOG = "/runs/q.jsonl";
+const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024 };
 /** What the segment that moved run `r` gives its owner. */
@@ -131,4 +135,47 @@ test("the end note names its label, handle, outcome and time, and is cut to fit 
   const tight = endNote(call, { outcome: "done", text: "ok", result: "ok" }, { ...limits, maxEventBytes: 120 });
   expect(eventSize(tight.message)).toBeLessThanOrEqual(120);
   expect(tight.text).toMatch(/^build 1 \(handle .*\n… cut at \d+ characters$/s);
+});
+
+/** Adopt `build 1` on `log`, ended as `end`, and wait until the owner is done with it. */
+async function adoptAndEnd(log: LogOwner, end: CallEnd): Promise<void> {
+  log.adopt(buildCall(Promise.resolve(end)));
+  await log.settledAll();
+}
+
+/** `scheduler`, recording in `sleeps` the milliseconds of each sleep. */
+function recordingSleeps(scheduler: Scheduler, sleeps: number[]): Scheduler {
+  return { now: () => scheduler.now(), sleep: (ms, signal) => (sleeps.push(ms), scheduler.sleep(ms, signal)) };
+}
+
+/** A `deliver` that finds the log busy `times` times, then refuses for `reason`; `calls` counts its calls. */
+function refusingAfter(times: number, reason: DeliveryRefusal) {
+  const deliver = Object.assign(
+    async () => {
+      deliver.calls++;
+      if (deliver.calls <= times) return { busy: true } as const;
+      throw new DeliveryRefused(reason, `refused: ${reason}`);
+    },
+    { calls: 0 },
+  );
+  return deliver;
+}
+
+test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the owner's timers", async () => {
+  let busy = 7;
+  const deliver: BackgroundDeliver = async () => (busy-- > 0 ? { busy: true } : { seq: 30 });
+  const sleeps: number[] = [];
+  const timers = recordingSleeps(virtualScheduler(0), sleeps);
+  const segmentSleeps: number[] = [];
+  const scheduler = recordingSleeps(virtualScheduler(0), segmentSleeps);
+  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers }).forLog(LOG, { ...SEGMENT, scheduler });
+  await adoptAndEnd(log, END);
+  expect(sleeps).toEqual([100, 200, 400, 800, 1600, 3200, 5000]);
+  // The run's clock never moved for it.
+  expect(segmentSleeps).toEqual([]);
+  expect(busy).toBe(-1);
+  // The run's end stops the retries.
+  const stopped = refusingAfter(2, "ended");
+  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0) }).forLog(LOG2, SEGMENT), END);
+  expect(stopped.calls).toBe(3);
 });

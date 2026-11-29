@@ -120,6 +120,8 @@ const ALLOWED: Record<string, string> = {
   "child_flows.ts: SENT_REPORTS_KEPT": "reports per owner run whose news a hold that takes one back can give back",
   "child_flows.ts: STATUS_TEXT_CHARS": "size of each text field of a child run's status its owner's model reads",
   "child_flows.ts: WAIT_MAX_S": "longest a child-flow group's wait waits for a run to change",
+  "runtime/background_owner.ts: BUSY_FIRST_MS": "the owner's backoff on a busy log, which no one tunes",
+  "runtime/background_owner.ts: BUSY_MOST_MS": "the owner's backoff on a busy log, which no one tunes",
   "llm_clients/redact.ts: MIN_VISIBLE": "key characters a masked echo must show to count",
   "llm/errors.ts: MAX_DETAIL_CHARS": "length of provider error text kept in a message",
   "llm/structured.ts: SHOWN_ARGUMENTS_CHARS": "length of a call's arguments shown in a structured-output error",

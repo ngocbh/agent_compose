@@ -20,6 +20,11 @@ import { codePointCount } from "../typesys/values.ts";
 import type { DeliveryOp } from "./engine.ts";
 import type { BackgroundSend } from "./log.ts";
 
+/** The owner's first wait before it sends a note to a busy log again; each later wait doubles. */
+const BUSY_FIRST_MS = 100;
+/** The owner's longest wait before it sends a note to a busy log again. */
+const BUSY_MOST_MS = 5_000;
+
 /** What `deliver` gives back: the send's seq (`null` when it appended nothing), or that another writer holds the log. */
 export type DeliverResult = { readonly seq: number | null } | { readonly busy: true };
 
@@ -151,11 +156,18 @@ export class LogOwner {
   /** Wait for `call` to end, then send its end note; never rejects. */
   async #end(call: AdoptedCall): Promise<void> {
     try {
-      const end = await call.ended;
-      await this.#ports.deliver(this.key, this.#endOp(call, end), this.#segment.delivery);
+      await this.#send(this.#endOp(call, await call.ended));
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       this.#ports.warn(`background call ${call.label} (${call.handle}) sent no end note: ${why}`);
+    }
+  }
+
+  /** Deliver `op`, again after a wait on the owner's timers while another writer holds the log. */
+  async #send(op: DeliveryOp): Promise<void> {
+    for (let wait = BUSY_FIRST_MS; ; wait = Math.min(2 * wait, BUSY_MOST_MS)) {
+      if (!("busy" in (await this.#ports.deliver(this.key, op, this.#segment.delivery)))) return;
+      await this.#ports.timers.sleep(wait);
     }
   }
 
