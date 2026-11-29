@@ -68,6 +68,8 @@ export interface WindowedCall {
   readonly node: string;
   /** When it started, by the run's clock (epoch milliseconds). */
   readonly startedAt: number;
+  /** Aborted once its agent's steer inbox holds a steer, which moves it. */
+  readonly steered: AbortSignal;
 }
 
 /** What a call in background mode runs through. */
@@ -98,13 +100,13 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  * `ToolContext.background`. Resolve with its value when it ends in the window (a `backgroundEnd`'s
  * `reply`), or reject with what it throws.
  *
- * When the window ends first (at once for a wait of 0), the call moves: `moved` aborts, a label
- * is claimed, and the yield is written, with nothing awaited between, so the call either ends in
- * its window or moves. Only once the yield is written does the call's signal stop following
- * `group`'s, so a call that didn't move dies with its group. Then the process adopts it, its end
- * rendered by `callEnd`, and this resolves with `Moved`. A call whose signal aborted (a stop, or a
- * sibling's failure) doesn't move. A yield whose write throws gives its label back, and this
- * rejects with what it threw; so does an adoption that throws, which aborts the call.
+ * When the window ends first (at once for a wait of 0), or a steer lands, the call moves: `moved`
+ * aborts, a label is claimed, and the yield is written, with nothing awaited between, so the call
+ * either ends in its window or moves. Only once the yield is written does the call's signal stop
+ * following `group`'s, so a call that didn't move dies with its group. Then the process adopts it,
+ * its end rendered by `callEnd`, and this resolves with `Moved`. A call whose signal aborted (a
+ * stop, or a sibling's failure) doesn't move. A yield whose write throws gives its label back, and
+ * this rejects with what it threw; so does an adoption that throws, which aborts the call.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -138,7 +140,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       const { handle, inbox, tool } = call;
       const fields: YieldFields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
       const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
-      const text = yieldText(fields, seconds, progress);
+      const text = yieldText(fields, seconds, progress, how === "steer" ? "A new message came, so it moved early." : null);
       try {
         ports.write(text, fields);
       } catch (error) {
@@ -177,9 +179,13 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         else if (state === "window") over(() => reject(error));
       },
     );
-    // A wait of 0 moves before the tool's first await.
+    // A wait of 0, or a steer queued as the call starts, moves it before the tool's first await.
     if (call.plan.waitMs === 0) move("at_once");
-    else ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
+    else if (call.steered.aborted) move("steer");
+    else {
+      call.steered.addEventListener("abort", () => move("steer"), { once: true });
+      ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
+    }
   });
 }
 
@@ -206,10 +212,13 @@ export function callEnd(tool: string, outcome: Outcome): CallEnd {
   }
 }
 
-/** The text the model reads for a call that moved: yian's fixed text, then the call's last progress. */
-function yieldText(fields: YieldFields, seconds: number, progress: string | null): string {
+/**
+ * The text the model reads for a call that moved: yian's fixed text, why it moved early when it
+ * did, then the call's last progress.
+ */
+function yieldText(fields: YieldFields, seconds: number, progress: string | null, why: string | null): string {
   const fixed =
     `Still running in the background as \`${fields.label}\` (handle \`${fields.handle}\`, ${seconds} s so far). ` +
-    "You'll be told when it ends; don't poll it.";
+    `You'll be told when it ends; don't poll it.${why === null ? "" : ` ${why}`}`;
   return progress === null || progress === "" ? fixed : `${fixed}\n\n${progress}`;
 }

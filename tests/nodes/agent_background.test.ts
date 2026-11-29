@@ -9,7 +9,7 @@
 import { expect, test } from "bun:test";
 
 import { loadFlow } from "../../src/compose/loader.ts";
-import { ToolCallFinished } from "../../src/events.ts";
+import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { Output } from "../../src/nodes/base.ts";
 import { virtualScheduler } from "../../src/platform.ts";
@@ -25,6 +25,7 @@ import {
   resultText,
   runAgentWith,
   slowTool,
+  steerInbox,
   stepsOf,
   toolResultText,
   yieldOf,
@@ -207,4 +208,25 @@ test("a tool whose default wait is 0 moves before its first await", async () => 
   const moved = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: quick.tool }, background }));
   expect(yieldOf(moved.steps, "c1")).toMatchObject({ moved: "at_once" });
   expect(await background.adopted[0]!.ended).toEqual({ outcome: "done", text: "built", result: "built" });
+});
+
+test("a steer moves a call in its window without aborting ctx.steered; an action doesn't", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = slowTool({ wait: 5 });
+  const inbox = steerInbox([{ at: 500, action: true }, { at: 1_000, text: "also this" }], scheduler);
+  const test = agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground(), steerInbox: inbox, scheduler });
+  const { steps, model } = await runAgentWith(test);
+  expect(yieldOf(steps, "c1")).toMatchObject({ moved: "steer" });
+  expect(toolResultText(model.requests[1]!, "c1")).toEndWith(
+    "1 s so far). You'll be told when it ends; don't poll it. A new message came, so it moved early.",
+  );
+  expect(build.calls[0]!.ctx.steered.aborted).toBe(false);
+  // A steer that lands while the model answers is queued as the call starts, and moves it at once.
+  const queued = steerInbox([]);
+  const late = slowTool({ wait: 5 });
+  const onEvent = (event: unknown) => event instanceof ModelCallStarted && event.n === 1 && queued.land("queued");
+  const atStart = agentContext({ model: oneCall("build"), tools: { build: late.tool }, background: fakeBackground(), steerInbox: queued, onEvent });
+  const { steps: first } = await runAgentWith(atStart);
+  expect(yieldOf(first, "c1")).toMatchObject({ moved: "steer" });
+  expect(resultText(first, "c1")).toContain("0 s so far");
 });

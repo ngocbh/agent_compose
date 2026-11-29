@@ -317,6 +317,8 @@ export function agentContext(options: {
   steerInbox?: SteerInbox;
   scheduler?: Scheduler;
   refuseYields?: boolean;
+  /** Sees each event the agent emits. */
+  onEvent?: (event: unknown) => void;
 }): AgentTest {
   const steps: ValueRecord[] = [];
   const events: unknown[] = [];
@@ -343,7 +345,10 @@ export function agentContext(options: {
     background: options.background,
     backgroundTools: options.backgroundTools ?? true,
     scheduler: options.scheduler ?? virtualScheduler(0),
-    emitEvent: (event) => void events.push(event),
+    emitEvent: (event) => {
+      events.push(event);
+      options.onEvent?.(event);
+    },
   };
   return { ctx, steps, events, model: options.model };
 }
@@ -363,9 +368,10 @@ export type SteerAt = { readonly at: number; readonly text: string } | { readonl
 
 /**
  * A stand-in steer inbox `m`: each of `events` lands `at` milliseconds in on `scheduler` (at once,
- * queued from the start, when `at` is 0). An action never counts as a steer.
+ * queued from the start, when `at` is 0), and `land(text)` lands a text now. An action never counts
+ * as a steer.
  */
-export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = virtualScheduler(0)): SteerInbox {
+export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = virtualScheduler(0)): SteerInbox & { land(text: string): void } {
   const queue: { value: string; action: boolean }[] = [];
   const listeners = new Set<() => void>();
   const land = (event: SteerAt) => {
@@ -377,6 +383,7 @@ export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = vi
     else void scheduler.sleep(event.at).then(() => land(event));
   }
   return {
+    land: (text) => land({ at: 0, text }),
     inbox: "m",
     interrupt: new AbortController().signal,
     interruptedBy: () => null,
