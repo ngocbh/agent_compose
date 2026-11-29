@@ -107,7 +107,7 @@ describe("the table", () => {
 
   test("variable names are prefixed and do not collide", () => {
     const taken = ["YIAN_DEFAULT_PROVIDER", "YIAN_DEFAULT_MODEL", "YIAN_DEFAULT_EMBEDDING", "YIAN_AUTH_FILE"];
-    const owners = ["MAX", "AGENT", "TOOL", "MEMORY", "FILE", "VECTOR", "MCP", "MODEL", "REQUEST", "EMBEDDING", "SESSION"];
+    const owners = ["MAX", "AGENT", "TOOL", "BACKGROUND", "MEMORY", "FILE", "VECTOR", "MCP", "MODEL", "REQUEST", "EMBEDDING", "SESSION"];
     for (const entry of ENTRIES) {
       expect(entry.name).toMatch(/^[A-Z]+(?:_[A-Z]+)+$/);
       expect(owners).toContain(entry.name.split("_")[0]!);
@@ -209,6 +209,18 @@ describe("read", () => {
     expect(accepts(entry, "0")).toBe(false);
     expect(accepts(entry, "-2")).toBe(false);
     expect(readError(entry.variable, "0").message).toEndWith(", or -1 for no cap, or unset it");
+  });
+
+  test("the background settings and their built-in values", () => {
+    const names = [
+      "BACKGROUND_WAIT_SECONDS", "BACKGROUND_MAX_WAIT_SECONDS", "BACKGROUND_TIME_LIMIT_SECONDS",
+      "BACKGROUND_YIELD_GRACE_SECONDS", "BACKGROUND_MAX_OPEN", "BACKGROUND_NOTE_CHARS",
+      "BACKGROUND_MAX_NOTES", "BACKGROUND_WATCH_SECONDS",
+    ];
+    expect(names.map((name) => entryNamed(name).default)).toEqual([5, 120, 1800, 2, 8, 16_000, 20, 1]);
+    expect(names.every((name) => entryNamed(name).group === "setting")).toBe(true);
+    expect(entryNamed("BACKGROUND_TIME_LIMIT_SECONDS").noLimit).toBe(-1);
+    expect(BUILTIN.backgroundMaxOpen).toBe(8);
   });
 });
 

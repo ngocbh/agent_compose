@@ -82,6 +82,14 @@ An entry whose valid values say "can only be lowered" has its default as its max
 | `YIAN_TOOL_RETRIES` | setting | 0 | 0 or more | Extra attempts a TOOL node gets after a failed tool call when the node sets none |
 | `YIAN_TOOL_RETRY_DELAY_SECONDS` | setting | 1 | 0 or more | Base wait in seconds before a TOOL node's first retry; each later wait doubles, up to the cap |
 | `YIAN_TOOL_RETRY_MAX_DELAY_SECONDS` | setting | 30 | 0 or more | Longest wait in seconds before a TOOL node retries a failed tool call |
+| `YIAN_BACKGROUND_WAIT_SECONDS` | setting | 5 | 0 or more | Seconds an agent's background-capable tool call runs before it moves to the background, when the tool and the call set no `wait` |
+| `YIAN_BACKGROUND_MAX_WAIT_SECONDS` | setting | 120 | 1 or more | Longest wait in seconds a call may ask for before it moves to the background, when its tool sets no `maxWait`; also caps `background_wait` |
+| `YIAN_BACKGROUND_TIME_LIMIT_SECONDS` | setting | 1,800 | 1 or more, or -1 for no cap | Longest a background tool call runs, in seconds from its start, when its tool sets no `timeLimit`; -1 is no limit |
+| `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` | setting | 2 | 0 or more | Longest wait in seconds for a tool's `onYield` hook when its call moves to the background |
+| `YIAN_BACKGROUND_MAX_OPEN` | setting | 8 | 1 or more | Most background tool calls open at once per run and steer inbox; a call past it is refused |
+| `YIAN_BACKGROUND_NOTE_CHARS` | setting | 16,000 | 1 or more | Most characters of a background call's note the agent reads; a longer one is cut |
+| `YIAN_BACKGROUND_MAX_NOTES` | setting | 20 | 0 or more | Most notes one background call may send while it runs, besides its end note |
+| `YIAN_BACKGROUND_WATCH_SECONDS` | setting | 1 | 1 or more | Seconds between a process's checks of a run log for records that settle its background calls |
 | `YIAN_MEMORY_LOCK_TIMEOUT_SECONDS` | setting | 30 | 0 or more | Longest wait in seconds for a memory's lock |
 | `YIAN_MEMORY_MAX_CHANGE_IDS` | setting | 10,000 | 1 or more | Most change ids a memory keeps to answer a repeated change |
 | `YIAN_MEMORY_MAX_UNDO` | setting | 100 | 0 or more | Most changes a memory can undo |

@@ -246,6 +246,59 @@ export const ENTRIES = Object.freeze([
     group: "setting",
     minimum: 0,
   }),
+  // Defaults for a tool that declares `background:` and sets none of its own, and the bounds on
+  // an agent's background calls. A run records its tools' resolved waits and time limit, so a
+  // resume reads the values the run started with.
+  entry("BACKGROUND_WAIT_SECONDS", {
+    default: 5,
+    description: "Seconds an agent's background-capable tool call runs before it moves to the background, when the tool and the call set no `wait`",
+    group: "setting",
+    minimum: 0,
+  }),
+  entry("BACKGROUND_MAX_WAIT_SECONDS", {
+    default: 120,
+    description: "Longest wait in seconds a call may ask for before it moves to the background, when its tool sets no `maxWait`; also caps `background_wait`",
+    group: "setting",
+    minimum: 1,
+  }),
+  // A call in the background runs unseen, so it is stopped at a limit unless its tool asks for none.
+  entry("BACKGROUND_TIME_LIMIT_SECONDS", {
+    default: 1800,
+    description: "Longest a background tool call runs, in seconds from its start, when its tool sets no `timeLimit`; -1 is no limit",
+    group: "setting",
+    minimum: 1,
+    noLimit: -1,
+  }),
+  entry("BACKGROUND_YIELD_GRACE_SECONDS", {
+    default: 2,
+    description: "Longest wait in seconds for a tool's `onYield` hook when its call moves to the background",
+    group: "setting",
+    minimum: 0,
+  }),
+  entry("BACKGROUND_MAX_OPEN", {
+    default: 8,
+    description: "Most background tool calls open at once per run and steer inbox; a call past it is refused",
+    group: "setting",
+    minimum: 1,
+  }),
+  entry("BACKGROUND_NOTE_CHARS", {
+    default: 16_000,
+    description: "Most characters of a background call's note the agent reads; a longer one is cut",
+    group: "setting",
+    minimum: 1,
+  }),
+  entry("BACKGROUND_MAX_NOTES", {
+    default: 20,
+    description: "Most notes one background call may send while it runs, besides its end note",
+    group: "setting",
+    minimum: 0,
+  }),
+  entry("BACKGROUND_WATCH_SECONDS", {
+    default: 1,
+    description: "Seconds between a process's checks of a run log for records that settle its background calls",
+    group: "setting",
+    minimum: 1,
+  }),
   // Defaults for the settings a host passes to a memory it binds. A lock timeout of 0 makes a
   // busy memory fail at once instead of waiting.
   entry("MEMORY_LOCK_TIMEOUT_SECONDS", {
