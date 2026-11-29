@@ -9,7 +9,7 @@
  * the only topology writers. Everything here is synchronous.
  *
  * Knows about: compile/declared_types, compile/manifest, compile/model, compile/validation,
- *              defaults, diagnostics, events, expr, nodes, runtime/common,
+ *              defaults, diagnostics, events, expr, nodes, runtime/background, runtime/common,
  *              runtime/eval_node, runtime/log, runtime/sources, runtime/waits, skills/tool,
  *              tools/context, tools/gate, tools/grants, typesys.
  */
@@ -17,7 +17,7 @@
 import { localTypes } from "../compile/declared_types.ts";
 import { expansionDigest } from "../compile/manifest.ts";
 import { CompiledFlow, copyGraph, Edge, END_ID, Flow, GrowthRejected, START_ID, validateGrowthMetadata } from "../compile/model.ts";
-import { classifyPath } from "../compile/validation.ts";
+import { classifyPath, typeRelation } from "../compile/validation.ts";
 import { BUILTIN, type Defaults, fromRecorded } from "../defaults.ts";
 import { compareCodeUnits, Failure, type OriginRef, reprText, sameFailure } from "../diagnostics.ts";
 import {
@@ -68,7 +68,7 @@ import type { Author } from "../memory/base.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { eventBytes, type JsonObject, type JsonValue, logJson } from "../typesys/json.ts";
 import { messagesKey, NEW_MESSAGES, referenceRoot, type RootValue, VariablePool } from "../typesys/pool.ts";
-import { newMessagesType } from "../typesys/types.ts";
+import { builtinType, newMessagesType } from "../typesys/types.ts";
 import {
   fromHost,
   isInboxType,
@@ -86,6 +86,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
+import { applyBackgroundRecord, BackgroundState, settleAtEnd, yieldFacts } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -358,6 +359,8 @@ export class RunState {
   result: RunSucceeded | RunFailed | RunCancelled | null = null;
   /** The inbox and call fold: the waiting set, registered calls, inboxes and records-only status facts. */
   readonly waits = new WaitsState();
+  /** The run's background calls by handle, kept for the whole run. */
+  readonly background = new BackgroundState();
   /** Each send's value by its seq, kept until its consumer settles. */
   readonly inboxEvents = new Map<number, TypedValue>();
   /** Who made each send whose call said, by its seq, kept as `inboxEvents` keeps its value. */
@@ -3192,7 +3195,9 @@ const PLAN_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Append one prepared record, verify the log's result, then apply its total plan.
+ * Append one prepared record, verify the log's result, then apply its total plan and fold the
+ * record into the waits and the background calls. The commit that sets the run's result settles
+ * every background call still open `cancelled`.
  *
  * A log that durably appends but returns a different envelope has broken the `RunLog` protocol.
  * The live state stays unapplied; the caller must discard it and rebuild from the log's durable
@@ -3212,6 +3217,8 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
   if (!isExactly(prepared, PreparedTransition)) throw new YianTypeError("commitPrepared expects a PreparedTransition");
   const kind = (prepared._plan as { kind?: unknown } | null)?.kind;
   if (typeof kind !== "string" || !PLAN_KINDS.has(kind)) throw new YianTypeError("unsupported prepared transition plan");
+  // The run ends at the commit that sets its result, whatever record that is.
+  const ended = state.result !== null;
   let observers: readonly RunEvent[];
   switch (prepared._plan.kind) {
     case "runStarted":
@@ -3244,7 +3251,10 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
     default:
       throw new YianTypeError("unsupported prepared transition plan");
   }
-  applyWaitsRecord(state.waits, { seq: prepared.expectedSequence, record: prepared.record });
+  const envelope = { seq: prepared.expectedSequence, record: prepared.record };
+  applyWaitsRecord(state.waits, envelope);
+  applyBackgroundRecord(state.background, envelope);
+  if (!ended && state.result !== null) settleAtEnd(state.background, envelope.seq);
   return observers;
 }
 
@@ -3891,6 +3901,7 @@ function hasReducerContainers(state: RunState): boolean {
     isExactly(state.flowFailures, Map) &&
     isExactly(state.wiringOverrides, Map) &&
     isExactly(state.waits, WaitsState) &&
+    isExactly(state.background, BackgroundState) &&
     isExactly(state.inboxEvents, Map) &&
     isExactly(state.sendBy, Map) &&
     isExactly(state.sends, Map) &&
@@ -4412,6 +4423,7 @@ function validateNodeStep(state: RunState, record: NodeStepRecord): void {
   }
   const step = record.step;
   if (step["kind"] === "tool_result") {
+    if (Object.hasOwn(step, "background")) validateYieldStep(state, nodeId, step, idle);
     validateToolResultStep(state, nodeId, step, idle);
   } else if (step["kind"] === "released") {
     validateReleasedStep(state, nodeId, step);
@@ -4520,6 +4532,55 @@ function validateSteerStep(state: RunState, nodeId: string, step: Readonly<JsonO
       `a steer step must consume the whole unread queue [${queue.join(", ")}], found [${from.join(", ")}]`,
     );
   }
+}
+
+/**
+ * Require a yield, a `tool_result` whose `background` says its call moved to the background, to be
+ * written by a running node that lets its tools run there (`allowsBackgroundTools`), in the shape
+ * `yieldFacts` reads: `handle` the call id (`<run>/<node>/<n>/<index>`) its `call_id` has in the
+ * node's latest reply, and `tool` the name that call names; `inbox` a top-level inbox whose events
+ * can be a `Message`, and the inbox the node's steer steps and earlier yields name. Its handle
+ * isn't in the run's map yet, and no call of the run holds its label.
+ */
+function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonObject>, idle: boolean): void {
+  if (!state.flow.nodes.get(nodeId)!.allowsBackgroundTools()) {
+    throw new YianRangeError(`node ${reprText(nodeId)} doesn't run tools in the background`);
+  }
+  if (idle) throw new YianRangeError(`${idleNode(state, nodeId)} records no yield; only a running node does`);
+  // Its shape, as the run scan's fold reads it.
+  const { handle, inbox, tool, label } = yieldFacts(step);
+  // An agent's calls are mostly unregistered, so its latest reply is what names them.
+  const latest = latestReply(state, nodeId);
+  const reply = latest === null ? undefined : state.nodeSteps.get(nodeId)![latest - 1]!["output"];
+  const parts = isRecord(reply) && Array.isArray(reply["parts"]) ? reply["parts"] : [];
+  const toolCalls = parts.filter((part): part is JsonObject => isRecord(part) && part["type"] === "tool_call");
+  const index = toolCalls.findIndex((part) => part["id"] === step["call_id"]);
+  const expected = index < 0 ? null : `${state.runId}/${nodeId}/${latest}/${index}`;
+  if (handle !== expected) {
+    const call = expected === null ? `, which has no call ${writeAsText(step["call_id"] ?? null)}` : `: ${reprText(expected)}`;
+    throw new YianRangeError(
+      `a yield's handle must be a call of node ${reprText(nodeId)} in its latest reply${call}; found ${reprText(handle)}`,
+    );
+  }
+  const named = toolCalls[index]!["name"];
+  if (tool !== named) {
+    throw new YianRangeError(`a yield's tool ${reprText(tool)} isn't the tool its call names, ${reprText(String(named))}`);
+  }
+  const element = inboxElementType(state, inbox);
+  if (element === null) throw new YianRangeError(`a yield's inbox ${reprText(inbox)} is no inbox the START declares`);
+  // The top-level inbox, which the end note is sent to, whatever a def's input declared it as.
+  if (typeRelation(builtinType("Message")!, element) === "disjoint") {
+    throw new YianRangeError(`a yield's inbox ${reprText(inbox)} can't hold a Message`);
+  }
+  const calls = [...state.background.calls.values()];
+  // What the state knows of the node's steer inbox: its steer steps' and its earlier yields' inbox.
+  const steer = (state.nodeSteps.get(nodeId) ?? []).find((prior) => prior["kind"] === "steer");
+  const reads = steer?.["inbox"] ?? calls.find((call) => call.node === nodeId)?.inbox;
+  if (reads !== undefined && reads !== inbox) {
+    throw new YianRangeError(`node ${reprText(nodeId)} reads steer inbox ${reprText(String(reads))}, not ${reprText(inbox)}`);
+  }
+  if (state.background.calls.has(handle)) throw new YianRangeError(`call ${reprText(handle)} already moved to the background`);
+  if (calls.some((call) => call.label === label)) throw new YianRangeError(`label \`${label}\` is already used in this run`);
 }
 
 /** The steps' fields only an AGENT's `pending` step holds. */
@@ -6885,6 +6946,7 @@ function requirePristine(state: RunState): void {
     state.sends.size === 0 &&
     state.withdrawnSeqs.length === 0 &&
     state.sendKeys.size === 0 &&
+    state.background.calls.size === 0 &&
     state.waits.waiting.size === 0 &&
     state.waits.calls.size === 0 &&
     state.waits.inboxes.size === 0 &&

@@ -42,6 +42,7 @@ import {
   Grow,
   isActionMessage,
   markerMessage,
+  type NodeBackground,
   type NodeMemories,
   Output,
   type Pending,
@@ -177,6 +178,8 @@ export interface FlowEngineOptions {
    * settles; the run boundary hands it the appended records itself (`LiveChannel.wrap`).
    */
   live?: LiveChannel | null;
+  /** What steer-inbox readers' calls in background mode reach this process through; none when omitted. */
+  background?: NodeBackground | null;
 }
 
 /** One settled worker: the outcome its evaluation resolved to, or the error it rejected with. */
@@ -389,6 +392,8 @@ export class FlowEngine {
   readonly runDir: string | null;
   readonly codeRoot: string | null;
   readonly live: LiveChannel | null;
+  /** What steer-inbox readers' calls in background mode reach; `null` for none. */
+  readonly background: NodeBackground | null;
   /** The run's stop; single-use, so `run()` runs once. */
   readonly #controller = new AbortController();
   /** The host's stop, linked to the run's while `run()` runs. */
@@ -435,7 +440,7 @@ export class FlowEngine {
     const { tools = null, skills = null, models = null, signal = null, scheduler = null, random = null } =
       options;
     const { memories = null } = options;
-    const { runDir = null, codeRoot = null, live = null } = options;
+    const { runDir = null, codeRoot = null, live = null, background = null } = options;
     if (!isExactly(state, RunState)) throw new YianTypeError("FlowEngine expects a RunState");
     if (!isRunLog(log)) throw new YianTypeError("FlowEngine expects a RunLog");
     this.state = state;
@@ -454,6 +459,7 @@ export class FlowEngine {
     this.runDir = runDir;
     this.codeRoot = codeRoot;
     this.live = live;
+    this.background = background;
     this.#hostSignal = signal;
     this.#durable = options.durable ?? true;
   }
@@ -1145,6 +1151,7 @@ export class FlowEngine {
         models: this.models,
         steps: this.#nodeSteps(nodeId, nodeController.signal),
         steerInbox: this.#steerInbox(nodeId, nodeController.signal),
+        background: this.background,
         // A capability fault ends the run now, not when the node settles, so a node that catches
         // it can't let a later stop replace it. For a failing host callback this is a no-op: the
         // engine's callback wrapper records the `callback` stop before the fault reaches here.

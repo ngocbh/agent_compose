@@ -1,4 +1,7 @@
-/** The per-call context yian passes to a host tool, the reserved handler ids and the pending marker. */
+/**
+ * The per-call context yian passes to a host tool, what a call in background mode gets, the
+ * reserved handler ids and the pending marker.
+ */
 
 /** The reserved id of a run's `ask_user` handler. */
 export const ASK_USER = "ask_user";
@@ -45,8 +48,23 @@ export function isPending(value: unknown): value is PendingMarker {
 }
 
 /**
- * Who is calling a tool, the host's app object, the call's abort signal, its interrupt signal, and
- * its steer signal.
+ * What a call in background mode gets: its tool declares `background:` and its agent sets
+ * `background_tools: true`. The call runs in its window first, and may move to the background.
+ */
+export interface BackgroundContext {
+  /** The call's handle: its call id. */
+  readonly handle: string;
+  /** Aborted when the call starts to move to the background; a tool may then stop streaming, say. */
+  readonly moved: AbortSignal;
+  /** Report the call's latest output, which "still running" and `background_list` show. */
+  progress(text: string): void;
+  /** Send a note to the agent while the call runs in the background; it says whether it was sent. */
+  note(text: string, options?: { quiet?: boolean }): Promise<{ sent: boolean; reason?: string }>;
+}
+
+/**
+ * Who is calling a tool, the host's app object, the call's abort signal, its interrupt signal, its
+ * steer signal, and what a call in background mode gets.
  *
  * @example
  * const place = (args: { symbol: string }, ctx: ToolContext<Broker>) =>
@@ -85,7 +103,9 @@ export class ToolContext<T = unknown> {
   /**
    * Aborted when the call must end early: the run stops, a sibling call fails the node, or the
    * flow call the calling node runs in ends (a failure inside it, or an interrupt of the agent that
-   * called the flow). A tool that waits should pass it on or watch it.
+   * called the flow). A tool that waits should pass it on or watch it. A call in background mode
+   * has it so until it moves; then it has its own, whose reason says why it ended:
+   * `BackgroundCancelled`, `BackgroundTimedOut` or `BackgroundDetached`.
    */
   readonly signal: AbortSignal;
   /**
@@ -95,8 +115,9 @@ export class ToolContext<T = unknown> {
    * its abort, which the model reads as a call the user interrupted; either is recorded as the
    * call's result, and the agent then ends interrupted. It never aborts for a call from a TOOL node, from an agent without a
    * steer inbox, or from inside a flow call (the interrupt ends that flow call: `signal`), nor once
-   * the call returned; and that agent's interrupt never aborts `signal`. Its abort listeners run
-   * inside the host's `interrupt` call, so they must not throw.
+   * the call returned; and that agent's interrupt never aborts `signal`. It never aborts for a call
+   * in background mode either: an interrupt moves that call to the background. Its abort listeners
+   * run inside the host's `interrupt` call, so they must not throw.
    */
   readonly interrupted: AbortSignal;
   /**
@@ -107,13 +128,19 @@ export class ToolContext<T = unknown> {
    * aborted, even when the steer is then withdrawn; one withdrawn before the call started never
    * aborts it. It never aborts for a send to another inbox, for a call from a TOOL node, from an
    * agent without a steer inbox, or from inside a flow call the agent made, nor once the call
-   * returned. A tool may reject with its abort instead, as a timer, `fetch` or `spawn` given the
-   * signal does; the model reads that a new message stopped the call. Its abort listeners run
-   * inside the host's `send` call, so they must not throw.
+   * returned, nor for a call in background mode: a steer moves that call to the background. A tool
+   * may reject with its abort instead, as a timer, `fetch` or `spawn` given the signal does; the
+   * model reads that a new message stopped the call. Its abort listeners run inside the host's
+   * `send` call, so they must not throw.
    */
   readonly steered: AbortSignal;
+  /** What a call in background mode gets; `null` for every other call. */
+  readonly background: BackgroundContext | null;
 
-  /** Build a frozen context from its fields; without `interrupted` or `steered`, a signal that never aborts. */
+  /**
+   * Build a frozen context from its fields; without `interrupted` or `steered`, a signal that never
+   * aborts, and without `background`, `null`.
+   */
   constructor(fields: {
     callId: string;
     attempt: number;
@@ -124,6 +151,7 @@ export class ToolContext<T = unknown> {
     signal: AbortSignal;
     interrupted?: AbortSignal;
     steered?: AbortSignal;
+    background?: BackgroundContext | null;
   }) {
     this.callId = fields.callId;
     this.attempt = fields.attempt;
@@ -134,6 +162,7 @@ export class ToolContext<T = unknown> {
     this.signal = fields.signal;
     this.interrupted = fields.interrupted ?? new AbortController().signal;
     this.steered = fields.steered ?? new AbortController().signal;
+    this.background = fields.background ?? null;
     Object.freeze(this);
   }
 }

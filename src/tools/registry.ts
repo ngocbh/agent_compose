@@ -38,7 +38,7 @@ import {
   writeAsText,
 } from "../typesys/values.ts";
 import { BACKGROUND_TOOL_NAMES } from "./background.ts";
-import { ASK, ASK_USER, isPending, SLEEP, TAKE, ToolContext, toolCallId } from "./context.ts";
+import { ASK, ASK_USER, type BackgroundContext, isPending, SLEEP, TAKE, ToolContext, toolCallId } from "./context.ts";
 import { isToolCheckError, ToolCheckError, toolErrorKinds } from "./errors.ts";
 import { FunctionTool, isFunctionTool, type StandardIssue, type StandardResult } from "./function_tools.ts";
 import type { BeforeToolCall, ToolSource } from "./gate.ts";
@@ -154,6 +154,8 @@ export interface InvokeOptions {
   interrupted?: AbortSignal;
   /** The call's steer signal, `ToolContext.steered`. Absent, a signal that never aborts. */
   steered?: AbortSignal;
+  /** What a call in background mode gets, `ToolContext.background`. Absent, `null`. */
+  background?: BackgroundContext | null;
 }
 
 /** A tool by name: a top-level tool (`group: null`), or the tool `name` of group `group`. */
@@ -1275,6 +1277,7 @@ export class ToolSet {
       signal: options.signal ?? this.boundSignal ?? new AbortController().signal,
       interrupted: options.interrupted,
       steered: options.steered,
+      background: options.background,
     });
   }
 

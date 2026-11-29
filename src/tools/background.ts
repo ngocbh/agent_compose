@@ -1,6 +1,7 @@
 /**
  * Background tool calls: what a tool declares to let an agent's call to it keep running after
- * the model's turn moves on, and the form a run records.
+ * the model's turn moves on, the form a run records, the two texts a tool may end with, and the
+ * reasons a moved call's signal aborts with.
  *
  * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
  * and diagnostics.
@@ -206,4 +207,112 @@ export function toolLabelRefusal(label: string, tool: string, labels: Background
     return `tool \`${tool}\`'s label stem \`${reserved}\` is reserved${owners}`;
   }
   return null;
+}
+
+/** The brand `backgroundEnd()` carries; a registry symbol, so an end from another yian copy counts. */
+const END_BRAND: unique symbol = Symbol.for("yian.backgroundEnd") as never;
+
+/** A tool's end in two texts: `reply` when the call ends in its window, `note` once it has moved. */
+export interface BackgroundEnd {
+  readonly [END_BRAND]: true;
+  readonly reply: string;
+  readonly note: string;
+}
+
+/**
+ * Return a tool's end as two texts, of which yian picks one: `reply`, the call's result, when the
+ * call ends in its window, and `note`, its end note's text, once it has moved to the background.
+ *
+ * @throws {TypeError} A text isn't a string.
+ * @throws {RangeError} A text is empty.
+ */
+export function backgroundEnd(texts: { reply: string; note: string }): BackgroundEnd {
+  for (const key of ["reply", "note"] as const) {
+    const text: unknown = texts[key];
+    if (typeof text !== "string") throw new YianTypeError(`backgroundEnd ${key} must be a string, got ${jsTypeName(text)}`);
+    if (text === "") throw new YianRangeError(`backgroundEnd ${key} must not be empty`);
+  }
+  return Object.freeze({ [END_BRAND]: true as const, reply: texts.reply, note: texts.note });
+}
+
+/** Whether `value` carries `brand`; never throws. */
+function branded(value: unknown, brand: symbol): boolean {
+  try {
+    return typeof value === "object" && value !== null && (value as Record<symbol, unknown>)[brand] === true;
+  } catch {
+    // A Proxy whose get trap throws carries nothing.
+    return false;
+  }
+}
+
+/** Whether `value` is a `backgroundEnd()`; never throws. */
+export function isBackgroundEnd(value: unknown): value is BackgroundEnd {
+  return branded(value, END_BRAND);
+}
+
+const CANCELLED_BRAND: unique symbol = Symbol.for("yian.backgroundCancelled") as never;
+const TIMED_OUT_BRAND: unique symbol = Symbol.for("yian.backgroundTimedOut") as never;
+const DETACHED_BRAND: unique symbol = Symbol.for("yian.backgroundDetached") as never;
+
+/** Who or what cancelled a background call. */
+export type BackgroundCancelWhy = "model" | "host" | "interrupt" | "stop" | "run_end";
+
+const CANCELLED_BY: Readonly<Record<BackgroundCancelWhy, string>> = {
+  model: "by the model",
+  host: "by the host",
+  interrupt: "by an interrupt",
+  stop: "as the run stopped",
+  run_end: "as the run ended",
+};
+
+/** A moved call's abort reason: it was cancelled, as `why` says. */
+export class BackgroundCancelled extends Error {
+  override name = "BackgroundCancelled";
+  readonly [CANCELLED_BRAND] = true as const;
+  readonly why: BackgroundCancelWhy;
+
+  constructor(why: BackgroundCancelWhy) {
+    super(`the background call was cancelled ${CANCELLED_BY[why]}`);
+    this.why = why;
+  }
+}
+
+/** A moved call's abort reason: it ran for its time limit, `seconds` from its start. */
+export class BackgroundTimedOut extends Error {
+  override name = "BackgroundTimedOut";
+  readonly [TIMED_OUT_BRAND] = true as const;
+  readonly seconds: number;
+
+  constructor(seconds: number) {
+    super(`the background call was stopped at its time limit of ${seconds} s`);
+    this.seconds = seconds;
+  }
+}
+
+/**
+ * A moved call's abort reason: its process let it go, and its handle stays open. A resumable tool
+ * whose work runs outside the process may leave that work running.
+ */
+export class BackgroundDetached extends Error {
+  override name = "BackgroundDetached";
+  readonly [DETACHED_BRAND] = true as const;
+
+  constructor() {
+    super("the background call was detached from its process");
+  }
+}
+
+/** Whether `value` is a `BackgroundCancelled`, from any copy of yian; never throws. */
+export function isBackgroundCancelled(value: unknown): value is BackgroundCancelled {
+  return branded(value, CANCELLED_BRAND);
+}
+
+/** Whether `value` is a `BackgroundTimedOut`, from any copy of yian; never throws. */
+export function isBackgroundTimedOut(value: unknown): value is BackgroundTimedOut {
+  return branded(value, TIMED_OUT_BRAND);
+}
+
+/** Whether `value` is a `BackgroundDetached`, from any copy of yian; never throws. */
+export function isBackgroundDetached(value: unknown): value is BackgroundDetached {
+  return branded(value, DETACHED_BRAND);
 }

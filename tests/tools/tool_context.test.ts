@@ -9,6 +9,7 @@ import { ToolContext } from "../../src/tools/context.ts";
 import { FunctionTool } from "../../src/tools/function_tools.ts";
 import {
   type AskRequest,
+  type InvokeOptions,
   invokeTool,
   invokeToolTrusted,
   registerTool,
@@ -277,5 +278,20 @@ describe("the call's steer signal", () => {
     expect(ctx.steered.aborted).toBe(false);
     expect(ctx.steered).not.toBe(ctx.interrupted);
     expect(new ToolContext({ ...fields, signal: ctx.signal, steered: given }).steered).toBe(given);
+  });
+});
+
+describe("the call's background context", () => {
+  /** The context `place` gets when an unbound tool set invokes it with `options`. */
+  async function contextFor(options: InvokeOptions): Promise<ToolContext> {
+    await new ToolSet({ place: place() }).invoke("place", { symbol: "X" }, options);
+    return seen.at(-1)![0];
+  }
+
+  test("a context's background is null unless the call runs in background mode", async () => {
+    const moved = new AbortController();
+    const background = { handle: "r/chat/1/0", moved: moved.signal, progress: () => {}, note: async () => ({ sent: false, reason: "not yet" }) };
+    expect((await contextFor({})).background).toBeNull();
+    expect((await contextFor({ background })).background).toBe(background);
   });
 });

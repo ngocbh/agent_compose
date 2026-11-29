@@ -3,7 +3,18 @@
 import { expect, test } from "bun:test";
 
 import { BUILTIN } from "../../src/defaults.ts";
-import { checkBackgroundOptions, recordedBackground } from "../../src/tools/background.ts";
+import {
+  BackgroundCancelled,
+  BackgroundDetached,
+  backgroundEnd,
+  BackgroundTimedOut,
+  checkBackgroundOptions,
+  isBackgroundCancelled,
+  isBackgroundDetached,
+  isBackgroundEnd,
+  isBackgroundTimedOut,
+  recordedBackground,
+} from "../../src/tools/background.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 
 test("background options are checked and frozen", () => {
@@ -53,4 +64,26 @@ test("the recorded background resolves the settings, and a lower time-limit sett
   expect(recordedBackground(plain, BUILTIN)).toBeNull();
   const hooked = tool({ name: "hooked", description: "", parameters, execute: () => 1, background: { onYield: () => ({}) } });
   expect(recordedBackground(hooked, BUILTIN)!.on_yield).toBe(true);
+});
+
+test("backgroundEnd carries a reply and a note, and the abort reasons say why, across copies", () => {
+  const end = backgroundEnd({ reply: "exit 0", note: "exit 0 after 40s" });
+  expect([isBackgroundEnd(end), isBackgroundEnd({ reply: "x", note: "y" }), end.reply, end.note]).toEqual([true, false, "exit 0", "exit 0 after 40s"]);
+  expect(Object.isFrozen(end)).toBe(true);
+  expect(() => backgroundEnd({ reply: "", note: "n" })).toThrow(RangeError);
+  expect(() => backgroundEnd({ reply: "r", note: 1 } as never)).toThrow(TypeError);
+  expect(new BackgroundCancelled("model").why).toBe("model");
+  expect([new BackgroundTimedOut(1800).name, new BackgroundDetached().name]).toEqual(["BackgroundTimedOut", "BackgroundDetached"]);
+  expect(new BackgroundTimedOut(1800).seconds).toBe(1800);
+  expect(isBackgroundDetached(Object.assign(new Error("x"), { [Symbol.for("yian.backgroundDetached")]: true }))).toBe(true);
+  // Each reason is told apart from the others, and from a plain error.
+  const reasons = [new BackgroundCancelled("run_end"), new BackgroundTimedOut(5), new BackgroundDetached(), new Error("x"), null];
+  expect(reasons.map((reason) => [isBackgroundCancelled(reason), isBackgroundTimedOut(reason), isBackgroundDetached(reason)])).toEqual([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+    [false, false, false],
+    [false, false, false],
+  ]);
+  expect(reasons.slice(0, 3).every((reason) => reason instanceof Error)).toBe(true);
 });

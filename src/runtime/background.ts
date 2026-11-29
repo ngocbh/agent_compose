@@ -1,0 +1,238 @@
+/**
+ * A run's background calls: one map by handle, which the run's records build. A call's yield opens
+ * it, and one later record settles it. One fold keeps the map for the reducer (`RunState`) and the
+ * run scan (`RunScan`), so both read the same calls from the same records, and one reader of a
+ * yield's shape serves the fold and the reducer's check.
+ *
+ * Knows about: runtime/log (records, record times), runtime/waits (`intOrNull`), nodes/base
+ * (`BackgroundMove`), diagnostics, typesys.
+ */
+
+import { reprText } from "../diagnostics.ts";
+import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
+import { YianRangeError } from "../typesys/errors.ts";
+import type { JsonObject } from "../typesys/json.ts";
+import { isRecord } from "../typesys/values.ts";
+import { NodeStepRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import { intOrNull } from "./waits.ts";
+
+/** How a background call ended. */
+export type BackgroundOutcome = "done" | "failed" | "cancelled" | "timed_out" | "lost";
+/** How a background call's end reached its agent, or why it didn't. */
+export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdrawn" | "none";
+
+const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
+const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
+
+/** One background call, opened by its yield. Its last four fields change once, when it settles. */
+export interface BackgroundCall {
+  /** The call id, `<run>/<node>/<n>/<index>`. */
+  readonly handle: string;
+  /** The steer inbox its notes go to: a call belongs to its run and this inbox. */
+  readonly inbox: string;
+  /** The tool's name, as the model sees it. */
+  readonly tool: string;
+  /** The label its messages are signed with, such as `build 1`. */
+  readonly label: string;
+  /** The node that made the call; provenance only. */
+  readonly node: string;
+  /** The id of the process that runs it. */
+  readonly owner: string;
+  /** When the call started, in epoch milliseconds. */
+  readonly startedAt: number;
+  /** The seq of its yield. */
+  readonly yieldSeq: number;
+  readonly moved: BackgroundMove;
+  state: "open" | "settled";
+  /** `null` while open. */
+  outcome: BackgroundOutcome | null;
+  /** `null` while open. */
+  delivered: BackgroundDelivery | null;
+  /** The seq of the record that settled it; `null` while open, or when a scan reads the run's end. */
+  settledAt: number | null;
+}
+
+/** The keys of a `BackgroundCall`'s JSON form, in order. */
+const CALL_KEYS = [
+  "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
+  "settledAt",
+] as const;
+
+/** The background calls a run's records build, by handle, in yield order. */
+export class BackgroundState {
+  readonly calls = new Map<string, BackgroundCall>();
+
+  /** Return the plain JSON form, the map as its `[handle, call]` entries in order. */
+  toJSON(): { calls: [string, BackgroundCall][] } {
+    return { calls: [...this.calls] };
+  }
+
+  /**
+   * Return the state `json` (a `toJSON` form, read back by `JSON.parse` or `parseJson`) holds.
+   * Ints may be numbers or `bigint`s.
+   *
+   * @throws RangeError when `json` isn't such a form.
+   */
+  static fromJSON(json: unknown): BackgroundState {
+    const entries = isRecord(json) && Object.keys(json).length === 1 ? json["calls"] : undefined;
+    if (!Array.isArray(entries)) throw new YianRangeError("background JSON must hold exactly calls, an array");
+    const state = new BackgroundState();
+    for (const entry of entries) {
+      const [handle, call] = Array.isArray(entry) && entry.length === 2 ? entry : [];
+      if (typeof handle !== "string") throw new YianRangeError("background JSON calls must be [handle, call] pairs");
+      state.calls.set(handle, callFromJson(call, handle));
+    }
+    return state;
+  }
+}
+
+/** Read one call's JSON form, which must name `handle`. */
+function callFromJson(json: unknown, handle: string): BackgroundCall {
+  const at = `background JSON calls ${reprText(handle)}`;
+  const bad = (what: string) => new YianRangeError(`${at} ${what}`);
+  if (!isRecord(json) || Object.keys(json).length !== CALL_KEYS.length || !CALL_KEYS.every((key) => Object.hasOwn(json, key))) {
+    throw bad(`must hold exactly ${CALL_KEYS.join(", ")}`);
+  }
+  for (const key of ["handle", "inbox", "tool", "label", "node", "owner"] as const) {
+    if (typeof json[key] !== "string" || json[key] === "") throw bad(`${key} must be a non-empty string`);
+  }
+  if (json["handle"] !== handle) throw bad(`holds handle ${reprText(String(json["handle"]))}`);
+  const startedAt = intOrNull(json["startedAt"]);
+  const yieldSeq = intOrNull(json["yieldSeq"]);
+  const settledAt = intOrNull(json["settledAt"]);
+  if (startedAt === null || yieldSeq === null || (settledAt === null && json["settledAt"] !== null)) {
+    throw bad("startedAt, yieldSeq and settledAt must be ints");
+  }
+  const { moved, state, outcome, delivered } = json;
+  if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) throw bad(`moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
+  if (state === "open") {
+    if (outcome !== null || delivered !== null || settledAt !== null) throw bad("an open call has no outcome, delivered or settledAt");
+  } else if (state !== "settled") {
+    throw bad("state must be open or settled");
+  } else if (!OUTCOMES.includes(outcome as BackgroundOutcome) || !DELIVERIES.includes(delivered as BackgroundDelivery)) {
+    throw bad("a settled call's outcome and delivered must be known");
+  }
+  const text = json as Record<"handle" | "inbox" | "tool" | "label" | "node" | "owner", string>;
+  return {
+    handle,
+    inbox: text.inbox,
+    tool: text.tool,
+    label: text.label,
+    node: text.node,
+    owner: text.owner,
+    startedAt,
+    yieldSeq,
+    moved: moved as BackgroundMove,
+    state,
+    outcome: outcome as BackgroundOutcome | null,
+    delivered: delivered as BackgroundDelivery | null,
+    settledAt,
+  };
+}
+
+/** The keys of a yield's `background`. */
+const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "cancelled"] as const;
+/** The keys of a yield's `background` that hold texts. */
+const YIELD_TEXTS = ["handle", "inbox", "tool", "label", "owner"] as const;
+
+/** What a yield says of its call: its `background`'s fields, and when the call started (epoch milliseconds). */
+export interface YieldFacts {
+  readonly handle: string;
+  readonly inbox: string;
+  readonly tool: string;
+  readonly label: string;
+  readonly owner: string;
+  readonly moved: BackgroundMove;
+  readonly cancelled: boolean;
+  readonly startedAt: number;
+}
+
+/**
+ * Return what the yield `step` (a `tool_result` with a `background`) says: its `background` holds
+ * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove` and `cancelled` a bool,
+ * and the step has no `closed`, `is_error` false and a record-time `started_at`. The reducer
+ * refuses a step this refuses, and the fold skips it, so the two never disagree on a yield.
+ *
+ * @throws RangeError naming what the step gets wrong.
+ */
+export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
+  const fields = step["background"];
+  const sized = isRecord(fields) && Object.keys(fields).length === YIELD_KEYS.length;
+  if (!sized || !YIELD_KEYS.every((key) => Object.hasOwn(fields, key))) {
+    throw new YianRangeError(`a yield's background holds exactly ${YIELD_KEYS.slice(0, -1).join(", ")} and cancelled`);
+  }
+  for (const key of YIELD_TEXTS) {
+    if (typeof fields[key] !== "string" || fields[key] === "") throw new YianRangeError(`a yield's ${key} must be a non-empty string`);
+  }
+  const { moved, cancelled } = fields;
+  if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) {
+    throw new YianRangeError(`a yield's moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
+  }
+  if (typeof cancelled !== "boolean") throw new YianRangeError("a yield's cancelled must be a bool");
+  if (Object.hasOwn(step, "closed")) throw new YianRangeError("a yield is no closer");
+  if (step["is_error"] !== false) throw new YianRangeError("a yield is no error");
+  let startedAt: number;
+  try {
+    startedAt = recordTimeMs(step["started_at"]);
+  } catch {
+    throw new YianRangeError("a yield's started_at must be a record time, such as 2026-10-20T14:02:11.123Z");
+  }
+  const texts = fields as Record<(typeof YIELD_TEXTS)[number], string>;
+  const { handle, inbox, tool, label, owner } = texts;
+  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, cancelled, startedAt };
+}
+
+/**
+ * The call a node step opens: a `tool_result` whose `background` is a yield `yieldFacts` reads, or
+ * `null`. The reducer refuses any other before it is recorded, so a scan of any log skips one.
+ */
+function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
+  if (!(record instanceof NodeStepRecord)) return null;
+  const { step } = record;
+  if (step["kind"] !== "tool_result" || !Object.hasOwn(step, "background")) return null;
+  let facts: YieldFacts;
+  try {
+    facts = yieldFacts(step);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+  const { handle, inbox, tool, label, owner, startedAt, moved, cancelled: settled } = facts;
+  // In `CALL_KEYS` order, as `callFromJson` builds it, so a stored scan writes the same text.
+  return {
+    handle,
+    inbox,
+    tool,
+    label,
+    node: record.nodeId,
+    owner,
+    startedAt,
+    yieldSeq: seq,
+    moved,
+    state: settled ? "settled" : "open",
+    outcome: settled ? "cancelled" : null,
+    delivered: settled ? "none" : null,
+    settledAt: settled ? seq : null,
+  };
+}
+
+/**
+ * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
+ * `cancelled` when it was cancelled as it moved. A handle already in the map is never opened again.
+ */
+export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly seq: number; readonly record: RunRecord }): void {
+  const call = openedBy(envelope.seq, envelope.record);
+  if (call !== null && !b.calls.has(call.handle)) b.calls.set(call.handle, call);
+}
+
+/** Settle every open call `cancelled` at `seq`, the commit that ended the run; none was delivered. */
+export function settleAtEnd(b: BackgroundState, seq: number): void {
+  for (const call of b.calls.values()) {
+    if (call.state === "open") Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", settledAt: seq });
+  }
+}
+
+/** Return the open calls of `inbox`, in yield order. */
+export function openOnInbox(b: BackgroundState, inbox: string): BackgroundCall[] {
+  return [...b.calls.values()].filter((call) => call.state === "open" && call.inbox === inbox);
+}

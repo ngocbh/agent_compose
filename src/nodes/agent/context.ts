@@ -26,7 +26,7 @@ import type { ToolSet } from "../../tools/registry.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import { eventBytes, type JsonObject, logJson } from "../../typesys/json.ts";
 import { FileRef, jsonSafeText, type Type, type ValueRecord } from "../../typesys/values.ts";
-import { CapabilityFault, type NodeCaps, type SteerInbox } from "../base.ts";
+import { type BackgroundMove, CapabilityFault, type NodeCaps, type SteerInbox } from "../base.ts";
 import type { NodeSteps } from "../contracts.ts";
 import type { CloserReason } from "./results.ts";
 import { foldSteps, type NumberedStep, type SteerRender, type StepExchange, steerValues } from "./messages.ts";
@@ -165,6 +165,25 @@ export interface ToolResultFields {
   readonly closed?: "skipped" | "refused" | CloserReason;
   /** The host's audit note on the call it let run (`beforeToolCall`); the model never reads it. */
   readonly note?: string | null;
+  /** Set only on a call's yield: the facts of its move to the background, which open its handle. */
+  readonly background?: YieldFields | null;
+}
+
+/** What a yield records of a call that moved to the background, which its record opens. */
+export interface YieldFields {
+  /** The call id, `<run>/<node>/<n>/<index>`. */
+  readonly handle: string;
+  /** The steer inbox the call's notes go to. */
+  readonly inbox: string;
+  /** The tool's name, as the model sees it. */
+  readonly tool: string;
+  /** The label the call's messages are signed with, such as `build 1`. */
+  readonly label: string;
+  /** The id of the process that runs the call. */
+  readonly owner: string;
+  readonly moved: BackgroundMove;
+  /** Whether the call was cancelled as it moved; its yield then settles it. */
+  readonly cancelled: boolean;
 }
 
 /** A pending call as its `pending` step records it (`AgentSteps.pending`). */
@@ -560,7 +579,7 @@ export class AgentSteps {
 
   /**
    * Write a tool call's result as a `tool_result` step: `call_id`, `started_at`, `output`,
-   * `is_error`, and `closed` and `note` when given.
+   * `is_error`, and `closed`, `note` and a yield's `background` when given.
    *
    * @returns The step's `n`.
    * @throws Whatever `NodeSteps.record` throws.
@@ -575,6 +594,7 @@ export class AgentSteps {
     };
     if (result.closed !== undefined) step["closed"] = result.closed;
     if (result.note != null) step["note"] = result.note;
+    if (result.background != null) step["background"] = { ...result.background };
     const n = this.#record(step, options);
     this.#answered.add(result.callId);
     return n;

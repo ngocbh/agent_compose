@@ -41,8 +41,18 @@ import {
   runLogPath,
   updateRunIndex,
 } from "../../src/run.ts";
-import { emptyRunScan, foldRunScan, indexRows, type RunScan, runScanFromJson, scanStatus } from "../../src/runtime/run_index.ts";
+import {
+  backgroundOf,
+  emptyRunScan,
+  foldRunScan,
+  indexRows,
+  type RunScan,
+  runScanFromJson,
+  scanStatus,
+} from "../../src/runtime/run_index.ts";
 import { WaitsState } from "../../src/runtime/waits.ts";
+import { BRANCH, CALL, ranToEnd, replayLog, UNREACHABLE, withChat, yieldIntoLog } from "../helpers/background_flows.ts";
+import { requiredEndFlow } from "../helpers/run_state_fixtures.ts";
 import { DEADLINE, runStart, sleepWait, send as sendTo, takeWait as takeWaitOn, WAIT_LOGS } from "./wait_logs.ts";
 import {
   InboxClosedRecord,
@@ -837,7 +847,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -1112,7 +1122,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
     const path = join(runs, "run-1", "log.jsonl");
     const scan = scanOf(path);
     // The resume came after a stop that covered both starts, so it counts no crashed attempt.
-    expect({ ...scan, waits: null }).toEqual({
+    expect({ ...scan, waits: null, background: null }).toEqual({
       inFlight: [["b", 8]],
       lastStop: null,
       endSucceeded: false,
@@ -1122,6 +1132,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
       runFailureSeq: null,
       cancelled: false,
       waits: null,
+      background: null,
     });
     expect(scan.waits.lastFrontier).toBe("node_routed");
     expect(runScanFromJson(JSON.stringify(scan))).toEqual(scan);
@@ -1241,6 +1252,115 @@ describe("the run scan, shared by inspectRun and the index", () => {
     expect(copy.waits).toBeInstanceOf(WaitsState);
     expect(copy.waits.calls.get("r/heard")).toMatchObject({ state: "answered", assigned: [4], closedReason: null });
     expect(copy.waits.lastFrontier).toBe("run_waiting");
+  });
+
+  test("the run scan folds background calls, and never settles them at the run's end", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+    const scan = emptyRunScan();
+    for (const envelope of readRunLog(log)) foldRunScan(scan, envelope);
+    expect(scanStatus(scan)).toBe("succeeded");
+    expect(scan.background.calls.get(CALL)).toMatchObject({ state: "open", label: "build 1" });
+  });
+
+  test("a stored scan keeps its background calls, and an index of version 14, whose scans hold none, is rebuilt", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+    const scan = scanOf(log);
+    expect(runScanFromJson(JSON.stringify(scan)).background).toEqual(scan.background);
+    // A stored scan read back writes the same text as a fresh fold, keys in the same order.
+    expect(JSON.stringify(runScanFromJson(JSON.stringify(scan)).background)).toBe(JSON.stringify(scan.background));
+    const runs = freshRuns();
+    mkdirSync(join(runs, "r"));
+    writeFileSync(join(runs, "r", "log.jsonl"), readFileSync(log));
+    updateRunIndex(runs);
+    const stored = () => {
+      const reader = openSqlite(join(runs, "index.sqlite"), { readonly: true });
+      try {
+        const { scan: text } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
+        return { background: runScanFromJson(text).background, version: reader.prepare("PRAGMA user_version").get() };
+      } finally {
+        reader.close();
+      }
+    };
+    expect(stored()).toEqual({ background: scan.background, version: { user_version: 15 * 1000 + SCHEMA_VERSION } });
+    const db = openSqlite(join(runs, "index.sqlite"));
+    db.exec(`UPDATE runs SET scan = json_remove(scan, '$.background'); PRAGMA user_version = ${14 * 1000 + SCHEMA_VERSION}`);
+    db.close();
+    const warnings: string[] = [];
+    withWarnings((message) => warnings.push(message), () => {
+      expect(readRunIndex(runs)).toEqual([]);
+      updateRunIndex(runs);
+    });
+    expect(warnings).toEqual([]);
+    expect(stored().background).toEqual(scan.background);
+  });
+
+  test("a yield the reducer would refuse, with an empty label, is left out of the scan, and the index still lists the run", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "" });
+    expect(scanOf(log).background.calls.size).toBe(0);
+    const runs = freshRuns();
+    mkdirSync(join(runs, "r"));
+    writeFileSync(join(runs, "r", "log.jsonl"), readFileSync(log));
+    const warnings: string[] = [];
+    withWarnings((message) => warnings.push(message), () => {
+      updateRunIndex(runs);
+      expect(readRunIndex(runs).map((row) => [row.runId, row.status])).toEqual([["r", "succeeded"]]);
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  /** As `BRANCH`, but `side` waits for a code node after `chat`, so END succeeds while a node is still ready. */
+  const GAP = withChat(
+    "gap",
+    "",
+    `  mid:
+    kind: code
+    depends_on: [chat]
+    code: return 1
+  side:
+    kind: call
+    call: sleep
+    depends_on: [mid]
+    input:
+      for: 1s
+`,
+    "${chat.output}",
+  );
+
+  test("backgroundOf reads a terminal scan's open calls as cancelled, and agrees with the replay", async () => {
+    const runs = [
+      await ranToEnd(BRANCH),
+      await ranToEnd(requiredEndFlow(await loadFlow(UNREACHABLE)), { inputs: { score: 0.0 } }),
+      await ranToEnd(GAP),
+    ];
+    const gaps: number[] = [];
+    for (const { flow, log } of runs) {
+      yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+      const records = readRunLog(log);
+      const scan = emptyRunScan();
+      let gap = 0;
+      for (const [i, envelope] of records.entries()) {
+        foldRunScan(scan, envelope);
+        const state = replayLog(log, flow, { through: envelope.seq });
+        const replayed = state.background.calls.get(CALL);
+        const read = backgroundOf(scan).find((call) => call.handle === CALL);
+        // scanStatus's documented gap: it can't see a node still ready, so it reads the run as ended
+        // where the replay's run hasn't. Pinned below; everywhere else the two agree.
+        const inGap = state.result === null && ["succeeded", "failed", "cancelled"].includes(scanStatus(scan));
+        if (inGap) gap++;
+        if (inGap) expect([read?.state, replayed?.state]).toEqual(["settled", "open"]);
+        else expect([read?.state, read?.outcome]).toEqual([replayed?.state, replayed?.outcome]);
+        if (i === records.length - 1) {
+          expect(read).toMatchObject({ state: "settled", outcome: "cancelled", delivered: "none", settledAt: null });
+          expect(scan.background.calls.get(CALL)!.state).toBe("open");
+        }
+      }
+      gaps.push(gap);
+    }
+    // Only GAP's END succeeds while a node is still ready.
+    expect(gaps.map((gap) => gap > 0)).toEqual([false, false, true]);
   });
 });
 
