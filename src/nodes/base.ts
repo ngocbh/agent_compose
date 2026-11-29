@@ -645,6 +645,15 @@ export function isActionMessage(value: unknown): boolean {
 }
 
 /**
+ * What moved a call to the background: its window ended, a steer or an interrupt landed, or it
+ * asked to move at once.
+ */
+export type BackgroundMove = "window" | "steer" | "at_once" | "interrupt";
+
+/** Every `BackgroundMove`. */
+export const BACKGROUND_MOVES: readonly BackgroundMove[] = Object.freeze(["window", "steer", "at_once", "interrupt"]);
+
+/**
  * A host value given as a node's output (a tool's result, a human's answer) that isn't a yian
  * value; the node's failure is `contract.output`.
  */
