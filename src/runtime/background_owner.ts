@@ -7,19 +7,22 @@
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
  * only on its own timers.
  *
- * Knows about: diagnostics, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`), runtime/state (`DeliveryRefused`),
- * typesys.
+ * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
+ * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`),
+ * runtime/state (`DeliveryRefused`), tools/background (label stems), typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
+import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
-import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
+import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { labelStem } from "../tools/background.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import { codePointCount } from "../typesys/values.ts";
+import type { BackgroundState } from "./background.ts";
 import type { DeliveryOp } from "./engine.ts";
 import type { BackgroundSend } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
@@ -118,6 +121,8 @@ export class LogOwner {
   readonly #live = new Map<string, AdoptedCall>();
   /** Each call's end, from when it is adopted until its note lands or is dropped. */
   readonly #ending = new Set<Promise<void>>();
+  /** The labels claimed for calls whose yields aren't written yet. */
+  readonly #claims = new Set<string>();
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -152,6 +157,36 @@ export class LogOwner {
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
     this.#ending.add(ending);
+  }
+
+  /**
+   * Claim a label of `stem` for a call of `tool` (the name the model sees) about to move:
+   * `<stem> <k>`, `k` the first number above the run's labels of that stem (`background`'s) that no
+   * open claim of this owner holds. Only the process moving a run writes its yields, so the claim
+   * is exact. A label that reads as another call's (`labelsAlike`) is signed `<tool> <k>` instead,
+   * `k` past each label that reads as it, with a warning in the caller's context. The claim holds
+   * until `committed()` or `drop()`; a dropped number is free again.
+   */
+  claimLabel(stem: string, background: BackgroundState, tool: string): LabelClaim {
+    const labels = [...background.calls.values()].map((call) => call.label);
+    const taken = [...labels, ...this.#claims];
+    /** `base` and its first number above the run's labels that no label holds, or with `apart`, reads as. */
+    const numbered = (base: string, apart: boolean) => {
+      const numbers = labels.filter((label) => labelStem(label) === base).map((label) => Number(label.slice(base.length + 1)));
+      let k = 1 + Math.max(0, ...numbers);
+      while (taken.some((other) => (apart ? labelsAlike(`${base} ${k}`, other) !== null : other === `${base} ${k}`))) k++;
+      return `${base} ${k}`;
+    };
+    let label = numbered(stem, false);
+    const alike = taken.find((other) => labelsAlike(label, other) !== null);
+    if (alike !== undefined) {
+      const fallback = numbered(tool, true);
+      yianWarn(`a background call's label \`${label}\` reads as \`${alike}\`, another call's, so it is signed \`${fallback}\``);
+      label = fallback;
+    }
+    this.#claims.add(label);
+    const release = () => void this.#claims.delete(label);
+    return { label, committed: release, drop: release };
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
