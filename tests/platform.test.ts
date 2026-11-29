@@ -627,10 +627,16 @@ describe("realScheduler", () => {
 describe("unrefScheduler", () => {
   test("it sleeps on the system clock, and an abort rejects with its reason", async () => {
     expect(Math.abs(unrefScheduler.now() - Date.now())).toBeLessThan(1000);
-    const started = performance.now();
-    await unrefScheduler.sleep(30);
-    // Node may fire a timer up to 1 ms early, as for realScheduler.
-    expect(performance.now() - started).toBeGreaterThanOrEqual(29);
+    // Its timer holds nothing, so a ref'd one keeps Node's event loop running through the sleep.
+    const keep = setInterval(() => {}, 1000);
+    try {
+      const started = performance.now();
+      await unrefScheduler.sleep(30);
+      // Node may fire a timer up to 1 ms early, as for realScheduler.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(29);
+    } finally {
+      clearInterval(keep);
+    }
     const reason = new Error("stop");
     expect(await rejection(unrefScheduler.sleep(10_000, AbortSignal.abort(reason)))).toBe(reason);
   });
