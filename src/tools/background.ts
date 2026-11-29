@@ -46,6 +46,9 @@ export type ToolBackground = Readonly<{
 
 const OPTION_KEYS: readonly string[] = ["wait", "maxWait", "timeLimit", "label", "onYield"];
 
+/** The options this module checked, so a copy of a tool (`withExecute`) keeps them as they are. */
+const CHECKED = new WeakSet<ToolBackground>();
+
 /**
  * Check a tool's `background:` option, and return it frozen, or `null` when it is absent.
  *
@@ -57,6 +60,7 @@ const OPTION_KEYS: readonly string[] = ["wait", "maxWait", "timeLimit", "label",
  */
 export function checkBackgroundOptions(value: unknown, prefix: string): ToolBackground | null {
   if (value === undefined || value === null) return null;
+  if (CHECKED.has(value as ToolBackground)) return value as ToolBackground;
   const head = `${prefix} background`;
   if (!isRecord(value)) throw new YianTypeError(`${head} must be an object, got ${jsTypeName(value)}`);
   const unknown = Object.keys(value).find((key) => !OPTION_KEYS.includes(key));
@@ -93,11 +97,13 @@ export function checkBackgroundOptions(value: unknown, prefix: string): ToolBack
   if (onYield !== null && typeof onYield !== "function") {
     throw new YianTypeError(`${head} onYield must be a function, got ${jsTypeName(onYield)}`);
   }
-  return Object.freeze({
+  const checked: ToolBackground = Object.freeze({
     ...(wait === undefined ? {} : { wait }),
     ...(maxWait === undefined ? {} : { maxWait }),
     ...(timeLimit === undefined ? {} : { timeLimit }),
     label,
     onYield: onYield as ToolBackground["onYield"],
   });
+  CHECKED.add(checked);
+  return checked;
 }

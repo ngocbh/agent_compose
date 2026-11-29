@@ -352,6 +352,18 @@ describe("withExecute", () => {
     expect(copy.execute({}, undefined as never)).toBe("new");
   });
 
+  test("a tool's background is checked and kept, and withExecute keeps it", () => {
+    const parameters = { type: "object", properties: {} } as const;
+    const build = tool({ name: "build", description: "Build.", parameters, execute: () => "ok", background: { wait: 1 } });
+    expect(build.background).toEqual({ wait: 1, label: null, onYield: null });
+    expect(withExecute(build, () => "again").background).toBe(build.background);
+    const plain = new FunctionTool({ name: "t", description: "", parametersJsonSchema: { type: "object" }, execute: () => 1 });
+    expect(plain.background).toBeNull();
+    expect(() =>
+      tool({ name: "b", description: "", parameters, execute: () => 1, background: { wait: "5" } as never }),
+    ).toThrow(TypeError);
+  });
+
   test("a tool is resumable only when it says so, and keeps the flag through withExecute", () => {
     const base = { name: "t", description: "d", parameters: { type: "object", properties: {} }, execute: () => "x" };
     expect(tool(base).resumable).toBe(false);
