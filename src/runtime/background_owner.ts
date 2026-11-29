@@ -215,7 +215,8 @@ export interface EndNote {
  * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
  * `limits.noteChars` characters (code points), then further until the message fits
  * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
- * `maxEventBytes`. A cut text ends with where it was cut.
+ * `maxEventBytes`. A cut text ends with where it was cut. A lone surrogate in the text or the
+ * result is replaced by U+FFFD.
  */
 export function endNote(
   call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
@@ -226,9 +227,11 @@ export function endNote(
   const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
   const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
   const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
-  const body = fitted(end.text, limits.noteChars, (cut) => fits(head + cut));
-  const text = fits(head + body) ? head + body : fitted(head + end.text, Number.POSITIVE_INFINITY, fits);
-  const result = fitted(end.result, Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
+  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
+  const [said, whole] = [end.text.toWellFormed(), end.result.toWellFormed()];
+  const body = fitted(said, limits.noteChars, (cut) => fits(head + cut));
+  const text = fits(head + body) ? head + body : fitted(head + said, Number.POSITIVE_INFINITY, fits);
+  const result = fitted(whole, Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
   return { text, message: message(text), result };
 }
 

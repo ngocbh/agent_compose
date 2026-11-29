@@ -818,6 +818,7 @@ test("a send's background round-trips in each form, and only a send holds it", (
     [{ handle: H, outcome: "later", result: "ok" }, "background outcome must be one of done, failed, timed_out"],
     [{ handle: H, outcome: "done" }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
     [{ handle: H, outcome: "done", result: 1 }, "background result must be a string"],
+    [{ handle: H, outcome: "done", result: "a\ud800" }, "background result must be well-formed text, with no lone surrogate"],
     [{ handle: "", note: 1 }, "background handle must be a non-empty string"],
     [{ handle: H, note: 0 }, "background note must be a positive int"],
     [{ handle: H, lost: false }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],

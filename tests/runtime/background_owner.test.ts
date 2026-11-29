@@ -241,3 +241,11 @@ test("a call this owner still has is refused a second adoption, and adopted agai
   await adoptAndEnd(log, END);
   expect(sent).toHaveLength(2);
 });
+
+test("a lone surrogate in a call's text or result is made U+FFFD, so the note can be written", () => {
+  const call = { label: "build 1", handle: H, startedAt: 0 };
+  const note = endNote(call, { outcome: "done", text: "a\ud800b", result: "c\udc00" }, { ...LIMITS, now: 0 });
+  expect(note.text.endsWith("\n\na�b")).toBe(true);
+  expect(note.result).toBe("c�");
+  expect(eventSize(note.message)).toBeGreaterThan(0);
+});

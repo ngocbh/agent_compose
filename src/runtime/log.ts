@@ -991,7 +991,7 @@ const BACKGROUND_SEND_FORMS = [["handle", "outcome", "result"], ["handle", "note
  *
  * @throws TypeError when it isn't an object, or its result isn't a string.
  * @throws RangeError when it holds no form's keys, its handle is empty, its outcome is unknown, its
- *   note isn't a positive int, or its `lost` isn't `true`.
+ *   result holds a lone surrogate, its note isn't a positive int, or its `lost` isn't `true`.
  */
 function validatedBackgroundSend(value: unknown): BackgroundSend | null {
   if (value === null || value === undefined) return null;
@@ -1014,6 +1014,7 @@ function validatedBackgroundSend(value: unknown): BackgroundSend | null {
     throw new YianRangeError(`background outcome must be one of ${BACKGROUND_END_OUTCOMES.join(", ")}`);
   }
   if (typeof result !== "string") throw new YianTypeError("background result must be a string");
+  if (!result.isWellFormed()) throw new YianRangeError("background result must be well-formed text, with no lone surrogate");
   return Object.freeze({ handle, outcome: outcome as BackgroundEndOutcome, result });
 }
 
