@@ -228,3 +228,16 @@ test("a warn that throws is caught, so the owner's end still never rejects", asy
   expect(warned).toHaveLength(1);
   expect(log.live()).toEqual([]);
 });
+
+test("a call this owner still has is refused a second adoption, and adopted again once it is done", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise));
+  expect(() => log.adopt(buildCall(Promise.resolve(END)))).toThrow(new RangeError(`background call '${H}' is already adopted`));
+  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  ended.resolve(END);
+  await log.settledAll();
+  await adoptAndEnd(log, END);
+  expect(sent).toHaveLength(2);
+});

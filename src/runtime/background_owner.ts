@@ -16,6 +16,7 @@ import { reprText } from "../diagnostics.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { YianRangeError } from "../typesys/errors.ts";
 import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import { codePointCount } from "../typesys/values.ts";
@@ -136,8 +137,13 @@ export class LogOwner {
     return this.#id;
   }
 
-  /** Take on `call`, whose yield committed: when it ends, send its end to its agent once. */
+  /**
+   * Take on `call`, whose yield committed: when it ends, send its end to its agent once.
+   *
+   * @throws RangeError when this owner still has a call with its handle.
+   */
   adopt(call: AdoptedCall): void {
+    if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
     this.#live.set(call.handle, call);
     const ending: Promise<void> = this.#end(call).finally(() => {
       this.#live.delete(call.handle);
