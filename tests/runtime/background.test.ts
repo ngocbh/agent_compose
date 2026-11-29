@@ -142,6 +142,9 @@ function stateWithSteerStep(node: string, inbox: string): RunState {
 test("a yield step is checked: its call, inbox, moved and label, on an agent with background_tools", () => {
   const { state } = runningAgent("chat");
   expect(() => prepareNodeStep(state, "chat", yieldStep({ handle: "r/other/1/0" }))).toThrow("a yield's handle must be a call of node 'chat'");
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ tool: "deploy" }))).toThrow(
+    "a yield's tool 'deploy' isn't the tool its call names, 'build'",
+  );
   expect(() => prepareNodeStep(state, "chat", yieldStep({ inbox: "q" }))).toThrow("a yield's inbox 'q' is no inbox the START declares");
   expect(() => prepareNodeStep(stateWithSteerStep("chat", "m"), "chat", yieldStep({ inbox: "n" }))).toThrow(
     "node 'chat' reads steer inbox 'm', not 'n'",

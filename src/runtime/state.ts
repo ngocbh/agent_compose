@@ -4538,9 +4538,9 @@ function validateSteerStep(state: RunState, nodeId: string, step: Readonly<JsonO
  * Require a yield, a `tool_result` whose `background` says its call moved to the background, to be
  * written by a running node that lets its tools run there (`allowsBackgroundTools`), in the shape
  * `yieldFacts` reads: `handle` the call id (`<run>/<node>/<n>/<index>`) its `call_id` has in the
- * node's latest reply; `inbox` a top-level inbox whose events can be a `Message`, and the inbox
- * the node's steer steps and earlier yields name. Its handle isn't in the run's map yet, and no
- * call of the run holds its label.
+ * node's latest reply, and `tool` the name that call names; `inbox` a top-level inbox whose events
+ * can be a `Message`, and the inbox the node's steer steps and earlier yields name. Its handle
+ * isn't in the run's map yet, and no call of the run holds its label.
  */
 function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonObject>, idle: boolean): void {
   if (!state.flow.nodes.get(nodeId)!.allowsBackgroundTools()) {
@@ -4548,7 +4548,7 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
   }
   if (idle) throw new YianRangeError(`${idleNode(state, nodeId)} records no yield; only a running node does`);
   // Its shape, as the run scan's fold reads it.
-  const { handle, inbox, label } = yieldFacts(step);
+  const { handle, inbox, tool, label } = yieldFacts(step);
   // An agent's calls are mostly unregistered, so its latest reply is what names them.
   const latest = latestReply(state, nodeId);
   const reply = latest === null ? undefined : state.nodeSteps.get(nodeId)![latest - 1]!["output"];
@@ -4561,6 +4561,10 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
     throw new YianRangeError(
       `a yield's handle must be a call of node ${reprText(nodeId)} in its latest reply${call}; found ${reprText(handle)}`,
     );
+  }
+  const named = calls[index]!["name"];
+  if (tool !== named) {
+    throw new YianRangeError(`a yield's tool ${reprText(tool)} isn't the tool its call names, ${reprText(String(named))}`);
   }
   const element = inboxElementType(state, inbox);
   if (element === null) throw new YianRangeError(`a yield's inbox ${reprText(inbox)} is no inbox the START declares`);
