@@ -14,6 +14,8 @@
  *              tools/context, tools/gate, tools/grants, typesys.
  */
 
+import { createHash } from "node:crypto";
+
 import { localTypes } from "../compile/declared_types.ts";
 import { expansionDigest } from "../compile/manifest.ts";
 import { CompiledFlow, copyGraph, Edge, END_ID, Flow, GrowthRejected, START_ID, validateGrowthMetadata } from "../compile/model.ts";
@@ -1054,7 +1056,7 @@ export interface SentKey {
   readonly value: string;
   /** Who made the send, as the run log writes it; `null` when its call said no one. */
   readonly by: string | null;
-  /** The background call the send spoke for, as the run log writes it; `null` for none. */
+  /** The sha256 of the background call's part the send held, as the run log writes it; `null` for none. */
   readonly background: string | null;
 }
 
@@ -1369,7 +1371,7 @@ export function prepareSend(
   }
   const record = new PoolCommitRecord(state.flow.startId, sendKey(state, inbox), wire, { sendKey: key, by: sender, background });
   const same = sent?.inbox === inbox && sent.value === logJson(wire) && sent.by === byJson(sender);
-  if (same && sent!.background === backgroundJson(record.background)) return { repeatOf: sent!.seq };
+  if (same && sent!.background === backgroundDigest(record.background)) return { repeatOf: sent!.seq };
   const refused = record.background === null ? null : backgroundRefusal(state, inbox, record.background);
   if (refused !== null) throw new DeliveryRefused(refused.reason, refused.message);
   if (sent !== undefined) {
@@ -1383,9 +1385,12 @@ export function prepareSend(
   return prepareRecord(state, record);
 }
 
-/** A send's `background` as the run log writes it, so two can be compared; `null` for none. */
-function backgroundJson(background: BackgroundSend | null): string | null {
-  return background === null ? null : logJson(background);
+/**
+ * The sha256 of a send's `background` as the run log writes it, so two can be compared without the
+ * run keeping a result; `null` for none.
+ */
+function backgroundDigest(background: BackgroundSend | null): string | null {
+  return background === null ? null : createHash("sha256").update(logJson(background)).digest("hex");
 }
 
 /**
@@ -3287,7 +3292,7 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
   }
   const envelope = { seq: prepared.expectedSequence, record: prepared.record };
   applyWaitsRecord(state.waits, envelope);
-  applyBackgroundRecord(state.background, envelope, { full: true });
+  applyBackgroundRecord(state.background, envelope);
   if (!ended && state.result !== null) settleAtEnd(state.background, envelope.seq);
   return observers;
 }
@@ -3444,7 +3449,7 @@ function commitPoolCommit(log: RunLog, state: RunState, prepared: PreparedTransi
           inbox,
           value: plan.valueJson!,
           by: byJson(by),
-          background: backgroundJson(background),
+          background: backgroundDigest(background),
         }),
       );
     }

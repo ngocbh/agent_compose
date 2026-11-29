@@ -24,7 +24,7 @@ export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdr
 const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
-/** One background call, opened by its yield. Its last five fields change once, when it settles. */
+/** One background call, opened by its yield. Its last four fields change once, when it settles. */
 export interface BackgroundCall {
   /** The call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
@@ -50,11 +50,6 @@ export interface BackgroundCall {
   delivered: BackgroundDelivery | null;
   /** The seq of the record that settled it; `null` while open, or when a scan reads the run's end. */
   settledAt: number | null;
-  /**
-   * The call's whole result, from the end note that settled it. Only the run's state keeps it: a
-   * scan folds `null`, and the JSON form leaves it out.
-   */
-  result: string | null;
 }
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
@@ -67,9 +62,9 @@ const CALL_KEYS = [
 export class BackgroundState {
   readonly calls = new Map<string, BackgroundCall>();
 
-  /** Return the plain JSON form, the map as its `[handle, call]` entries in order, each without its `result`. */
-  toJSON(): { calls: [string, Omit<BackgroundCall, "result">][] } {
-    return { calls: [...this.calls].map(([handle, { result: _, ...call }]) => [handle, call]) };
+  /** Return the plain JSON form, the map as its `[handle, call]` entries in order. */
+  toJSON(): { calls: [string, BackgroundCall][] } {
+    return { calls: [...this.calls] };
   }
 
   /**
@@ -132,7 +127,6 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     outcome: outcome as BackgroundOutcome | null,
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
-    result: null,
   };
 }
 
@@ -219,29 +213,23 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     outcome: settled ? "cancelled" : null,
     delivered: settled ? "none" : null,
     settledAt: settled ? seq : null,
-    result: null,
   };
 }
 
 /**
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
  * `cancelled` when it was cancelled as it moved, and an end note's send settles its open call
- * `note`, keeping its result when `full` (the run's state) says so. A handle already in the map is
- * never opened again, and a send the run would refuse (`backgroundSendRefusal`) settles nothing.
+ * `note` (its result stays in the send, at `settledAt`). A handle already in the map is never
+ * opened again, and a send the run would refuse (`backgroundSendRefusal`) settles nothing.
  */
-export function applyBackgroundRecord(
-  b: BackgroundState,
-  envelope: { readonly seq: number; readonly record: RunRecord },
-  options: { readonly full?: boolean } = {},
-): void {
+export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly seq: number; readonly record: RunRecord }): void {
   const { seq, record } = envelope;
   if (record instanceof PoolCommitRecord && record.background !== null && "outcome" in record.background) {
     // A send's key is `<START>.<inbox>`, and the START writes it.
     const inbox = record.key.slice(record.nodeId.length + 1);
     if (backgroundSendRefusal(b, inbox, record.background) !== null) return;
-    const { outcome, result } = record.background;
-    const kept = options.full === true ? result : null;
-    Object.assign(b.calls.get(record.background.handle)!, { state: "settled", outcome, delivered: "note", settledAt: seq, result: kept });
+    const { outcome } = record.background;
+    Object.assign(b.calls.get(record.background.handle)!, { state: "settled", outcome, delivered: "note", settledAt: seq });
     return;
   }
   const call = openedBy(seq, record);

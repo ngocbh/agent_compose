@@ -231,6 +231,12 @@ const NOTE = { role: "user", author: "build 1", parts: [{ type: "text", text: "b
 const BY = { kind: "tool", name: "build", run: RUN_ID, node: "chat" } as const;
 const END_KEY = `background:${H}:end`;
 
+/** The result the send at `seq` of `log` holds for its background call. */
+function resultAt(log: string, seq: number): string | undefined {
+  const { background } = readRunLog(log).find((envelope) => envelope.seq === seq)!.record as PoolCommitRecord;
+  return background !== null && "result" in background ? background.result : undefined;
+}
+
 /** What `prepare` throws; fails when it returns. */
 function thrown(prepare: () => unknown): unknown {
   try {
@@ -241,18 +247,15 @@ function thrown(prepare: () => unknown): unknown {
   throw new Error("expected a throw");
 }
 
-test("an end-note send settles its handle with its result, and a second is refused settled", () => {
+test("an end-note send settles its handle, its result kept in the send, and a second is refused settled", () => {
   const { log, state } = withOpenHandle();
   const end: BackgroundSend = { handle: H, outcome: "done", result: "ok" };
   const send = prepareSend(state, "m", NOTE, END_KEY, BY, end) as PreparedTransition;
   commitPrepared(log, state, send);
-  expect(state.background.calls.get(H)).toMatchObject({
-    state: "settled",
-    outcome: "done",
-    delivered: "note",
-    result: "ok",
-    settledAt: send.expectedSequence,
-  });
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "note", settledAt: send.expectedSequence });
+  expect(resultAt(log.path, send.expectedSequence)).toBe("ok");
+  // The run keeps a digest of the send's background to know a repeat, never a copy of the result.
+  expect(state.sendKeys.get(END_KEY)!.background).toMatch(/^[0-9a-f]{64}$/);
   // A repeat of the same send is the first one; another settling send is refused.
   expect(prepareSend(state, "m", NOTE, END_KEY, BY, end)).toEqual({ repeatOf: send.expectedSequence });
   expect((thrown(() => prepareSend(state, "m", NOTE, `${END_KEY}2`, BY, end)) as DeliveryRefused).reason).toBe("settled");
@@ -271,12 +274,11 @@ test("an end-note send settles its handle with its result, and a second is refus
     background: end,
   });
   expect(() => prepareRecord(replayed, second)).toThrow(`background call '${H}' already settled`);
-  // A scan keeps the settle, never the result.
+  // A scan folds the same settle, and its stored form reads back.
   const scan = emptyRunScan();
   for (const envelope of records) foldRunScan(scan, envelope);
-  expect(scan.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "note", result: null });
+  expect(scan.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(scan.background)))).toEqual(scan.background);
-  expect(JSON.stringify(state.background)).not.toContain('"result"');
 });
 
 test("a send settles only an open call of its own inbox, within the run's limits, and the run's end still wins", () => {
@@ -316,7 +318,7 @@ test("an owner's end note, cut to fit the run's recorded limit, settles its call
   await owner.settledAll();
   const call = state.background.calls.get(H)!;
   expect(call).toMatchObject({ state: "settled", outcome: "done", delivered: "note" });
-  expect(call.result!.length).toBeLessThan(5000);
+  expect(resultAt(log.path, call.settledAt!)!.length).toBeLessThan(5000);
   const note = state.inboxEvents.get(call.settledAt!)!.toObject() as { author: string; parts: { text: string }[] };
   expect(note.author).toBe("build 1");
   expect(note.parts[0]!.text).toStartWith(`build 1 (handle \`${H}\`) ended after 40 s: done.`);
