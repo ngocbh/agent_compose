@@ -1,0 +1,16 @@
+# `background_tools: true` needs a `steer_inbox:`: a background call's notes arrive there.
+kind: load
+flow: |
+  id: bg
+  name: bg
+  nodes:
+    chat: {kind: agent, prompt: go, background_tools: true}
+  output: ${chat.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "node 'chat' (kind=agent): background_tools needs a steer_inbox"
+      frames:
+      - label: flow.yaml
+        range: [4, 53, 4, 57]

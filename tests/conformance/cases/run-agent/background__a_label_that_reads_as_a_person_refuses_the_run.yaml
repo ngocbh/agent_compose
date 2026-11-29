@@ -1,0 +1,36 @@
+# The host's people are `Build`, and `build` declares `background:` with no label, so its calls
+# would be signed `build 1`, `build 2`, ...: its label reads as one of the people, and the run is
+# refused before it starts: nothing is recorded.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      steer_inbox: ${input.m}
+      background_tools: true
+      tools: [build]
+      prompt: Build it.
+      output: !Optional(str)
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  background: {people: [Build]}
+  tools:
+    build:
+      description: Build the project.
+      background: {}
+      parameters:
+        type: object
+        properties: {}
+      results: []
+expect:
+  raises:
+    class: RangeError
+    message: "tool `build`'s label `build` reads as `Build`, one of the people"
+  trace: []
+  events: []
