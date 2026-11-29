@@ -256,8 +256,14 @@ test("an end-note send settles its handle, its result kept in the send, and a se
   expect(resultAt(log.path, send.expectedSequence)).toBe("ok");
   // The run keeps a digest of the send's background to know a repeat, never a copy of the result.
   expect(state.sendKeys.get(END_KEY)!.background).toMatch(/^[0-9a-f]{64}$/);
-  // A repeat of the same send is the first one; another settling send is refused.
+  // A repeat of the same send is the first one; a host's send under its key is none.
   expect(prepareSend(state, "m", NOTE, END_KEY, BY, end)).toEqual({ repeatOf: send.expectedSequence });
+  const host = thrown(() => prepareSend(state, "m", NOTE, END_KEY, BY)) as DeliveryRefused;
+  expect([host.reason, host.message]).toEqual([
+    "key_reused",
+    `send key '${END_KEY}' was used by send ${send.expectedSequence} with a different background`,
+  ]);
+  // Another settling send is refused.
   expect((thrown(() => prepareSend(state, "m", NOTE, `${END_KEY}2`, BY, end)) as DeliveryRefused).reason).toBe("settled");
   expect((thrown(() => prepareSend(state, "m", NOTE, `${END_KEY}2`, BY, { handle: H, lost: true })) as DeliveryRefused).reason).toBe(
     "settled",
@@ -294,7 +300,7 @@ test("a send settles only an open call of its own inbox, within the run's limits
   const reused = thrown(() => prepareSend(state, "m", NOTE, END_KEY, BY, end)) as DeliveryRefused;
   expect([reused.reason, reused.message]).toEqual([
     "key_reused",
-    `send key '${END_KEY}' was used by send ${host.expectedSequence} with another background`,
+    `send key '${END_KEY}' was used by send ${host.expectedSequence} with a different background`,
   ]);
   expect(state.background.calls.get(H)!.state).toBe("open");
   const cancelled = withOpenHandle();

@@ -1279,9 +1279,9 @@ const TAKE_ENVELOPE_LEVELS = 2;
  * Prepare a host's send of `event` to the top-level inbox `inbox`: a commit by the START under
  * `<START>.<inbox>`, applied at once to the inbox store, never to the pool.
  *
- * With `key`, the send is recorded with it, and a later send with the same key, inbox, value and
- * `by` is its repeat: it appends nothing and gives the first send's seq, even once the inbox is
- * closed.
+ * With `key`, the send is recorded with it, and a later send with the same key, inbox, value, `by`
+ * and `background` is its repeat: it appends nothing and gives the first send's seq, even once the
+ * inbox is closed.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1375,7 +1375,7 @@ export function prepareSend(
   const refused = record.background === null ? null : backgroundRefusal(state, inbox, record.background);
   if (refused !== null) throw new DeliveryRefused(refused.reason, refused.message);
   if (sent !== undefined) {
-    const what = same ? "another background" : "another value, inbox or by";
+    const what = same ? "a different background" : "another value, inbox or by";
     throw new DeliveryRefused("key_reused", `send key ${reprText(key!)} was used by send ${sent.seq} with ${what}`);
   }
   const size = eventBytes(wire.value);
