@@ -139,8 +139,8 @@ export function isAuthorKind(kind: unknown): kind is Author["kind"] {
 }
 
 /**
- * Who made a change, or a host call on a run: an agent, a TOOL node, a person (`user`), a host
- * program, or a run (`run` names it).
+ * Who made a change, or a host call on a run: an agent, a tool (a tool call or a TOOL node), a
+ * person (`user`), a host program, or a run (`run` names it).
  */
 export type Author = {
   kind: (typeof AUTHOR_KINDS)[number];

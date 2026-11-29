@@ -320,6 +320,7 @@ A refused call appends nothing and throws `DeliveryRefused`, whose `reason` says
 | `not_held` | `release` of a call no `beforeToolCall` held: its tool ran and pended |
 | `call_settled` | The call already has an answer, timed out, was closed or was released |
 | `unknown_send` | `withdraw`'s `events` names a seq that is no message sent to that inbox or, with `by`, one sent with another `by` |
+| `settled` | yian's note for a [background call](/agents/#background-calls) that has already settled |
 
 ### Record a person's action
 
