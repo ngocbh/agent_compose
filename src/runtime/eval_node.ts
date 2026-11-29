@@ -34,6 +34,7 @@ import {
   failureMessage,
   Grow,
   type Node,
+  type NodeBackground,
   NodeBodyError,
   type NodeCaps,
   type NodeMemories,
@@ -255,6 +256,8 @@ export interface EvalNodeOptions {
    * capability fault of this evaluation. It closes when the outcome is decided.
    */
   steerInbox?: ((inbox: string) => SteerInbox) | null;
+  /** What a steer-inbox reader's calls in background mode reach, delivered only to a node declaring `readsSteerInbox`. */
+  background?: NodeBackground | null;
   /**
    * Sees the original error of the evaluation's first capability fault when it is raised, before
    * the node settles, so a host can end its run even when the node catches the fault.
@@ -301,6 +304,7 @@ export async function evalNode(
     models = null,
     steps = null,
     steerInbox = null,
+    background = null,
     onFault = null,
     scheduler = null,
     random = null,
@@ -327,6 +331,7 @@ export async function evalNode(
     models,
     steps,
     steerInbox,
+    background,
     onFault,
   });
   return new EvaluatedOutcome(outcome);
@@ -354,6 +359,7 @@ async function evaluateNode(
     models: ModelAccess | null;
     steps: NodeSteps | null;
     steerInbox: ((inbox: string) => SteerInbox) | null;
+    background: NodeBackground | null;
     /** Sees the original of the first capability fault when it is raised. */
     onFault: ((original: unknown) => void) | null;
   },
@@ -450,6 +456,7 @@ async function evaluateNode(
   if (steerInbox !== null && node.readsSteerInbox === true) {
     caps.openSteerInbox = steerInboxCapability(steerInbox, onFault, isClosed);
   }
+  if (context.background !== null && node.readsSteerInbox === true) caps.background = context.background;
 
   let result: unknown;
   let rejection: { error: unknown } | null = null;

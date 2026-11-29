@@ -8,12 +8,12 @@ import { expect, test } from "bun:test";
 
 import { CompiledFlow, Edge, END_ID, FlowOutput, START_ID } from "../../src/compile/model.ts";
 import { NodeAttemptResumed, RunFailed, RunSucceeded } from "../../src/events.ts";
-import { ELSE_HANDLE, type Node } from "../../src/nodes/base.ts";
+import { ELSE_HANDLE, type Node, type NodeBackground, type NodeCaps, type NodeResult } from "../../src/nodes/base.ts";
 import { ValueContract } from "../../src/nodes/contracts.ts";
 import { EndNode } from "../../src/nodes/end/node.ts";
 import { StartNode } from "../../src/nodes/start/node.ts";
 import { NodeState } from "../../src/runtime/common.ts";
-import { resumedAttemptEvents } from "../../src/runtime/engine.ts";
+import { type FlowEngineOptions, resumedAttemptEvents } from "../../src/runtime/engine.ts";
 import { type RunResumedRecord } from "../../src/runtime/log.ts";
 import {
   commitPrepared,
@@ -32,6 +32,7 @@ import {
   RecordNode,
   rejected,
 } from "../helpers/run_state_fixtures.ts";
+import { MSGS, paramFlow } from "../helpers/waits_fixtures.ts";
 
 /** Return the last event of a run of `flow`. */
 async function last(flow: CompiledFlow): Promise<unknown> {
@@ -484,3 +485,34 @@ test("resumedAttemptEvents follows the record's retryNodeIds", () => {
 
 // --- fixture sanity ---
 
+
+// --- capabilities ---
+
+/** A node that keeps the capabilities it was run with in `seen`, by its id. */
+class CapsNode extends FuncNode {
+  readonly seen: Map<string, NodeCaps>;
+  constructor(nodeId: string, seen: Map<string, NodeCaps>, options: { readsSteerInbox?: boolean } = {}) {
+    super(nodeId, () => "ok");
+    this.seen = seen;
+    this.readsSteerInbox = options.readsSteerInbox ?? false;
+  }
+  override forward(inputs: Record<string, unknown>, caps: NodeCaps = {}): NodeResult {
+    this.seen.set(this.id, caps);
+    return super.forward(inputs);
+  }
+}
+
+/** Run a flow of a steer-inbox reader `chat` and a plain node `code` with `options`; return the capabilities each was run with. */
+async function capsSeenByNodes(options: Partial<FlowEngineOptions>): Promise<Map<string, NodeCaps>> {
+  const seen = new Map<string, NodeCaps>();
+  await engine(paramFlow([MSGS], new CapsNode("chat", seen, { readsSteerInbox: true }), new CapsNode("code", seen)), options).run();
+  return seen;
+}
+
+test("the engine gives its background capability to steer-inbox readers only", async () => {
+  const background: NodeBackground = { owner: () => "o1", open: () => [], labels: { people: ["the user"], reserved: {} }, adopt: () => {} };
+  const seen = await capsSeenByNodes({ background });
+  expect(seen.get("chat")!.background).toBe(background);
+  expect(seen.get("code")!.background).toBeUndefined();
+  expect((await capsSeenByNodes({})).get("chat")!.background).toBeUndefined();
+});

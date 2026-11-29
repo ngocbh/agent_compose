@@ -40,6 +40,7 @@ import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import type { RecordedMemoryTool } from "../typesys/memory.ts";
 import type { Scheduler } from "../platform.ts";
 import type { Skill } from "../skills/catalog.ts";
+import type { BackgroundLabels } from "../tools/background.ts";
 import { toolModuleCode } from "../tools/errors.ts";
 import type { MemoryGrant, NodeScope, ToolGrant } from "../tools/grants.ts";
 import type { ToolModuleRef } from "../tools/modules.ts";
@@ -653,6 +654,61 @@ export type BackgroundMove = "window" | "steer" | "at_once" | "interrupt";
 /** Every `BackgroundMove`. */
 export const BACKGROUND_MOVES: readonly BackgroundMove[] = Object.freeze(["window", "steer", "at_once", "interrupt"]);
 
+/** An open background call as a node sees it, from the run's records. */
+export interface BackgroundCallView {
+  /** The call id, `<run>/<node>/<n>/<index>`. */
+  readonly handle: string;
+  /** The tool's name, as the model sees it. */
+  readonly tool: string;
+  readonly label: string;
+  /** The node that made the call. */
+  readonly node: string;
+  /** The id of the process that runs it. */
+  readonly owner: string;
+  /** When it started, in epoch milliseconds. */
+  readonly startedAt: number;
+}
+
+/** How an adopted call ended, in the text the agent rendered for it. */
+export interface CallEnd {
+  readonly outcome: "done" | "failed";
+  /** The end note's text. */
+  readonly text: string;
+  /** The call's whole result. */
+  readonly result: string;
+}
+
+/** A call whose yield committed: its facts, its end, and how to abort it. */
+export interface AdoptedCall {
+  readonly handle: string;
+  /** The steer inbox its end goes to. */
+  readonly inbox: string;
+  readonly tool: string;
+  readonly label: string;
+  readonly node: string;
+  /** When it started, in epoch milliseconds. */
+  readonly startedAt: number;
+  /** Settles when the call ends; never rejects. */
+  readonly ended: Promise<CallEnd>;
+  /** Abort the call, with one of the background abort reasons. */
+  abort(reason: Error): void;
+}
+
+/**
+ * What a steer-inbox reader's calls in background mode reach this process through
+ * (`NodeCaps.background`): the process that runs them, and the run's calls that already moved.
+ */
+export interface NodeBackground {
+  /** This process's owner id in the run. */
+  owner(): string;
+  /** The run's open background calls on `inbox`, from the records. */
+  open(inbox: string): readonly BackgroundCallView[];
+  /** Whom the calls may not sign as: the host's people and reserved label stems. */
+  readonly labels: BackgroundLabels;
+  /** Hand this process a call that moved, once its yield committed. */
+  adopt(call: AdoptedCall): void;
+}
+
 /**
  * A host value given as a node's output (a tool's result, a human's answer) that isn't a yian
  * value; the node's failure is `contract.output`.
@@ -769,6 +825,11 @@ export interface NodeCaps {
   readonly openSteerInbox?: (inbox: string) => SteerInbox;
   /** The run's environment and model builder; supplied to a node that declares `needsModels`. */
   readonly models?: ModelAccess;
+  /**
+   * What the node's calls in background mode reach this process through; supplied to a node
+   * declaring `readsSteerInbox` in a run that has it.
+   */
+  readonly background?: NodeBackground;
   /**
    * Takes the lines the node's code prints, in place of this process's `console`; supplied to
    * every node when the run has an `onConsole`.
