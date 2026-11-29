@@ -8,15 +8,23 @@ import { copyGraph } from "../../src/compile/model.ts";
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import type { Env } from "../../src/defaults.ts";
+import { type Request, ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
+import { type AgentRunContext, DEFAULT_SYSTEM } from "../../src/nodes/agent/context.ts";
+import { runAgent } from "../../src/nodes/agent/loop.ts";
+import { userMessage } from "../../src/nodes/agent/structured.ts";
+import { type AdoptedCall, CapabilityFault, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
+import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import { decodeRecord, encodeRecord, NodeStepRecord, readRunLog, RecordEnvelope } from "../../src/runtime/log.ts";
 import { replayRecords, RunState } from "../../src/runtime/state.ts";
-import type { BackgroundOptions } from "../../src/tools/background.ts";
+import { type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
+import { type ToolEntry, ToolSet } from "../../src/tools/registry.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
+import type { ValueRecord } from "../../src/typesys/values.ts";
 import { hostEnv } from "./mcp_helpers.ts";
 import { callReply, serving, textReply, userText } from "./run_state_fixtures.ts";
 
@@ -54,18 +62,26 @@ nodes:
 output: \${loop.output.said}
 `;
 
-/** How a `slowTool` call ends on its own, and whether the tool is resumable. */
+/** How a `slowTool` call ends on its own, what the tool is called, and whether it is resumable or safe beside others. */
 export interface SlowToolHow {
-  /** End each call with `"built"` this many milliseconds after it starts, on `scheduler`. */
+  /** End each call with `value` this many milliseconds after it starts, on `scheduler`. */
   readonly endsAfterMs?: number;
   readonly scheduler?: Scheduler;
+  /** End each call with `value` as it starts. */
+  readonly endsAtOnce?: boolean;
+  /** What a call that ends on its own returns; `"built"` by default. */
+  readonly value?: unknown;
   readonly resumable?: boolean;
+  /** The tool's name; `build` by default. */
+  readonly name?: string;
+  /** Whether its calls may run beside others' (`isConcurrencySafe`). */
+  readonly safe?: boolean;
 }
 
 /**
  * A `build` tool that declares `background` (unless `null`) and ends when the test calls
  * `finish(value)` or `fail(error)`; `calls` holds each call's `{args, ctx}`. `how.endsAfterMs` ends it
- * on `how.scheduler` instead, `how.resumable` sets `resumable`.
+ * on `how.scheduler` instead, `how.endsAtOnce` at its start, and `how.resumable` sets `resumable`.
  *
  * `finish` and `fail` end the oldest call still running, or the next call at its start when none is.
  */
@@ -83,17 +99,20 @@ export function slowTool(
     if (call === undefined) early.push(outcome);
     else call.end(outcome);
   };
+  const value = Object.hasOwn(how, "value") ? how.value : "built";
   const build = tool({
-    name: "build",
+    name: how.name ?? "build",
     description: "Build.",
     parameters: { type: "object", properties: { ...properties } },
     background,
     resumable: how.resumable ?? false,
+    isConcurrencySafe: how.safe === true ? () => true : null,
     execute: (args, ctx) => {
       calls.push({ args, ctx });
+      if (how.endsAtOnce === true) return value;
       if (how.endsAfterMs !== undefined) {
         if (how.scheduler === undefined) throw new Error("endsAfterMs needs a scheduler");
-        return how.scheduler.sleep(how.endsAfterMs).then(() => "built");
+        return how.scheduler.sleep(how.endsAfterMs).then(() => value);
       }
       return new Promise((resolve, reject) => {
         const end = (outcome: Outcome) => ("error" in outcome ? reject(outcome.error) : resolve(outcome.value));
@@ -242,4 +261,152 @@ export function yieldIntoLog(log: string, callId: string, fields: Record<string,
 export function replayLog(log: string, flow: ComposedFlow, options: { through?: number } = {}): RunState {
   const records = readRunLog(log).filter((envelope) => options.through === undefined || envelope.seq <= options.through);
   return replayRecords(new RunState(copyGraph(flow.compiled)), records, { growBuilder: buildGrow });
+}
+
+/** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted. */
+export interface FakeBackground extends NodeBackground {
+  readonly adopted: AdoptedCall[];
+}
+
+/**
+ * A stand-in `NodeBackground`: owner `options.owner` (`o1`), no open calls, labels numbered per
+ * stem (a dropped claim gives its number back), and an inbox that holds messages unless
+ * `options.holds` is false. It keeps each call it adopts.
+ */
+export function fakeBackground(options: { owner?: string; holds?: boolean } = {}): FakeBackground {
+  const adopted: AdoptedCall[] = [];
+  const claims = new Map<string, number>();
+  return {
+    adopted,
+    owner: () => options.owner ?? "o1",
+    open: () => [],
+    labels: { people: DEFAULT_PEOPLE, reserved: {} },
+    holdsMessages: () => options.holds ?? true,
+    adopt: (call) => void adopted.push(call),
+    claimLabel: (stem) => {
+      const k = (claims.get(stem) ?? 0) + 1;
+      claims.set(stem, k);
+      return { label: `${stem} ${k}`, committed: () => {}, drop: () => void claims.set(stem, k - 1) };
+    },
+  };
+}
+
+/** A direct run of `runAgent` (`agentContext`): its context, the steps it records, and its model. */
+export interface AgentTest {
+  readonly ctx: AgentRunContext;
+  readonly steps: ValueRecord[];
+  readonly model: ScriptedModel;
+}
+
+/** The model's config in a direct run. */
+const DIRECT_CONFIG = { provider: "openai", model: "test-model" };
+
+/**
+ * A direct loop context, as `tests/nodes/agent_steering.test.ts` builds one: agent `chat` of run
+ * `r`, prompted "go", calling `model`, granted `tools` with `background_tools` (unless
+ * `backgroundTools` is false), its steer inbox `steerInbox` (else one of `m` with nothing queued),
+ * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0). Its steps are
+ * recorded; `refuseYields` makes recording a yield throw.
+ */
+export function agentContext(options: {
+  model: ScriptedModel;
+  tools?: Record<string, ToolEntry>;
+  background?: NodeBackground;
+  backgroundTools?: boolean;
+  steerInbox?: SteerInbox;
+  scheduler?: Scheduler;
+  refuseYields?: boolean;
+}): AgentTest {
+  const steps: ValueRecord[] = [];
+  const record = (step: ValueRecord) => {
+    if (options.refuseYields === true && Object.hasOwn(step, "background")) throw new CapabilityFault(new Error("refused yield"));
+    return steps.push(step);
+  };
+  const tools = options.tools ?? {};
+  const ctx: AgentRunContext = {
+    nodeId: "chat",
+    messages: [userMessage("go")],
+    tools: Object.keys(tools),
+    llmConfig: DIRECT_CONFIG,
+    outputType: null,
+    retries: 0,
+    maxToolIterations: -1,
+    toolset: new ToolSet(tools).forRun("r"),
+    systemPrompt: DEFAULT_SYSTEM,
+    skills: [],
+    models: serving(options.model),
+    sent: () => [],
+    steps: new NodeSteps(1, [], record),
+    steerInbox: options.steerInbox ?? steerInbox([]),
+    background: options.background,
+    backgroundTools: options.backgroundTools ?? true,
+    scheduler: options.scheduler ?? virtualScheduler(0),
+  };
+  return { ctx, steps, model: options.model };
+}
+
+/** Run `test`'s agent: its output, or whether it failed and with what, and the steps it recorded. */
+export async function runAgentWith(test: AgentTest) {
+  try {
+    const output = await runAgent(test.ctx);
+    return { output, failed: false, error: null as unknown, steps: test.steps, model: test.model };
+  } catch (error) {
+    return { output: null, failed: true, error, steps: test.steps, model: test.model };
+  }
+}
+
+/** A steer event a stand-in inbox (`steerInbox`) gets `at` milliseconds in: a text, or a person's action. */
+export type SteerAt = { readonly at: number; readonly text: string } | { readonly at: number; readonly action: true };
+
+/**
+ * A stand-in steer inbox `m`: each of `events` lands `at` milliseconds in on `scheduler` (at once,
+ * queued from the start, when `at` is 0). An action never counts as a steer.
+ */
+export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = virtualScheduler(0)): SteerInbox {
+  const queue: { value: string; action: boolean }[] = [];
+  const listeners = new Set<() => void>();
+  const land = (event: SteerAt) => {
+    queue.push("text" in event ? { value: event.text, action: false } : { value: "(an action)", action: true });
+    for (const listener of [...listeners]) listener();
+  };
+  for (const event of events) {
+    if (event.at === 0) land(event);
+    else void scheduler.sleep(event.at).then(() => land(event));
+  }
+  return {
+    inbox: "m",
+    interrupt: new AbortController().signal,
+    interruptedBy: () => null,
+    interruptedSince: () => null,
+    onSend: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
+    queuedBesidesActions: () => queue.some((event) => !event.action),
+    read: () => (queue.length === 0 ? null : { n: 0, from: queue.map((_, index) => 100 + index), values: queue.splice(0).map(({ value }) => value) }),
+  };
+}
+
+/** A model whose first reply calls `name` once, as `c1`, then answers `done`. */
+export const oneCall = (name: string) => new ScriptedModel([callReply([name, {}, "c1"]), textReply("done")], DIRECT_CONFIG);
+
+/** The text a model `request` holds as the result of tool call `callId`. */
+export function toolResultText(request: Request, callId: string): string | undefined {
+  for (const message of request.messages) {
+    for (const part of message.parts) if (part instanceof ToolResultPart && part.callId === callId) return part.content;
+  }
+  return undefined;
+}
+
+/** The `background` of the yield `steps` hold for tool call `callId`, or `undefined` for none. */
+export function yieldOf(steps: readonly ValueRecord[], callId: string): JsonObject | undefined {
+  const step = steps.find((each) => each["kind"] === "tool_result" && each["call_id"] === callId && Object.hasOwn(each, "background"));
+  return step?.["background"] as JsonObject | undefined;
+}
+
+/** The output `steps` record for tool call `callId`. */
+export function resultText(steps: readonly ValueRecord[], callId: string): string | undefined {
+  return steps.find((each) => each["kind"] === "tool_result" && each["call_id"] === callId)?.["output"] as string | undefined;
+}
+
+/** The steps node `node` recorded in the run log at `log`, in order. */
+export function stepsOf(log: string, node: string): ValueRecord[] {
+  return readRunLog(log).flatMap(({ record }) => (record instanceof NodeStepRecord && record.nodeId === node ? [record.step as ValueRecord] : []));
 }

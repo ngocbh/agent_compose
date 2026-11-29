@@ -73,7 +73,7 @@ import {
 import { realScheduler, warn } from "../../platform.ts";
 import { type Skill, SkillError } from "../../skills/catalog.ts";
 import { invokeLoadSkill, LOAD_SKILL, loadSkillTool } from "../../skills/tool.ts";
-import { ASK_USER, isPending } from "../../tools/context.ts";
+import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
   type BeforeToolCall,
@@ -110,6 +110,7 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
+import { link, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -656,8 +657,10 @@ interface PlannedCall {
    * the host is asked about it until it settles.
    */
   readonly steered: AbortController;
-  /** Run the call under its group's signal. */
-  readonly invoke: (signal: AbortSignal) => Promise<unknown>;
+  /** How it runs in background mode (`windowPlan`); `null` for a call that runs to its end. */
+  readonly window: WindowPlan | null;
+  /** Run the call under `signal`, with `background` as its `ToolContext.background`. */
+  readonly invoke: (signal: AbortSignal, background?: BackgroundContext | null) => Promise<unknown>;
 }
 
 /** What a call the hook is asked about acts on, as its tool says, and what it reads when that fails. */
@@ -1258,7 +1261,7 @@ async function checkCall(
         throw error;
       }
     };
-    const planned = { call, index, callId: undefined, deadline: null, resumable: false, refused: false };
+    const planned = { call, index, callId: undefined, deadline: null, resumable: false, refused: false, window: null };
     const gate = { source: null, target: null, attempt: 1, interrupted: new AbortController(), steered: new AbortController() };
     return { planned: { ...planned, ...gate, invoke }, safe: true };
   }
@@ -1267,8 +1270,9 @@ async function checkCall(
   if (grant === undefined) return refused(call, index, new ReportedToolError(unavailableText(call.name)), true);
   // The call names the tool as the model saw it; the grant names it in its group.
   const ref = { group: grant.group, name: grant.tool };
+  const resolved = toolset.resolve([ref])[0]!;
   // `??`: a tool built by an older copy of yian has no `refuseUngated` field.
-  const refusal = toolset.resolve([ref])[0]!.refuseUngated ?? null;
+  const refusal = resolved.refuseUngated ?? null;
   // A tool that must never run unchecked doesn't run without the hook, whatever its arguments.
   if (refusal !== null && toolset.gate === null) return refused(call, index, new ReportedToolError(refusal), true);
   const resumable = turn.resumable.has(call.name);
@@ -1320,8 +1324,11 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  const signals = { interrupted: interrupted.signal, steered: steered.signal };
-  const invoke = (signal: AbortSignal) => toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals });
+  const window = windowPlan(ctx, resolved, call.name, callId);
+  // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
+  const signals = { interrupted: interrupted.signal, steered: window === null ? steered.signal : new AbortController().signal };
+  const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
+    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
   // which waits for a person already. The tool the name resolves to decides, not the name: a
   // node's own tool comes first, under any name.
@@ -1331,7 +1338,7 @@ async function checkCall(
   const failed = refusal ?? GATE_FAILED_TEXT;
   const target = source === null ? null : { read: () => toolset.gateTarget(checked, options), failed };
   const gate = { source, target, attempt };
-  const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, invoke };
+  const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
   return { planned, safe: toolset.isConcurrencySafe(checked) };
 }
 
@@ -1352,7 +1359,7 @@ function asksUser(source: ToolSource): boolean {
  */
 function refused(call: ToolCallPart, index: number, error: unknown, resumable: boolean): CallCheck {
   const invoke = () => Promise.reject(error);
-  const planned = { call, index, callId: undefined, deadline: null, resumable, refused: true };
+  const planned = { call, index, callId: undefined, deadline: null, resumable, refused: true, window: null };
   const gate = { source: null, target: null, attempt: 1, interrupted: new AbortController(), steered: new AbortController() };
   return { planned: { ...planned, ...gate, invoke }, safe: false };
 }
@@ -1571,7 +1578,9 @@ async function runGroup(
           started = true;
           if (!planned.refused) startedAt = turn.steps.now();
           try {
-            return await planned.invoke(controller.signal);
+            if (planned.window === null) return await planned.invoke(controller.signal);
+            const call = { plan: planned.window, handle: planned.callId! };
+            return await windowed(call, controller.signal, { scheduler: turn.ctx.scheduler ?? realScheduler, invoke: planned.invoke });
           } finally {
             // A call that returned never learns of a later interrupt or steer.
             unlinks.get(planned)!();
@@ -1895,18 +1904,6 @@ function interruptGroup(
  */
 async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
   await runGroup(turn, [planned], { interruptible: false });
-}
-
-/**
- * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
- * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
- */
-function link(from: AbortSignal | undefined, to: AbortController): () => void {
-  if (from === undefined) return () => {};
-  const relay = () => to.abort(from.reason);
-  if (from.aborted) relay();
-  else from.addEventListener("abort", relay, { once: true });
-  return () => from.removeEventListener("abort", relay);
 }
 
 /**

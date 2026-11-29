@@ -26,7 +26,7 @@ import type { ToolSet } from "../../tools/registry.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import { eventBytes, type JsonObject, logJson } from "../../typesys/json.ts";
 import { FileRef, jsonSafeText, type Type, type ValueRecord } from "../../typesys/values.ts";
-import { type BackgroundMove, CapabilityFault, type NodeCaps, type SteerInbox } from "../base.ts";
+import { type BackgroundMove, CapabilityFault, type NodeBackground, type NodeCaps, type SteerInbox } from "../base.ts";
 import type { NodeSteps } from "../contracts.ts";
 import type { CloserReason } from "./results.ts";
 import { foldSteps, type NumberedStep, type SteerRender, type StepExchange, steerValues } from "./messages.ts";
@@ -94,6 +94,10 @@ export interface AgentRunContext {
   readonly random?: () => number;
   /** The run's folder, where its media files go (`writeRunFile`); `null` or absent without a log. */
   readonly runDir?: string | null;
+  /** What calls in background mode reach this process through; absent outside a run that has it. */
+  readonly background?: NodeBackground;
+  /** Whether granted tools that declare `background:` may move a call to the background (`background_tools:`). */
+  readonly backgroundTools?: boolean;
 }
 
 /** Return the credentials `ctx`'s model sends, or none when the read fails. */
