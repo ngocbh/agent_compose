@@ -1,17 +1,17 @@
-{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"id: fetch-once\nname: fetch_once\nnodes:\n  fetch:\n    kind: call\n    call: lookup\noutput: ${fetch.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"84b06c9d3403ef8adec5bb9536acccffb10c75f1fd3ab3c859257fca5cd48fbf","num_workers":0,"skills":{},"start_wiring_override":{},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":39,"seq":0}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":39,"seq":1}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":39,"seq":2}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":39,"seq":3}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{}},"run_id":"r1","schema":39,"seq":4}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":39,"seq":5}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{}},"run_id":"r1","schema":39,"seq":6}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":39,"seq":7}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"fetch"},"run_id":"r1","schema":39,"seq":8}
-{"at":"<masked>","kind":"run_stopped","payload":{"message":"conformance stop","node_ids":["fetch"],"reason":"signal"},"run_id":"r1","schema":39,"seq":9}
-{"at":"<masked>","kind":"run_resumed","payload":{"closed_calls":[],"num_workers":0,"retry_node_ids":["fetch"]},"run_id":"r1","schema":39,"seq":10}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"fetch"},"run_id":"r1","schema":39,"seq":11}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"fetch","kind":"str","node_id":"fetch","value":"F1"},"run_id":"r1","schema":39,"seq":12}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":12,"messages":null,"node_id":"fetch"},"run_id":"r1","schema":39,"seq":13}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":39,"seq":14}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"F1"},"run_id":"r1","schema":39,"seq":15}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":15,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":39,"seq":16}
+{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"id: fetch-once\nname: fetch_once\nnodes:\n  fetch:\n    kind: call\n    call: lookup\noutput: ${fetch.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"84b06c9d3403ef8adec5bb9536acccffb10c75f1fd3ab3c859257fca5cd48fbf","num_workers":0,"skills":{},"start_wiring_override":{},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":40,"seq":0}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":40,"seq":1}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":40,"seq":2}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":40,"seq":3}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{}},"run_id":"r1","schema":40,"seq":4}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":40,"seq":5}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{}},"run_id":"r1","schema":40,"seq":6}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":40,"seq":7}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"fetch"},"run_id":"r1","schema":40,"seq":8}
+{"at":"<masked>","kind":"run_stopped","payload":{"message":"conformance stop","node_ids":["fetch"],"reason":"signal"},"run_id":"r1","schema":40,"seq":9}
+{"at":"<masked>","kind":"run_resumed","payload":{"closed_calls":[],"num_workers":0,"retry_node_ids":["fetch"]},"run_id":"r1","schema":40,"seq":10}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"fetch"},"run_id":"r1","schema":40,"seq":11}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"fetch","kind":"str","node_id":"fetch","value":"F1"},"run_id":"r1","schema":40,"seq":12}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":12,"messages":null,"node_id":"fetch"},"run_id":"r1","schema":40,"seq":13}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":40,"seq":14}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"F1"},"run_id":"r1","schema":40,"seq":15}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":15,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":40,"seq":16}
