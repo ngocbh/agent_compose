@@ -59,6 +59,15 @@ export type ToolBackground = Readonly<{
 
 const OPTION_KEYS: readonly string[] = ["wait", "maxWait", "timeLimit", "label", "onYield"];
 
+/** Return `given` as seconds, finite and 0 or more (above 0 when `positive`); a TypeError or RangeError names `label`. */
+export function checkSeconds(given: unknown, label: string, positive: boolean): number {
+  if (typeof given !== "number") throw new YianTypeError(`${label} must be a number, got ${jsTypeName(given)}`);
+  if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
+    throw new YianRangeError(`${label} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
+  }
+  return given;
+}
+
 /** The options this module checked, so a copy of a tool (`withExecute`) keeps them as they are. */
 const CHECKED = new WeakSet<ToolBackground>();
 
@@ -82,14 +91,8 @@ export function checkBackgroundOptions(value: unknown, prefix: string): ToolBack
     const hint = close === undefined ? "" : `; did you mean ${reprText(close)}?`;
     throw new YianTypeError(`${prefix} has an unknown background option ${reprText(unknown)}${hint}`);
   }
-  const seconds = (name: string, given: unknown, positive: boolean): number | undefined => {
-    if (given === undefined) return undefined;
-    if (typeof given !== "number") throw new YianTypeError(`${head} ${name} must be a number, got ${jsTypeName(given)}`);
-    if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
-      throw new YianRangeError(`${head} ${name} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
-    }
-    return given;
-  };
+  const seconds = (name: string, given: unknown, positive: boolean) =>
+    given === undefined ? undefined : checkSeconds(given, `${head} ${name}`, positive);
   const wait = seconds("wait", value.wait, false);
   const maxWait = seconds("maxWait", value.maxWait, true);
   if (wait !== undefined && maxWait !== undefined && wait > maxWait) {
@@ -175,16 +178,11 @@ export interface BackgroundLabels {
 export const DEFAULT_PEOPLE: readonly string[] = Object.freeze(["the user"]);
 
 /** A trailing number, which a call's label carries: `shell 2`. */
-const NUMBERED = / (\d+)$/;
+const NUMBERED = / \d+$/;
 
 /** Return `label` without its number: `shell` for `shell 3`, and `build` for `build`. */
 export function labelStem(label: string): string {
   return label.replace(NUMBERED, "");
-}
-
-/** Return `stem` numbered `k` (`build 2`), or `stem` itself when it already ends in a number. */
-export function labelOf(stem: string, k: number): string {
-  return NUMBERED.test(stem) ? stem : `${stem} ${k}`;
 }
 
 /**

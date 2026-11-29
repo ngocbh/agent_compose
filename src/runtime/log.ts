@@ -9,7 +9,7 @@
  * authority cycle.
  *
  * Knows about: diagnostics, memory/base (`Author`), nodes/base, nodes/contracts, platform,
- * tools/background (`RecordedBackground`), typesys.
+ * tools/background (`RecordedBackground` and its seconds check), typesys.
  */
 
 import fs from "node:fs";
@@ -20,7 +20,7 @@ import { compareCodeUnits, Failure, OriginRef, reprText } from "../diagnostics.t
 import { AUTHOR_KINDS, type Author, isAuthorKind } from "../memory/base.ts";
 import { retainFailure } from "../nodes/base.ts";
 import { type FileLock, FileLockError, isLocked, lockFile, syncFolder, VERSION } from "../platform.ts";
-import type { RecordedBackground } from "../tools/background.ts";
+import { checkSeconds, type RecordedBackground } from "../tools/background.ts";
 import { isExactly } from "../nodes/contracts.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import {
@@ -423,14 +423,7 @@ function validatedBackground(value: unknown, label: string): RecordedBackground 
   if (value === null) return null;
   if (!isRecord(value)) throw new YianTypeError(`${label} must be null or an object`);
   requireFields(value, RECORDED_BACKGROUND_FIELDS, label);
-  const seconds = (field: string, positive: boolean): number => {
-    const given = value[field];
-    if (typeof given !== "number") throw new YianTypeError(`${label} ${field} must be a number`);
-    if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
-      throw new YianRangeError(`${label} ${field} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
-    }
-    return given;
-  };
+  const seconds = (field: string, positive: boolean) => checkSeconds(value[field], `${label} ${field}`, positive);
   const wait = seconds("wait_s", false);
   const maxWait = seconds("max_wait_s", true);
   if (wait > maxWait) throw new YianRangeError(`${label} wait_s ${wait} is over max_wait_s ${maxWait}`);

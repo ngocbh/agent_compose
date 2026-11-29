@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { advance, runFlow, send } from "../src/run.ts";
-import { DEFAULT_PEOPLE, labelOf, labelStem, toolLabelRefusal } from "../src/tools/background.ts";
+import { DEFAULT_PEOPLE, labelStem, toolLabelRefusal } from "../src/tools/background.ts";
 import { chatLoop, freshLog, slowTool } from "./helpers/background_flows.ts";
 import { hostEnv } from "./helpers/mcp_helpers.ts";
 import { serving, userText } from "./helpers/run_state_fixtures.ts";
@@ -87,13 +87,8 @@ test("background options are checked", async () => {
   );
 });
 
-test("labels: a stem, a number added, and the default people", () => {
-  expect([labelStem("shell 3"), labelStem("build"), labelOf("build", 2), labelOf("shell 3", 9)]).toEqual([
-    "shell",
-    "build",
-    "build 2",
-    "shell 3",
-  ]);
+test("labels: a stem, and the default people", () => {
+  expect([labelStem("shell 3"), labelStem("build"), labelStem("shell 3a")]).toEqual(["shell", "build", "shell 3a"]);
   const labels = { people: DEFAULT_PEOPLE, reserved: {} };
   expect(toolLabelRefusal("The User", "t", labels)).toContain("reads as `the user`");
   expect(toolLabelRefusal("the user 2", "t", labels)).toContain("reads as `the user`");

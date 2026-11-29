@@ -578,9 +578,7 @@ export class AgentNode extends Node {
       throw new YianRangeError(`AGENT node ${reprText(nodeId)}: a steer render needs a steer inbox`);
     }
     this.steerRender = steerRender;
-    if (typeof backgroundTools !== "boolean") {
-      throw new YianTypeError(`AGENT node ${reprText(nodeId)}: backgroundTools must be a bool`);
-    }
+    if (typeof backgroundTools !== "boolean") throw new YianTypeError(`AGENT node ${reprText(nodeId)}: backgroundTools must be a bool`);
     this.backgroundTools = backgroundTools;
     this.llmConfigLabel = null;
     this.wiresLlmConfig = false;

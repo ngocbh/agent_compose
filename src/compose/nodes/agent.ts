@@ -1081,10 +1081,7 @@ export class AgentDescriptor extends NodeDescriptor {
 
   /**
    * Check that `background_tools: true` has a steer inbox whose events can be a `Message`, since
-   * a background call's notes arrive there.
-   *
-   * @throws LoadError, at `background_tools:`, when the node has no `steer_inbox:`, or its inbox's
-   *   element type holds no `Message`.
+   * a background call's notes arrive there; else throw a LoadError at `background_tools:`.
    */
   private checkBackgroundTools(ctx: BuildContext): void {
     const fail = (message: string) =>

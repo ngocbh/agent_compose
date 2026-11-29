@@ -208,12 +208,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
-import {
-  type BackgroundLabels,
-  DEFAULT_PEOPLE,
-  recordedBackground,
-  toolLabelRefusal,
-} from "./tools/background.ts";
+import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -812,15 +807,9 @@ export interface RunFlowOptions {
  * Their labels are checked against them when a run starts or resumes.
  */
 export interface BackgroundRunOptions {
-  /**
-   * The names the host signs people's messages with, which no call's label or its stem may read
-   * as (default `["the user"]`).
-   */
+  /** The names the host signs people's messages with, which no label may read as (default `["the user"]`). */
   people?: readonly string[] | null;
-  /**
-   * Label stems kept for some tools: each stem, with the names (as the model sees them) of the
-   * tools that may take it, as `{shell: ["terminal_run"]}` (default none).
-   */
+  /** Label stems kept for the tools listed by the name the model sees, as `{shell: ["terminal_run"]}`. */
   reserved?: Readonly<Record<string, readonly string[]>> | null;
 }
 
@@ -1002,8 +991,7 @@ function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabel
   if (!isRecord(given)) throw new YianTypeError("background must be an object or null");
   const unknown = Object.keys(given).find((key) => key !== "people" && key !== "reserved");
   if (unknown !== undefined) throw new YianTypeError(`background has an unknown option ${reprText(unknown)}`);
-  const names = (value: unknown): value is string[] =>
-    isList(value) && value.every((name: unknown) => typeof name === "string" && name !== "");
+  const names = (value: unknown): value is string[] => isList(value) && value.every((name) => typeof name === "string" && name);
   const { people = null, reserved = null } = given;
   if (people !== null && !names(people)) throw new YianTypeError("background.people must be a list of names");
   if (reserved !== null && !isRecord(reserved)) throw new YianTypeError("background.reserved must be an object or null");
@@ -1027,9 +1015,8 @@ function checkBackgroundLog(flow: CompiledFlow): void {
 }
 
 /**
- * Refuse a run, before anything is appended, when a tool granted to an agent that may move tool
- * calls to the background declares `background:` and would sign its calls with a refused label
- * (`toolLabelRefusal`: its declared label, else the name the model sees).
+ * Refuse a run before anything is appended when a background agent's granted tool that declares
+ * `background:` would sign with a refused label: its own, else the name the model sees.
  *
  * @throws RangeError naming the tool.
  */
