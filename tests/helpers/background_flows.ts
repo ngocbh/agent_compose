@@ -107,7 +107,7 @@ export function slowTool(
 /** The `runFlow` options `advance` takes too. */
 const DRIVE = [
   "tools", "context", "completesCalls", "signal", "live", "onEvent", "onStream", "onConsole", "scheduler", "random",
-  "models", "beforeToolCall",
+  "models", "beforeToolCall", "background",
 ] as const;
 
 /** Start `flowText` on a fresh log in a temp folder (it waits at its take), send each message to `m`, and advance. */

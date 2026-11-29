@@ -515,9 +515,7 @@ export function maxToolIterationsError(env: Readonly<Record<string, unknown>>): 
 /** Whether an AGENT of `flow`, or of a flow it calls, sets `background_tools: true`. */
 function hasBackgroundAgent(flow: Flow): boolean {
   return [...flow.nodes.values()].some(
-    (node) =>
-      (node instanceof AgentNode && node.backgroundTools) ||
-      nodeChildren(node).some((child) => hasBackgroundAgent(child.flow)),
+    (node) => node.allowsBackgroundTools() || nodeChildren(node).some((child) => hasBackgroundAgent(child.flow)),
   );
 }
 
@@ -1201,7 +1199,7 @@ export class AgentDescriptor extends NodeDescriptor {
     // A granted flow takes no inbox, so its agents have none for a background call's notes; this
     // comes before the input check, which would refuse the inbox without naming the field.
     if (hasBackgroundAgent(child.compiled)) {
-      throw fail(`${label} can't be a tool: background_tools isn't supported in a flow granted as a tool`);
+      throw fail(`${label} has an agent with background_tools, which isn't allowed in a flow granted as a tool`);
     }
     const args: { name: string; type: Type; required: boolean }[] = [];
     for (const input of child.input) {

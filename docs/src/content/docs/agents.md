@@ -550,9 +550,10 @@ output: ${worker.output}
   `Inbox(Message)`: a background call reports there. Without one, or with an
   `Inbox(str)`, the flow doesn't load. Nor does an agent with `true` in a flow granted as a tool.
 - A run with such an agent needs a run log, and each of its granted tools that declares
-  `background:` signs with its label, else the name the model sees. The run is refused before it
-  starts when that label, or the part before its number, reads as one of the host's people or a
-  label stem the host keeps for other tools.
+  `background:` signs with its label, else the name the model sees. The run throws a
+  `RangeError` before it starts when that label, or the part before its number, fails
+  `labelRefusal` or reads as one of the host's people or a label stem it keeps for other tools
+  (the [`background`](/embedding/#runflow-options) option).
 - yian reserves the names `background_list`, `background_wait` and `background_cancel`: no tool,
   group's tool, library def or module tool may show under them.
 - In this version every call runs to its end; the declarations are checked and recorded with the

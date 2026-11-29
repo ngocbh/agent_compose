@@ -28,7 +28,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: "node 'helper': flow `inner` can't be a tool: background_tools isn't supported in a flow granted as a tool"
+      message: "node 'helper': flow `inner` has an agent with background_tools, which isn't allowed in a flow granted as a tool"
       frames:
       - label: flow.yaml
         range: [20, 12, 20, 19]

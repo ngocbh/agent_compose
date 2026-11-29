@@ -78,7 +78,7 @@ output: \${helper.output}
 
 test("background_tools inside a flow granted as a tool is refused by name", async () => {
   await expect(loadFlow(GRANTED_FLOW_WITH_A_BACKGROUND_AGENT)).rejects.toThrow(
-    "background_tools isn't supported in a flow granted as a tool",
+    "flow `inner` has an agent with background_tools, which isn't allowed in a flow granted as a tool",
   );
   // The def itself loads, and runs as a call.
   const called = GRANTED_FLOW_WITH_A_BACKGROUND_AGENT.replace(

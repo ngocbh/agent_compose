@@ -2,7 +2,8 @@
  * Background tool calls: what a tool declares to let an agent's call to it keep running after
  * the model's turn moves on, and the form a run records.
  *
- * Knows about: `tools/context`, labels, defaults, typesys and diagnostics.
+ * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
+ * and diagnostics.
  */
 
 import type { Defaults } from "../defaults.ts";
