@@ -267,11 +267,13 @@ instead. In `codec` mode a bare `{"$record": X}` whose `X` isn't an object (e.g.
 A case can't hold code, so its host is declared under `host`.
 
 - **`tools`**: stub tools by name, each `{parameters: <JSON Schema>, description: <text>,
-  concurrency_safe: <bool>, resumable: <bool>, results: <script>}` (`description`,
-  `concurrency_safe` and `resumable` optional). With `concurrency_safe: true`, the tool's
-  `isConcurrencySafe` returns true for every call, so an AGENT may run its calls together. With
-  `resumable: true`, the tool is resumable, so a resumed AGENT sends a call a crash or a stop cut
-  off again; the stub answers a call id it answered before with the same entry and takes none, as
+  concurrency_safe: <bool>, resumable: <bool>, background: <options>, results: <script>}`
+  (`description`, `concurrency_safe`, `resumable` and `background` optional). `background:
+  {wait, max_wait, time_limit, label}` (each optional; seconds, `time_limit: null` for none) is
+  the tool's `background:` option, as `wait`, `maxWait`, `timeLimit` and `label`. With
+  `concurrency_safe: true`, the tool's `isConcurrencySafe` returns true for every call, so an
+  AGENT may run its calls together. With `resumable: true`, the tool is resumable, so a resumed
+  AGENT sends a call a crash or a stop cut off again; the stub answers a call id it answered before with the same entry and takes none, as
   an idempotent tool would. That memo is keyed by `ctx.callId`, so a TOOL node with `retries:` on a
   resumable stub gets its first answer again on each retry, a raise included. A script is a list of entries, taken one per call
   in order, or a mapping from node id to such a list, taken by the calling node (for tools that
@@ -343,6 +345,9 @@ A case can't hold code, so its host is declared under `host`.
   it got before and takes none. A check of the run's `ask_user` or `load_skill` fails the case.
   Without `gate`, the run has no hook. The host has no MCP server and grants no skills, so no case
   checks an MCP tool's source, or that `load_skill` goes unchecked.
+- **`background`**: `{people: [<name>, ...], reserved: {<stem>: [<tool>, ...]}}` (each optional),
+  the `background` option of the run and of each `advance`: the names no background call's label
+  may read as, and the label stems kept for the tools listed.
 - **`resumable_tools`**: the visible names of the run's resumable tools that aren't stubs (a tool
   module's export whose tool says `resumable: true`). The crash sweep reads it, and a stub's own
   `resumable`, to know which cut calls a resume sends again.
