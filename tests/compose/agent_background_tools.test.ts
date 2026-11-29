@@ -38,6 +38,16 @@ test("background_tools needs a steer_inbox whose events can be a Message", async
   }
 });
 
+test("a steer_inbox that isn't an inbox gets the reference error, not the Message one", async () => {
+  const flow = chatLoop().replace("  m: !Inbox(Message)\n", "  m: !list(str)\n").replace(
+    '      heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}\n',
+    '      heard: !list(str) []\n',
+  ).replace("${heard.output.events}", "${heard.output}");
+  const error = loadFlow(flow);
+  await expect(error).rejects.toThrow("flow has unresolved references");
+  await expect(error).rejects.toThrow("`steer_inbox:` names an Inbox input");
+});
+
 /** A def `inner` whose agent sets `background_tools: true`, granted to the outer agent as a tool. */
 const GRANTED_FLOW_WITH_A_BACKGROUND_AGENT = `
 id: outer

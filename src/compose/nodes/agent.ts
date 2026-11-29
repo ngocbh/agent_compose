@@ -1094,9 +1094,10 @@ export class AgentDescriptor extends NodeDescriptor {
         range: this.fieldRanges.get(siteKey("field", "background_tools")) ?? this.range,
       });
     if (this.steerInbox === null) throw fail("background_tools needs a steer_inbox");
-    // A source that isn't a lone input reference is refused where references are checked.
+    // A source that isn't a lone Inbox input reference is refused where references are checked.
     const [root, name] = directReferencePathParts(this.steerInbox) ?? [];
-    const element = root === "input" && name !== undefined ? ctx.flowInputs.get(name)?.element : undefined;
+    const type = root === "input" && name !== undefined ? ctx.flowInputs.get(name) : undefined;
+    const element = isInboxType(type) ? type.element : undefined;
     // `Any` is only narrower than a `Message` slot, so a type is refused only when no Message fits it.
     if (element !== undefined && typeRelation(builtinType("Message")!, element) === "disjoint") {
       throw fail("background_tools needs a steer_inbox whose events can be a Message, such as `Inbox(Message)`");
