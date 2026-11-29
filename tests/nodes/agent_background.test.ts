@@ -9,14 +9,18 @@
 import { expect, test } from "bun:test";
 
 import { loadFlow } from "../../src/compose/loader.ts";
+import { ToolCallFinished } from "../../src/events.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
+import { Output } from "../../src/nodes/base.ts";
 import { virtualScheduler } from "../../src/platform.ts";
 import { runFlow } from "../../src/run.ts";
+import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
   chat,
   fakeBackground,
   oneCall,
+  resultText,
   runAgentWith,
   slowTool,
   stepsOf,
@@ -96,4 +100,40 @@ output: \${chat.output}
   expect(result.output).toBe("ok");
   expect(toolResultText(model.requests[1]!, "c1")).toBe("inner done");
   expect(yieldOf(stepsOf(log, "chat"), "c1")).toBeUndefined();
+});
+
+test("a call past its window moves: the model reads still running, and the yield is recorded", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = slowTool({ wait: 5 });
+  const background = fakeBackground({ owner: "o1" });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started it")], CONFIG);
+  const test = agentContext({ model, tools: { build: build.tool }, background, scheduler });
+  const { output, steps } = await runAgentWith(test);
+  expect(output).toEqual(new Output("started it"));
+  const text = "Still running in the background as `build 1` (handle `r/chat/1/0`, 5 s so far). You'll be told when it ends; don't poll it.";
+  expect(toolResultText(model.requests[1]!, "c1")).toBe(text);
+  expect(yieldOf(steps, "c1")).toEqual({ handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", cancelled: false });
+  expect(results(steps)[0]).toMatchObject({ output: text, is_error: false, started_at: "1970-01-01T00:00:00.000Z" });
+  // The finished event carries what the model reads.
+  expect(test.events.filter((event) => event instanceof ToolCallFinished).map((event) => (event as ToolCallFinished).result)).toEqual([text]);
+  expect(build.calls[0]!.ctx.background!.moved.aborted).toBe(true);
+  build.calls[0]!.ctx.background!.progress("40%"); // a later progress changes nothing recorded
+  expect(results(steps)).toHaveLength(1);
+});
+
+test("the yield's text ends with the call's last progress", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = tool({
+    name: "build",
+    description: "Build.",
+    parameters: { type: "object" },
+    background: { wait: 5 },
+    execute: (_args, ctx) => {
+      ctx.background!.progress("compiling");
+      ctx.background!.progress("linking 3 of 4");
+      return new Promise(() => {});
+    },
+  });
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background: fakeBackground(), scheduler }));
+  expect(resultText(steps, "c1")).toEndWith("don't poll it.\n\nlinking 3 of 4");
 });

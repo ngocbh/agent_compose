@@ -291,10 +291,11 @@ export function fakeBackground(options: { owner?: string; holds?: boolean } = {}
   };
 }
 
-/** A direct run of `runAgent` (`agentContext`): its context, the steps it records, and its model. */
+/** A direct run of `runAgent` (`agentContext`): its context, the steps and events it records, and its model. */
 export interface AgentTest {
   readonly ctx: AgentRunContext;
   readonly steps: ValueRecord[];
+  readonly events: unknown[];
   readonly model: ScriptedModel;
 }
 
@@ -305,8 +306,8 @@ const DIRECT_CONFIG = { provider: "openai", model: "test-model" };
  * A direct loop context, as `tests/nodes/agent_steering.test.ts` builds one: agent `chat` of run
  * `r`, prompted "go", calling `model`, granted `tools` with `background_tools` (unless
  * `backgroundTools` is false), its steer inbox `steerInbox` (else one of `m` with nothing queued),
- * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0). Its steps are
- * recorded; `refuseYields` makes recording a yield throw.
+ * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0). Its steps and
+ * events are recorded; `refuseYields` makes recording a yield throw.
  */
 export function agentContext(options: {
   model: ScriptedModel;
@@ -318,6 +319,7 @@ export function agentContext(options: {
   refuseYields?: boolean;
 }): AgentTest {
   const steps: ValueRecord[] = [];
+  const events: unknown[] = [];
   const record = (step: ValueRecord) => {
     if (options.refuseYields === true && Object.hasOwn(step, "background")) throw new CapabilityFault(new Error("refused yield"));
     return steps.push(step);
@@ -341,8 +343,9 @@ export function agentContext(options: {
     background: options.background,
     backgroundTools: options.backgroundTools ?? true,
     scheduler: options.scheduler ?? virtualScheduler(0),
+    emitEvent: (event) => void events.push(event),
   };
-  return { ctx, steps, model: options.model };
+  return { ctx, steps, events, model: options.model };
 }
 
 /** Run `test`'s agent: its output, or whether it failed and with what, and the steps it recorded. */

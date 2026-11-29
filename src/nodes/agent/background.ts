@@ -2,7 +2,8 @@
  * An AGENT's calls in background mode: its tool declares `background:`, the agent sets
  * `background_tools: true`, and the run gives it a `NodeBackground` and a steer inbox that holds
  * `Message`s. Such a call runs in a window of its tool's `wait`. One that ends in it is an
- * ordinary result.
+ * ordinary result. One still running when the window ends moves to the background: its yield, a
+ * `tool_result` the model reads as "still running", is recorded under a label claimed for it.
  *
  * Knows about: defaults, nodes/base, nodes/agent (its context), platform (`Scheduler`), tools.
  */
@@ -12,7 +13,8 @@ import type { Scheduler } from "../../platform.ts";
 import { isBackgroundEnd, recordedBackground } from "../../tools/background.ts";
 import type { BackgroundContext } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
-import type { AgentRunContext } from "./context.ts";
+import type { BackgroundMove, NodeBackground } from "../base.ts";
+import type { AgentRunContext, YieldFields } from "./context.ts";
 
 /** A call in background mode, as its check plans it. */
 export interface WindowPlan {
@@ -52,14 +54,34 @@ export function link(from: AbortSignal | undefined, to: AbortController): () => 
 /** A call in background mode, starting. */
 export interface WindowedCall {
   readonly plan: WindowPlan;
+  /** Its call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
+  /** Its tool's name, as the model sees it. */
+  readonly tool: string;
+  /** The steer inbox its notes go to. */
+  readonly inbox: string;
+  /** When it started, by the run's clock (epoch milliseconds). */
+  readonly startedAt: number;
 }
 
 /** What a call in background mode runs through. */
 export interface WindowPorts {
+  readonly background: NodeBackground;
+  /** The run's clock, which the window sleeps on. */
   readonly scheduler: Scheduler;
   /** Run the call under `signal`, with `context` as its `ToolContext.background`. */
   readonly invoke: (signal: AbortSignal, context: BackgroundContext) => Promise<unknown>;
+  /** Write the call's yield step, whose output is `text`; it throws as the node's steps do. */
+  readonly write: (text: string, fields: YieldFields) => void;
+}
+
+/** A moved call's outcome in its group: what the model reads, the yield already written. */
+export class Moved {
+  readonly text: string;
+
+  constructor(text: string) {
+    this.text = text;
+  }
 }
 
 /** What `note` answers until a call can send notes. */
@@ -67,33 +89,82 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
 
 /**
  * Run `call` in its window: under a signal of its own, which follows `group`'s, with its
- * `ToolContext.background`. Resolve with its value when it ends in the window, a `backgroundEnd`'s
- * `reply`, or reject with what it throws.
+ * `ToolContext.background`. Resolve with its value when it ends in the window (a `backgroundEnd`'s
+ * `reply`), or reject with what it throws.
+ *
+ * When the window ends first, the call moves: `moved` aborts, a label is claimed, and the yield is
+ * written, with nothing awaited between, so the call either ends in its window or moves. Then this
+ * resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) doesn't move:
+ * it ends with its group. A yield whose write throws gives its label back, and this rejects with
+ * what it threw.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
   const unlink = link(group, own);
   const moved = new AbortController();
+  const timer = new AbortController();
+  let progress: string | null = null;
   const context: BackgroundContext = {
     handle: call.handle,
     moved: moved.signal,
-    progress: () => {},
+    progress: (text) => void (progress = String(text)),
     note: async () => ({ sent: false, reason: NO_NOTES }),
   };
-  let running: Promise<unknown>;
-  try {
-    running = ports.invoke(own.signal, context);
-  } catch (error) {
-    running = Promise.reject(error);
-  }
-  return running.then(
-    (value) => {
+  let state: "window" | "moved" | "over" = "window";
+  return new Promise((resolve, reject) => {
+    /** End the window as `finish` does. */
+    const over = (finish: () => void) => {
+      state = "over";
+      timer.abort();
       unlink();
-      return isBackgroundEnd(value) ? value.reply : value;
-    },
-    (error) => {
-      unlink();
-      throw error;
-    },
-  );
+      finish();
+    };
+    const move = (how: BackgroundMove) => {
+      if (state !== "window" || own.signal.aborted) return;
+      moved.abort();
+      const { background } = ports;
+      const claim = background.claimLabel(call.plan.stem, call.tool);
+      const { handle, inbox, tool } = call;
+      const fields: YieldFields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
+      const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
+      const text = yieldText(fields, seconds, progress);
+      try {
+        ports.write(text, fields);
+      } catch (error) {
+        claim.drop();
+        over(() => reject(error));
+        return;
+      }
+      claim.committed();
+      state = "moved";
+      timer.abort();
+      resolve(new Moved(text));
+    };
+    let running: Promise<unknown>;
+    try {
+      running = ports.invoke(own.signal, context);
+    } catch (error) {
+      running = Promise.reject(error);
+    }
+    running.then(
+      (value) => {
+        if (state === "window") over(() => resolve(isBackgroundEnd(value) ? value.reply : value));
+      },
+      (error) => {
+        if (state === "window") over(() => reject(error));
+      },
+    );
+    ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(
+      () => move("window"),
+      () => {},
+    );
+  });
+}
+
+/** The text the model reads for a call that moved: yian's fixed text, then the call's last progress. */
+function yieldText(fields: YieldFields, seconds: number, progress: string | null): string {
+  const fixed =
+    `Still running in the background as \`${fields.label}\` (handle \`${fields.handle}\`, ${seconds} s so far). ` +
+    "You'll be told when it ends; don't poll it.";
+  return progress === null || progress === "" ? fixed : `${fixed}\n\n${progress}`;
 }

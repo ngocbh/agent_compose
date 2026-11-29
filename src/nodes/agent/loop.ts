@@ -106,11 +106,12 @@ import {
   checkStopped,
   type HoldFields,
   interruptRequested,
+  type YieldFields,
   recordedResponse,
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -1483,6 +1484,8 @@ async function runGroup(
   const settle = (planned: PlannedCall, startedAt: number | null, value: unknown, reported: boolean): ToolOutcome => {
     const { call, index, callId, deadline } = planned;
     const note = notes.get(planned) ?? null;
+    // A moved call's yield is written already.
+    if (value instanceof Moved) return { content: value.text, reported: false };
     try {
       // A flow call pends without a host: the run grows the flow's scope and answers it, so it
       // needs no durable log.
@@ -1579,15 +1582,14 @@ async function runGroup(
           if (!planned.refused) startedAt = turn.steps.now();
           try {
             if (planned.window === null) return await planned.invoke(controller.signal);
-            const call = { plan: planned.window, handle: planned.callId! };
-            return await windowed(call, controller.signal, { scheduler: turn.ctx.scheduler ?? realScheduler, invoke: planned.invoke });
+            return await windowed(windowCall(turn, planned, startedAt!), controller.signal, windowPorts(turn, planned, startedAt!));
           } finally {
             // A call that returned never learns of a later interrupt or steer.
             unlinks.get(planned)!();
           }
         },
         identityOf(turn, call, index),
-        { signal, text: (value) => toolText(call.name, value) },
+        { signal, text: (value) => (value instanceof Moved ? value.text : toolText(call.name, value)) },
       );
       const outcome = running.then(
         (value): ToolOutcome => settle(planned, startedAt, value, false),
@@ -1904,6 +1906,20 @@ function interruptGroup(
  */
 async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
   await runGroup(turn, [planned], { interruptible: false });
+}
+
+/** The facts of `planned`, a call in background mode that started at `startedAt`. */
+function windowCall(turn: ToolTurn, planned: PlannedCall, startedAt: number) {
+  const inbox = turn.ctx.steerInbox!.inbox;
+  return { plan: planned.window!, handle: planned.callId!, tool: planned.call.name, inbox, startedAt };
+}
+
+/** What `planned`, a call in background mode that started at `startedAt`, runs through: its yield is its `tool_result` step. */
+function windowPorts(turn: ToolTurn, planned: PlannedCall, startedAt: number) {
+  const write = (output: string, background: YieldFields) => {
+    turn.steps.toolResult({ callId: planned.call.id, startedAt, output, isError: false, background }, { settled: true });
+  };
+  return { background: turn.ctx.background!, scheduler: turn.ctx.scheduler ?? realScheduler, invoke: planned.invoke, write };
 }
 
 /**
