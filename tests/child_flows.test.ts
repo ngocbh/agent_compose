@@ -53,7 +53,6 @@ import {
   PoolCommitRecord,
   readRunLog,
   type RunLog,
-  type RunStartedRecord,
 } from "../src/runtime/log.ts";
 import { Skill } from "../src/skills/catalog.ts";
 import { pending, ToolContext } from "../src/tools/context.ts";
@@ -155,8 +154,6 @@ test(
     const inspected = inspectRun(started.log);
     expect(inspected.runId).toBe(`${CHAT}-r1`);
     expect(inspected.status).toBe("succeeded");
-    const start = readRunLog(started.log)[0]!.record as RunStartedRecord;
-    expect(start.parent).toMatchObject({ runId: CHAT });
   },
   TIMEOUT,
 );
@@ -1046,7 +1043,7 @@ describe("childEvent", () => {
 
 describe("owners", () => {
   test(
-    "a child's run id nests under its owner's, whose run is its parent; an owner reaches its runs and theirs",
+    "a child's run id nests under its owner's; an owner reaches its runs and theirs",
     async () => {
       const children = childRuns();
       const greet = await flow(GREET);
@@ -1058,7 +1055,6 @@ describe("owners", () => {
       await other.start(greet, { who: "c" });
       expect(inspectRun(first.log).runId).toBe(`${CHAT}-r1`);
       expect(inspectRun(second.log).runId).toBe(`${CHAT}-r1-r2`);
-      expect((readRunLog(second.log)[0]!.record as RunStartedRecord).parent).toMatchObject({ runId: `${CHAT}-r1` });
       expect(["r1", "r2", "r3", "r9"].map((id) => owner.reaches(id))).toEqual([true, true, false, false]);
       expect(["r1", "r2", "r3"].map((id) => sub.reaches(id))).toEqual([false, true, false]);
       expect(() => sub.status("r1")).toThrow(new RangeError("no run 'r1'"));
@@ -2448,27 +2444,29 @@ function senders(log: string): [string, unknown][] {
 
 describe("labels", () => {
   test(
-    "a child records its owner's run, the node whose call started it, the owner's inbox and its own label",
+    "the driver keeps each child's owner, inbox and label, which signs its reports there; its log names none of them",
     async () => {
+      const log = await boss();
       const children = childRuns();
-      const owner = reporting(children, await boss());
+      const owner = reporting(children, log);
       const { start } = starting({ greet: await flow(GREET) });
       const tools = childFlows(owner, { start });
-      const args = { flow: "greet", inputs: { who: "a" } };
-      await call(tools, "start", args, `${CHAT}/turn#2/reply/1/0`, 1, "turn#2/reply");
-      const parent = (log: string) => (readRunLog(log)[0]!.record as RunStartedRecord).parent;
-      expect(parent(children.status("r1").log)).toEqual({
-        runId: CHAT,
-        node: "turn#2/reply",
-        inbox: "news",
-        label: "greet r1",
-      });
-      // A host's own start names no node, and may give the child a label of its own.
+      await call(tools, "start", { flow: "greet", inputs: { who: "a" } }, `${CHAT}/turn#2/reply/1/0`, 1, "turn#2/reply");
+      // A host's own start may give the child a label of its own.
       const shell = await owner.start(await flow(GREET), { who: "b" }, { label: "shell 1" });
-      expect(parent(shell.log)).toEqual({ runId: CHAT, node: null, inbox: "news", label: "shell 1" });
+      await until(() => reports(log).length === 2);
+      const signed = reports(log).map(({ author, by }) => [author, by]);
+      expect(signed.sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+        ["greet r1", { kind: "run", name: "greet r1", run: `${CHAT}-r1` }],
+        ["shell 1", { kind: "run", name: "shell 1", run: `${CHAT}-r2` }],
+      ]);
       // With no inbox, the child still has its label.
       const quiet = await chat(children).start(await flow(GREET), { who: "c" });
-      expect(parent(quiet.log)).toEqual({ runId: CHAT, node: null, inbox: null, label: "greet r3" });
+      expect(children.owner({ runId: `${CHAT}-${quiet.id}`, group: "flows" }).label).toBe("greet r3");
+      // A log describes its own run alone: how runs connect is the host's.
+      for (const each of [children.status("r1").log, shell.log, quiet.log]) {
+        expect(Object.keys(readRunLog(each)[0]!.payload)).not.toContain("parent");
+      }
     },
     TIMEOUT,
   );
@@ -2481,7 +2479,6 @@ describe("labels", () => {
       const started = await chat(children).start(await flow(odd, "odd.yaml"), { who: "a" });
       const sub = children.owner({ runId: `${CHAT}-${started.id}`, group: "flows" });
       expect(sub.label).toBe("Unicode_flow_with_a_very_long_id_that_go r1");
-      expect((readRunLog(started.log)[0]!.record as RunStartedRecord).parent!.label).toBe(sub.label);
     },
     TIMEOUT,
   );

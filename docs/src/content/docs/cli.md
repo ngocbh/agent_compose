@@ -348,13 +348,12 @@ The assistant relays a flow's questions to you and sends your answers back, or y
 the flow's view. Its messages to the flow are signed `yian-chat`, except to an `Inbox(str)` input,
 which takes plain text and can't tell who wrote it. The keys the flow's agents need must already be
 set, and its memory inputs get their default memories (see [Memory](#memory)). Its log is
-`~/.yian/runs/<chat run id>-r<n>/log.jsonl`. It names the chat as the run's parent, with the
-chat's inbox it reports to, and the run as `<flow> r<n>`, and records each message, answer,
-interrupt, close and stop as the assistant's. A try that `author_flow` runs is that run's own
-child, so its log is `~/.yian/runs/<chat run id>-r<n>-r<m>/log.jsonl`; it reports to the
-assistant too. These names are how `yian chat` tells a chat from its flows: `/resume` lists only
-runs whose id has no `-r<n>` ending, and a chat's flows are the runs whose id is the chat's with
-`-r<n>` endings.
+`~/.yian/runs/<chat run id>-r<n>/log.jsonl`. It reports to the chat's inbox, signed `<flow> r<n>`,
+and records each message, answer, interrupt, close and stop as the assistant's. A try that
+`author_flow` runs is that run's own child, so its log is
+`~/.yian/runs/<chat run id>-r<n>-r<m>/log.jsonl`; it reports to the assistant too. These names are
+how `yian chat` tells a chat from its flows: `/resume` lists only runs whose id has no `-r<n>`
+ending, and a chat's flows are the runs whose id is the chat's with `-r<n>` endings.
 
 When you ask the assistant to stop what a flow is doing, it interrupts the flow on an inbox: it
 takes back its own messages the flow hasn't read, then cuts the steps reading the inbox now. When

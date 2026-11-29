@@ -74,7 +74,7 @@ const GOLDEN =
   '{"kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{"agent":' +
   '{"model":"gpt-test","provider":"openai"}},"flow":null,"flow_fingerprint":"' +
   "a".repeat(64) +
-  '","num_workers":2,"parent":null,"skills":{},' +
+  '","num_workers":2,"skills":{},' +
   '"start_wiring_override":{"name":"${input.name}"},"tool_groups":{},"tools":{},"yian_version":"' +
   VERSION +
   '"},"run_id":"r1",' +

@@ -170,12 +170,10 @@ import {
   type RunLogEntry,
   RunCancelledRecord,
   RunFailedRecord,
-  type RunParent,
   type RunRecord,
   RunResumedRecord,
   RunStartedRecord,
   validatedBy,
-  validatedParent,
   validatedRunId,
 } from "./runtime/log.ts";
 import { emptyRunScan, foldRunScan, scanStatus, unfinishedStatus } from "./runtime/run_index.ts";
@@ -798,14 +796,6 @@ export interface RunFlowOptions {
   random?: (() => number) | null;
   /** For tests: the model builder AGENT nodes use (default `defaultModelAccess(env)`). */
   models?: ModelAccess | null;
-  /**
-   * The run that started this one, recorded in `RunStarted`: a host-started child run, the
-   * parent's node that started it, the parent's inbox the host sends the child's reports to, and
-   * the child's author label, which those reports carry. yian records them and sends nothing
-   * itself. `node`, `inbox` and `label` default to `null`; an inbox needs a label. `null` (the
-   * default) when none did.
-   */
-  parent?: { runId: string; node?: string | null; inbox?: string | null; label?: string | null } | null;
 }
 
 /**
@@ -832,8 +822,8 @@ export interface RunFlowOptions {
  *   isn't a `Map` of `Skill`s each keyed by its name, `completesCalls` isn't a boolean,
  *   `beforeToolCall` isn't a function or `null`, `scheduler` lacks `now` or `sleep`, `random` isn't
  *   a function, or `models` lacks `env` or `createModel`.
- * @throws RangeError when `learnable` or `memory`, a removed option, is given, or `flow` is a
- *   library (`libraryRunMessage`).
+ * @throws RangeError when `learnable`, `memory` or `parent`, a removed option, is given, or `flow`
+ *   is a library (`libraryRunMessage`).
  * @throws ExpressionError when a condition, binding or prompt set in code can't run.
  * @throws TypeCheckError when an input holds an accessor, NaN, a lone surrogate, a cycle or
  *   another non-yian value, nests deeper than `YIAN_MAX_VALUE_NESTING` levels, or has text that
@@ -874,9 +864,9 @@ export async function runFlow(
     if (!(flow instanceof ComposedFlow)) throw new YianTypeError("runFlow expects a ComposedFlow");
     if (flow.library !== null) throw new YianRangeError(libraryRunMessage(flow));
     const unopened = checkDriveOptions(options);
-    const parent = checkStartOptions(options);
+    checkStartOptions(options);
     const skills = checkFlowBeforeServers(flow.compiled, options.skills ?? null);
-    return await startRun(flow, inputs, { ...options, skills, parent }, unopened, runDefaults, env);
+    return await startRun(flow, inputs, { ...options, skills }, unopened, runDefaults, env);
   });
 }
 
@@ -894,16 +884,17 @@ export function libraryRunMessage(flow: ComposedFlow): string {
  * Check the options only `runFlow` takes that `run_started` records, as the record checks them,
  * before anything is opened: a memory input's store is created before the record is.
  *
- * @returns The parent to record, or `null`.
- * @throws TypeError or RangeError when `runId`, `numWorkers` or `parent` is malformed.
+ * @throws TypeError or RangeError when `runId` or `numWorkers` is malformed.
+ * @throws RangeError when `parent`, a removed option, is given.
  */
-function checkStartOptions(options: RunFlowOptions): RunParent | null {
-  const { runId = null, numWorkers, parent = null } = options;
+function checkStartOptions(options: RunFlowOptions): void {
+  // A log describes one run: how runs connect is the host's to keep.
+  if (Object.hasOwn(options, "parent")) {
+    throw new YianRangeError("parent was removed: a run log describes one run; keep links between runs in your host");
+  }
+  const { runId = null, numWorkers } = options;
   if (runId !== null) validatedRunId(runId);
   if (numWorkers !== undefined) requireWorkerCount(numWorkers);
-  if (parent === null) return null;
-  const { node = null, inbox = null, label = null } = parent;
-  return validatedParent({ runId: parent.runId, node, inbox, label });
 }
 
 /** The options `runFlow` and `advance` share, which drive the engine. */
@@ -1341,7 +1332,7 @@ export function runStartLlm(
 async function startRun(
   flow: ComposedFlow,
   inputs: Readonly<Record<string, unknown>>,
-  options: RunFlowOptions & { readonly parent: RunParent | null },
+  options: RunFlowOptions,
   unopened: readonly [string, McpServer][],
   runDefaults: Defaults,
   env: Env,
@@ -1453,7 +1444,6 @@ async function startRun(
       toolGroups: recordedToolGroups(flow.compiled, runTools),
       toolModules: recordedToolModules(flow.compiled, runTools),
       yianVersion: VERSION,
-      parent: options.parent,
       gated: gate !== null,
     });
 

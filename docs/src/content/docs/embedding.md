@@ -147,7 +147,6 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `live` | none | A `LiveChannel` a viewer follows |
 | `signal` | none | An `AbortSignal` that stops the run |
 | `env` | `process.env` | A function `(name) => string \| undefined` that yian reads instead of `process.env` |
-| `parent` | none | The run that started this one, recorded in the log: `{ runId, node?, inbox?, label? }`. `node` is the parent's node that started it, `inbox` the parent's inbox your host sends this run's reports to, and `label` the author those reports carry. yian records both and sends nothing itself. An `inbox` needs a `label` |
 
 `scheduler`, `random` and `models` exist for yian's own tests; leave them unset.
 
@@ -158,6 +157,9 @@ take messages from other processes. Give each run a folder of its own: `runLogPa
 makes `<runsDir>/<runId>/` and returns the log path inside it. The log's folder is the run's
 folder: the run keeps its lock file and its `media` folder beside the log. A model call whose reply
 holds media fails if `media` is a symlink, another user's, or writable by others.
+
+A log describes one run, from its start to its end, and names no other run. Links between runs,
+such as which run started which, are your host's to keep.
 
 `advance({ log })` moves a run on from its log:
 
@@ -632,9 +634,9 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
     problems.push(`${labels[index]} reads as ${labels[readsAs]}`);
   }
   ```
-- **Parent.** A child records `parent: {runId, node, inbox, label}`: the owner's run, the node whose
-  call started it (`start`'s `node`, which the group's `start` passes), the owner's `inbox` (none by
-  default) and its own label.
+- **Owners.** The driver keeps in memory which owner started each child, that owner's `inbox`
+  (none by default) and the child's label. The child's log holds none of them (see
+  [Keep runs on disk](#keep-runs-on-disk)).
 - **Reports.** An owner with an `inbox`, an `Inbox(Message)` of its run, also needs its run's `log`
   (an owner of a run the driver started has that run's). Each child it starts then reports to it
   each time a pass settles with news, when the child waits for a message or a timer, or ends: one

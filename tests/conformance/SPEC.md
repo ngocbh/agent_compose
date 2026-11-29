@@ -543,7 +543,7 @@ they are, except as the rules below say), and an empty payload is left out.
 
 | Record | Node | Payload fields |
 |---|---|---|
-| `run_started` | null | `num_workers`, `defaults`, `effective_llm_by_static_path`, `call_time_llm`, `parent`, `gated` |
+| `run_started` | null | `num_workers`, `defaults`, `effective_llm_by_static_path`, `call_time_llm`, `gated` |
 | `run_resumed` | null | `retry_node_ids`, `num_workers`, `closed_calls`, `gated` |
 | `run_stopped` | null | `reason` (the reason's kind), `node_ids` |
 | `node_waiting` | `node_id` | `call_ids`, `waits`, `steer_inbox` |
@@ -600,7 +600,7 @@ For example:
   commits it consumed, in order) and `closed` (whether it saw the inbox closed); its node's
   success rebuilds the value from those sends. A take of several inboxes holds their list as
   `inbox`, and as `closed` the listed inboxes it saw closed with nothing left.
-- `defaults`, `effective_llm_by_static_path`, `call_time_llm`, `parent`, `waits`, `timed_out` and
+- `defaults`, `effective_llm_by_static_path`, `call_time_llm`, `waits`, `timed_out` and
   `closed_calls` are left out when empty or absent.
 - `by` is who made the host call that wrote the record (`{kind, name, run?, node?}`), present only
   when the call said one: on a send, the `node_step` of a `complete` or `release`, a close, a

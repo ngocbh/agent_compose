@@ -100,7 +100,6 @@ import {
   NodeStepRecord,
   PoolCommitRecord,
   recordTimeMs,
-  type RunParent,
 } from "./runtime/log.ts";
 import { seqList, wakeAt } from "./runtime/waits.ts";
 import type { Skill } from "./skills/catalog.ts";
@@ -333,11 +332,6 @@ export interface ChildStartOptions {
   /** The flow file's project folder, which `memories.bind` keys the child's memories by; `null` for none. */
   project?: string | null;
   /**
-   * The owner's node that starts the child (`ToolContext.node`), which it records in its parent;
-   * `null` or `""` (the default) when no one node does.
-   */
-  node?: string | null;
-  /**
    * The child's label, which signs what it says to its owner, in place of `<flow> r<n>`: an
    * instrument's name, say (`shell 1`). It may not read as its owner's, a person's, a label above
    * it, a relay's (`<person>, via <employee>`), another child's or a reserved one (`yian`,
@@ -464,7 +458,7 @@ export interface ChildFlowGroupOptions<T extends ChildFlowTarget = ChildFlowTarg
 
 /** What `ChildFlows.owner` makes an owner handle from. */
 export interface ChildFlowOwnerOptions {
-  /** The owner's run: each child it starts has the run id `<runId>-r<n>` and records it as its parent. */
+  /** The owner's run: each child it starts has the run id `<runId>-r<n>`. */
   readonly runId: string;
   /**
    * The owner's author label, the employee's name (`yian-chat`): a message its model sends a child
@@ -480,9 +474,9 @@ export interface ChildFlowOwnerOptions {
    */
   readonly people?: readonly string[] | null;
   /**
-   * The owner's inbox, an `Inbox(Message)` of its run, which each child records in its parent and
-   * reports to after each pass with news (`childFlows`). `null` (the default) for none: the children
-   * of a run this driver started then report where that run does.
+   * The owner's inbox, an `Inbox(Message)` of its run, which each child reports to after each pass
+   * with news (`childFlows`). `null` (the default) for none: the children of a run this driver
+   * started then report where that run does.
    */
   readonly inbox?: string | null;
   /**
@@ -590,9 +584,9 @@ interface Child {
   readonly id: string;
   /** Its run id, `<owner's run id>-<id>`. */
   readonly runId: string;
-  /** What it records as its parent: its owner's run, the node that started it, the owner's inbox, and its label. */
-  readonly parent: RunParent & { readonly label: string };
-  /** Its owner, whose own sends are no news to it. */
+  /** Its label, which signs what it says to its owner. Only the driver holds it: the child's log names no owner. */
+  readonly label: string;
+  /** Its owner, whose own sends are no news to it, and the owner's inbox. */
   readonly owner: Owned;
   /** Where its reports go, from the owner handle that started it; `null` when that owner has no inbox. */
   readonly reportTo: ReportTo | null;
@@ -1142,7 +1136,7 @@ export class ChildFlows {
       for (const child of new Set([...reports.due, ...reports.stalled])) this.#tellHeld(child, child.reportTo!);
       for (const child of this.#children.values()) {
         if (child.reportTo?.owner.runId !== owner.runId) continue;
-        const by: Author = { kind: "run", name: child.parent.label, run: child.runId };
+        const by: Author = { kind: "run", name: child.label, run: child.runId };
         try {
           for (const { seq, value } of await withdraw(owner.log, owner.inbox, { ...owner.delivery, by })) {
             taken.push({ seq, value, by, child, sent: reports.sent.get(seq) ?? null });
@@ -1184,7 +1178,7 @@ export class ChildFlows {
       taken: taken.map(({ seq, value, child }) => ({
         seq,
         runId: child.runId,
-        label: child.parent.label,
+        label: child.label,
         text: messageText(value) ?? "",
       })),
       release: () => (releasing ??= release()),
@@ -1209,7 +1203,7 @@ export class ChildFlows {
     if (sent.reason !== null) return sent.error;
     if (item.sent !== null) remember(to.reports, sent.seq, item.sent);
     this.#movesOn(to);
-    tell(to, { outcome: "sent", seq: sent.seq, runId: child.runId, label: child.parent.label, event: eventOf(item) });
+    tell(to, { outcome: "sent", seq: sent.seq, runId: child.runId, label: child.label, event: eventOf(item) });
     return null;
   }
 
@@ -1225,7 +1219,7 @@ export class ChildFlows {
       child.unread = [...sent.read.filter((said) => !kept.has(said)), ...child.unread].sort((a, b) => a.seq - b.seq);
       if (child.told === sent.after) child.told = sent.before;
     }
-    tell(to, { outcome: "refused", seq: null, runId: child.runId, label: child.parent.label, event: eventOf(item) });
+    tell(to, { outcome: "refused", seq: null, runId: child.runId, label: child.label, event: eventOf(item) });
   }
 
   /** Move on the owner's run `to` sends to when this driver drives it; its host moves any other. */
@@ -1260,9 +1254,8 @@ export class ChildFlows {
     const skills = options.skills ?? null;
     const signal = options.signal ?? null;
     const project = options.project ?? null;
-    const node = options.node || null;
     const label = options.label ?? null;
-    const given = { name, tools, skills, project, node, label };
+    const given = { name, tools, skills, project, label };
     const turn = this.#starting.then(() => this.#begin(owner, reportTo, flow, inputs, given, signal));
     this.#starting = turn.catch(() => {});
     return turn;
@@ -1279,12 +1272,11 @@ export class ChildFlows {
       tools: NonNullable<ChildStartOptions["tools"]>;
       skills: ReadonlyMap<string, Skill> | null;
       project: string | null;
-      node: string | null;
       label: string | null;
     },
     signal: AbortSignal | null,
   ): Promise<StartedChild> {
-    const { name, skills, project, node } = given;
+    const { name, skills, project } = given;
     const check = () => {
       if (this.#disposed) throw new Error("the runs were disposed");
       signal?.throwIfAborted();
@@ -1292,8 +1284,8 @@ export class ChildFlows {
     check();
     if (given.label !== null) {
       const siblings = [...this.#children.values()]
-        .filter((child) => child.parent.runId === owner.runId && this.#driving(child))
-        .map((child) => ({ id: child.id, label: child.parent.label }));
+        .filter((child) => child.owner.runId === owner.runId && this.#driving(child))
+        .map((child) => ({ id: child.id, label: child.label }));
       checkedChildLabel(given.label, owner, siblings);
     }
     const { logDir, skillsFor, memories } = this.#options;
@@ -1334,7 +1326,7 @@ export class ChildFlows {
     const child: Child = {
       id,
       runId,
-      parent: Object.freeze({ runId: owner.runId, node, inbox: owner.inbox, label }),
+      label,
       owner,
       reportTo,
       read: { end: 0, seq: -1 },
@@ -1674,8 +1666,8 @@ export class ChildFlows {
   #reaches(ownerRunId: string, id: string): boolean {
     let child = this.#children.get(id);
     while (child !== undefined) {
-      if (child.parent.runId === ownerRunId) return true;
-      const by = child.parent.runId;
+      if (child.owner.runId === ownerRunId) return true;
+      const by = child.owner.runId;
       child = [...this.#children.values()].find((each) => each.runId === by);
     }
     return false;
@@ -1701,7 +1693,7 @@ export class ChildFlows {
     } catch (error) {
       throw this.#options.memories.scrub(error, child.memory);
     }
-    return held === null ? null : { runId: child.runId, label: child.parent.label, call: held };
+    return held === null ? null : { runId: child.runId, label: child.label, call: held };
   }
 
   /** What waiting `child` waits on, by its last status. */
@@ -1801,7 +1793,6 @@ export class ChildFlows {
       let result = await runFlow(child.flow, { ...inputs, ...child.memory }, {
         log: child.log,
         runId: child.runId,
-        parent: child.parent,
         llmConfig: Object.keys(llmConfig).length > 0 ? llmConfig : null,
         ...common,
       });
@@ -2000,7 +1991,7 @@ export class ChildFlows {
     if (by?.kind === "agent" && by.name === owner.label && by.run === owner.runId) return null;
     if (by?.kind === "agent" && by.run === child.reportTo?.owner.runId) return null;
     if (by?.kind === "user" && owner.people.includes(by.name)) return null;
-    const own = (each: Child) => each.runId === by?.run && each.parent.runId === child.runId;
+    const own = (each: Child) => each.runId === by?.run && each.owner.runId === child.runId;
     if (by?.kind === "run" && [...this.#children.values()].some(own)) return null;
     const value = TypedValue.fromWire(record.value).toObject();
     const author = isRecord(value) && typeof value["author"] === "string" ? value["author"] : null;
@@ -2027,7 +2018,7 @@ export class ChildFlows {
     }
     if (pending === null) return;
     const { event } = pending;
-    tell(to, { outcome: "held", seq: null, runId: child.runId, label: child.parent.label, event });
+    tell(to, { outcome: "held", seq: null, runId: child.runId, label: child.label, event });
   }
 
   /**
@@ -2099,7 +2090,7 @@ export class ChildFlows {
     }
     if (pending === null) return;
     const { status, heard, event } = pending;
-    const label = child.parent.label;
+    const label = child.label;
     const by: Author = { kind: "run", name: label, run: child.runId };
     // A failure of the driver itself isn't in the log, so nothing could derive its report again.
     const key = status.at === undefined ? null : `report:${child.runId}:${status.at}`;
@@ -2312,9 +2303,10 @@ export class ChildFlowOwner {
    * that succeeds. Each first runs the host's `preflight`, then binds the flow's memory inputs
    * (`memories.bind`) for `options.project`; every pass of the child gets the same instances.
    *
-   * The child records as its parent this owner's run, `options.node`, this owner's inbox, and its
-   * label: `options.label`, or `<flow> r<n>`, its flow's id (or `options.name`) reduced to
-   * `A-Za-z0-9._-` and cut at 40 characters, then its id (`review_flow r1`).
+   * The driver keeps, in memory, that the child is this owner's, and its label, which signs what it
+   * says to this owner: `options.label`, or `<flow> r<n>`, its flow's id (or `options.name`) reduced
+   * to `A-Za-z0-9._-` and cut at 40 characters, then its id (`review_flow r1`). Its log names
+   * neither.
    *
    * @throws {RangeError} When `options.label` is refused, before anything is written.
    * @throws What `preflight` throws, and what `memories.bind` throws as `memories.scrub` leaves it,
@@ -3157,7 +3149,7 @@ export function childFlows<T extends ChildFlowTarget>(
         if (refused !== null) return `not started: ${refused}`;
         let id: string;
         try {
-          ({ id } = await owner.start(flow, inputs, { signal: ctx.signal, name, project, node: ctx.node }));
+          ({ id } = await owner.start(flow, inputs, { signal: ctx.signal, name, project }));
         } catch (error) {
           if (error instanceof Error) return `not started: ${error.message}`;
           throw error;

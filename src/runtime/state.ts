@@ -110,7 +110,6 @@ import {
   type RecordedSkill,
   type RecordedTool,
   type RunLog,
-  type RunParent,
   RunCancelledRecord,
   RunFailedRecord,
   type RunRecord,
@@ -766,8 +765,6 @@ export interface RunStartData {
   toolModules?: Readonly<Record<string, readonly RecordedTool[]>>;
   /** The yian version that starts the run; defaults to this one's. */
   yianVersion?: string;
-  /** The run that started this one; `null` (the default) when none did. */
-  parent?: RunParent | null;
   /** Whether the host checks each agent tool call before it runs; defaults to `false`. */
   gated?: boolean;
 }
@@ -1194,7 +1191,6 @@ export function prepareRunStarted(state: RunState, data: RunStartData): Prepared
     toolGroups: data.toolGroups ?? {},
     toolModules: data.toolModules ?? {},
     yianVersion: data.yianVersion,
-    parent: data.parent ?? null,
     gated: data.gated ?? false,
   });
   const { envelopeJson, envelope, canonical } = canonicalEnvelope(state, candidate, [RunStartedRecord], "run-start", data.runId);
@@ -3322,7 +3318,6 @@ export function replayRecords(
     toolGroups: start.toolGroups,
     toolModules: start.toolModules,
     yianVersion: start.yianVersion,
-    parent: start.parent,
     gated: start.gated,
   });
   commitPrepared(cursor, state, prepared);
