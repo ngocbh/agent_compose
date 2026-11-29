@@ -5,15 +5,28 @@
 
 import { expect, test } from "bun:test";
 
+import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
 import { NodeStepRecord } from "../../src/runtime/log.ts";
-import { prepareRunStarted, RunState } from "../../src/runtime/state.ts";
+import {
+  commitPrepared,
+  prepareNodeStarted,
+  prepareNodeStep,
+  prepareRunStarted,
+  prepareSend,
+  PreparedTransition,
+  RunState,
+} from "../../src/runtime/state.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
-import { FIXED_AT, RUN_ID, startData } from "../helpers/run_state_fixtures.ts";
-import { paramFlow } from "../helpers/waits_fixtures.ts";
+import { builtinType } from "../../src/typesys/types.ts";
+import { inboxType, Type, ValueKind } from "../../src/typesys/values.ts";
+import { FINGERPRINT, FIXED_AT, FuncNode, RUN_ID, startData, userText } from "../helpers/run_state_fixtures.ts";
+import { paramFlow, started } from "../helpers/waits_fixtures.ts";
 
 /** The handle of `build`, the one call of `chat`'s first reply. */
 const H = `${RUN_ID}/chat/1/0`;
+/** Another call's handle. */
+const OTHER = `${RUN_ID}/chat/9/0`;
 
 /** A yield's `background` fields: the call `build` (handle `H`, inbox `m`, label `build 1`, owner `o1`, moved at its window's end). */
 interface YieldStepFields {
@@ -79,4 +92,86 @@ test("the map's JSON form is checked field by field", () => {
   expect(() => BackgroundState.fromJSON(damaged({ outcome: "done" }))).toThrow("an open call has no outcome");
   expect(() => BackgroundState.fromJSON({ calls: [], more: [] })).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(null)).toThrow(RangeError);
+});
+
+/** An inbox param of `element` events. */
+const inboxParam = (name: string, element: Type) => new Parameter(name, { contract: new ValueContract(inboxType(element)) });
+/** The START's inboxes: `m` and `n` of messages, `s` of texts. */
+const INBOXES = [
+  inboxParam("m", builtinType("Message")!),
+  inboxParam("n", builtinType("Message")!),
+  inboxParam("s", Type.scalar(ValueKind.STRING)),
+];
+
+/** A node that reads a steer inbox, records steps and lets its tools run in the background unless told not to. */
+class BackgroundNode extends FuncNode {
+  override readsSteerInbox = true;
+  override readonly needsSteps = true;
+  readonly #backgroundTools: boolean;
+  constructor(nodeId: string, backgroundTools: boolean) {
+    super(nodeId, () => "ok");
+    this.#backgroundTools = backgroundTools;
+  }
+  override allowsBackgroundTools(): boolean {
+    return this.#backgroundTools;
+  }
+}
+
+/** A run whose agent `node` is running, its latest reply (its step 1) calling `build` once as `c1`. */
+function runningAgent(node: string, options: { backgroundTools?: boolean } = {}) {
+  const run = started(paramFlow(INBOXES, new BackgroundNode(node, options.backgroundTools ?? true)), { fingerprint: FINGERPRINT });
+  const { log, state } = run;
+  commitPrepared(log, state, prepareNodeStarted(state, node));
+  const reply = { role: "assistant", parts: [{ type: "tool_call", id: "c1", name: "build", arguments: {} }] };
+  commitPrepared(log, state, prepareNodeStep(state, node, { kind: "model_call", output: reply }));
+  return run;
+}
+
+/** `runningAgent(node)` with a message sent to `inbox` and read by a steer step. */
+function stateWithSteerStep(node: string, inbox: string): RunState {
+  const { log, state } = runningAgent(node);
+  const send = prepareSend(state, inbox, userText("hi"));
+  commitPrepared(log, state, send);
+  commitPrepared(log, state, prepareNodeStep(state, node, { kind: "steer", inbox, from: [BigInt(send.expectedSequence)] }));
+  return state;
+}
+
+test("a yield step is checked: its call, inbox, moved and label, on an agent with background_tools", () => {
+  const { state } = runningAgent("chat");
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ handle: "r/other/1/0" }))).toThrow("a yield's handle must be a call of node 'chat'");
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ inbox: "q" }))).toThrow("a yield's inbox 'q' is no inbox the START declares");
+  expect(() => prepareNodeStep(stateWithSteerStep("chat", "m"), "chat", yieldStep({ inbox: "n" }))).toThrow(
+    "node 'chat' reads steer inbox 'm', not 'n'",
+  );
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ moved: "later" }))).toThrow(RangeError);
+  expect(() => prepareNodeStep(state, "chat", { ...yieldStep(), is_error: true })).toThrow("a yield is no error");
+  expect(() => prepareNodeStep(runningAgent("chat", { backgroundTools: false }).state, "chat", yieldStep())).toThrow(
+    "node 'chat' doesn't run tools in the background",
+  );
+  applyBackgroundRecord(state.background, { seq: 3, record: yieldRecord("chat", { handle: OTHER, label: "build 1" }) });
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 1" }))).toThrow("label `build 1` is already used in this run");
+  expect(prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toBeInstanceOf(PreparedTransition);
+});
+
+test("a yield's inbox is the run's own: a top-level inbox that holds messages, the one the node's yields name", () => {
+  const { state } = runningAgent("chat");
+  // The top-level inbox decides, whatever type a def's input declares for it.
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ inbox: "s" }))).toThrow("a yield's inbox 's' can't hold a Message");
+  applyBackgroundRecord(state.background, { seq: 3, record: yieldRecord("chat", { handle: OTHER, inbox: "n", label: "build 1" }) });
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toThrow("node 'chat' reads steer inbox 'n', not 'm'");
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ handle: OTHER, inbox: "n", label: "build 2" }))).toThrow(
+    "a yield's handle must be a call of node 'chat'",
+  );
+});
+
+test("a yield's fields are checked, and it is no closer", () => {
+  const { state } = runningAgent("chat");
+  const refusals: [JsonObject, string][] = [
+    [{ ...yieldStep(), background: { ...(yieldStep()["background"] as JsonObject), extra: 1 } }, "a yield's background holds exactly handle"],
+    [yieldStep({ owner: "" }), "a yield's owner must be a non-empty string"],
+    [{ ...yieldStep(), background: { ...(yieldStep()["background"] as JsonObject), cancelled: "no" } }, "a yield's cancelled must be a bool"],
+    [{ ...yieldStep(), closed: "skipped" }, "a yield is no closer"],
+    [{ ...yieldStep(), started_at: null }, "a yield's started_at must be a record time"],
+  ];
+  for (const [step, message] of refusals) expect(() => prepareNodeStep(state, "chat", step)).toThrow(message);
 });
