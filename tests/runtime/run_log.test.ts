@@ -159,8 +159,8 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("the schema version is 40", () => {
-  expect(SCHEMA_VERSION).toBe(40);
+test("the schema version is 41", () => {
+  expect(SCHEMA_VERSION).toBe(41);
 });
 
 test.each([7, 8, 9])("retired schema %d record is rejected by name", (schema) => {
@@ -190,6 +190,7 @@ test.each<[number, string]>([
   [37, "an interrupt could cut only the agents reading its inbox, leaving no Stop"],
   [38, "a resumed take re-read only its own claim"],
   [39, "a run's start named the run that started it"],
+  [40, "a run's start didn't record its tools' background"],
 ])("a schema %d record, from before %s, is retired", (schema) => {
   const line = `{"kind":"node_started","payload":{"node_id":"work"},"run_id":"run","schema":${schema},"seq":0}`;
   const error = expectError(() => decodeRecord(line), RunLogSchemaError, retired(schema)) as RunLogSchemaError;
@@ -210,6 +211,19 @@ test("a schema-39 log, whose run start names the run that started it, is refused
   expectError(() => JsonlRunLog.resume(file), RunLogSchemaError, message);
   expectError(() => [...iterRunRecords(file)], RunLogSchemaError, message);
   expect(fs.readFileSync(file, "utf8")).toBe(`${line}\n`);
+  expectUnlocked(file);
+});
+
+test("a schema-40 log, whose run start records a tool with no background, is refused by name", () => {
+  const file = path.join(dir, "no-background.jsonl");
+  const tools = { t: { name: "t", description: "d", parameters: { type: "object" }, resumable: false, background: null } };
+  const start = new RunStartedRecord({ flowFingerprint: DIGEST, startWiringOverride: {}, effectiveLlmByStaticPath: {}, numWorkers: 0, tools });
+  const line = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 0, start, AT))
+    .replace(`"schema":${SCHEMA_VERSION}`, '"schema":40')
+    .replace('"background":null,', "");
+  expect(line).not.toContain("background");
+  fs.writeFileSync(file, `${line}\n`);
+  expectError(() => JsonlRunLog.resume(file), RunLogSchemaError, `run log ${file} line 1 (seq 0): ${retired(40)}`);
   expectUnlocked(file);
 });
 
