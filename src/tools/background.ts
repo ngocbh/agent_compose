@@ -1,0 +1,103 @@
+/**
+ * Background tool calls: what a tool declares to let an agent's call to it keep running after
+ * the model's turn moves on, and the form a run records.
+ *
+ * Knows about: `tools/context`, labels, defaults, typesys and diagnostics.
+ */
+
+import { getCloseMatches, reprText } from "../diagnostics.ts";
+import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
+import { isRecord, jsTypeName } from "../typesys/values.ts";
+import type { ToolContext } from "./context.ts";
+
+/** What a tool's `onYield` hook gives when its call moves to the background. */
+export interface YieldInfo {
+  /** The call's label, in place of the declared one. */
+  readonly label?: string;
+  /** Text the model reads after yian's "still running", such as the output so far. */
+  readonly text?: string;
+}
+
+/**
+ * The `background:` option of a host tool: it lets an agent with `background_tools: true` move a
+ * call to the background. Each number is in seconds.
+ */
+export interface BackgroundOptions {
+  /** How long a call runs before it moves, when the call asks for no wait. */
+  wait?: number;
+  /** The longest wait a call may ask for. */
+  maxWait?: number;
+  /** The longest a call runs, from its start; `null` for no limit. */
+  timeLimit?: number | null;
+  /** The label the call's messages are signed with. */
+  label?: string;
+  /** Asked when a call moves, for its label and the text the model reads. */
+  onYield?: ((args: Record<string, unknown>, ctx: ToolContext<any>) => YieldInfo | PromiseLike<YieldInfo>) | null;
+}
+
+/** A tool's checked background options, frozen. An absent number is the setting's. */
+export type ToolBackground = Readonly<{
+  wait?: number;
+  maxWait?: number;
+  timeLimit?: number | null;
+  label: string | null;
+  onYield: NonNullable<BackgroundOptions["onYield"]> | null;
+}>;
+
+const OPTION_KEYS: readonly string[] = ["wait", "maxWait", "timeLimit", "label", "onYield"];
+
+/**
+ * Check a tool's `background:` option, and return it frozen, or `null` when it is absent.
+ *
+ * @throws {TypeError} The option isn't a plain object, has an unknown key, or a field has the
+ *   wrong type.
+ * @throws {RangeError} A number isn't finite, `wait` is negative, `maxWait` or `timeLimit` isn't
+ *   positive, `wait` is over `maxWait`, `timeLimit` is under `wait` or `maxWait`, or `label` is
+ *   empty.
+ */
+export function checkBackgroundOptions(value: unknown, prefix: string): ToolBackground | null {
+  if (value === undefined || value === null) return null;
+  const head = `${prefix} background`;
+  if (!isRecord(value)) throw new YianTypeError(`${head} must be an object, got ${jsTypeName(value)}`);
+  const unknown = Object.keys(value).find((key) => !OPTION_KEYS.includes(key));
+  if (unknown !== undefined) {
+    const [close] = getCloseMatches(unknown, OPTION_KEYS, 1);
+    const hint = close === undefined ? "" : `; did you mean ${reprText(close)}?`;
+    throw new YianTypeError(`${prefix} has an unknown background option ${reprText(unknown)}${hint}`);
+  }
+  const seconds = (name: string, given: unknown, positive: boolean): number | undefined => {
+    if (given === undefined) return undefined;
+    if (typeof given !== "number") throw new YianTypeError(`${head} ${name} must be a number, got ${jsTypeName(given)}`);
+    if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
+      throw new YianRangeError(`${head} ${name} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
+    }
+    return given;
+  };
+  const wait = seconds("wait", value.wait, false);
+  const maxWait = seconds("maxWait", value.maxWait, true);
+  if (wait !== undefined && maxWait !== undefined && wait > maxWait) {
+    throw new YianRangeError(`${head} wait ${wait} is over its maxWait ${maxWait}`);
+  }
+  const timeLimit = value.timeLimit === null ? null : seconds("timeLimit", value.timeLimit, true);
+  // A call must not reach its limit while it still waits to move.
+  for (const [name, given] of [["maxWait", maxWait], ["wait", wait]] as const) {
+    if (typeof timeLimit === "number" && given !== undefined && timeLimit < given) {
+      throw new YianRangeError(`${head} timeLimit ${timeLimit} is under its ${name} ${given}`);
+    }
+  }
+  const { label = null, onYield = null } = value;
+  if (label !== null && typeof label !== "string") {
+    throw new YianTypeError(`${head} label must be a string, got ${jsTypeName(label)}`);
+  }
+  if (label === "") throw new YianRangeError(`${head} label must not be empty`);
+  if (onYield !== null && typeof onYield !== "function") {
+    throw new YianTypeError(`${head} onYield must be a function, got ${jsTypeName(onYield)}`);
+  }
+  return Object.freeze({
+    ...(wait === undefined ? {} : { wait }),
+    ...(maxWait === undefined ? {} : { maxWait }),
+    ...(timeLimit === undefined ? {} : { timeLimit }),
+    label,
+    onYield: onYield as ToolBackground["onYield"],
+  });
+}
