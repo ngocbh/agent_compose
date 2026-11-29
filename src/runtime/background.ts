@@ -202,13 +202,14 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     throw error;
   }
   const { handle, inbox, tool, label, owner, startedAt, moved, cancelled: settled } = facts;
+  // In `CALL_KEYS` order, as `callFromJson` builds it, so a stored scan writes the same text.
   return {
     handle,
     inbox,
     tool,
     label,
-    owner,
     node: record.nodeId,
+    owner,
     startedAt,
     yieldSeq: seq,
     moved,

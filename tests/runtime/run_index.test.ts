@@ -1268,6 +1268,8 @@ describe("the run scan, shared by inspectRun and the index", () => {
     yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
     const scan = scanOf(log);
     expect(runScanFromJson(JSON.stringify(scan)).background).toEqual(scan.background);
+    // A stored scan read back writes the same text as a fresh fold, keys in the same order.
+    expect(JSON.stringify(runScanFromJson(JSON.stringify(scan)).background)).toBe(JSON.stringify(scan.background));
     const runs = freshRuns();
     mkdirSync(join(runs, "r"));
     writeFileSync(join(runs, "r", "log.jsonl"), readFileSync(log));
