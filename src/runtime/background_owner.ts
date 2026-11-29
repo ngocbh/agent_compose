@@ -143,6 +143,8 @@ export class LogOwner {
       this.#live.delete(call.handle);
       this.#ending.delete(ending);
     });
+    // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
+    ending.catch(() => {});
     this.#ending.add(ending);
   }
 
@@ -166,8 +168,12 @@ export class LogOwner {
       await this.#send(this.#endOp(call, await call.ended));
     } catch (error) {
       if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
-      const why = error instanceof Error ? error.message : String(error);
-      this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open: ${why}`);
+      try {
+        const why = error instanceof Error ? error.message : String(error);
+        this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open: ${why}`);
+      } catch {
+        // A host's warning sink that throws has nowhere to report to.
+      }
     }
   }
 

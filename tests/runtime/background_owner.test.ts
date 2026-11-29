@@ -213,3 +213,18 @@ test("a deliver or an end that fails is warned of, and nothing throws out of the
   ]);
   expect(log.live()).toEqual([]);
 });
+
+test("a warn that throws is caught, so the owner's end still never rejects", async () => {
+  const warned: string[] = [];
+  const { owners: background } = owners({
+    deliver: refusingAfter(0, "inbox_closed"),
+    warn: (text) => {
+      warned.push(text);
+      throw new Error("no sink");
+    },
+  });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  expect(warned).toHaveLength(1);
+  expect(log.live()).toEqual([]);
+});
