@@ -179,3 +179,37 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0) }).forLog(LOG2, SEGMENT), END);
   expect(stopped.calls).toBe(3);
 });
+
+test.each<[DeliveryRefusal, "dropped" | "warned"]>([
+  ["ended", "dropped"],
+  ["settled", "dropped"],
+  ["inbox_closed", "warned"],
+  ["key_reused", "warned"],
+])("a note refused %s is %s, and nothing throws out of the owner", async (reason, how) => {
+  const warnings: string[] = [];
+  const { owners: background } = owners({ deliver: refusingAfter(0, reason), warn: (text) => void warnings.push(text) });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  expect(warnings).toEqual(how === "warned" ? [`background call build 1 (handle '${H}') sent no end note, so it stays open: refused: ${reason}`] : []);
+  // The call is no longer this owner's.
+  expect(log.live()).toEqual([]);
+});
+
+test("a deliver or an end that fails is warned of, and nothing throws out of the owner", async () => {
+  const warnings: string[] = [];
+  const { owners: background } = owners({
+    deliver: async () => {
+      throw new Error("the disk is full");
+    },
+    warn: (text) => void warnings.push(text),
+  });
+  const log = background.forLog(LOG, SEGMENT);
+  await adoptAndEnd(log, END);
+  log.adopt(buildCall(Promise.reject(new Error("no end"))));
+  await log.settledAll();
+  expect(warnings).toEqual([
+    `background call build 1 (handle '${H}') sent no end note, so it stays open: the disk is full`,
+    `background call build 1 (handle '${H}') sent no end note, so it stays open: no end`,
+  ]);
+  expect(log.live()).toEqual([]);
+});

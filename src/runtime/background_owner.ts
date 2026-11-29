@@ -7,10 +7,12 @@
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
  * only on its own timers.
  *
- * Knows about: memory/base (`Author`), nodes/base (`AdoptedCall`), platform, runtime/engine
- * (`DeliveryOp`), runtime/log (`BackgroundSend`), typesys.
+ * Knows about: diagnostics, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
+ * runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`), runtime/state (`DeliveryRefused`),
+ * typesys.
  */
 
+import { reprText } from "../diagnostics.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
@@ -19,6 +21,7 @@ import { defaultRunId } from "../typesys/seeding.ts";
 import { codePointCount } from "../typesys/values.ts";
 import type { DeliveryOp } from "./engine.ts";
 import type { BackgroundSend } from "./log.ts";
+import { DeliveryRefused } from "./state.ts";
 
 /** The owner's first wait before it sends a note to a busy log again; each later wait doubles. */
 const BUSY_FIRST_MS = 100;
@@ -153,13 +156,18 @@ export class LogOwner {
     while (this.#ending.size > 0) await Promise.all(this.#ending);
   }
 
-  /** Wait for `call` to end, then send its end note; never rejects. */
+  /**
+   * Wait for `call` to end, then send its end note; never rejects. A note the run refuses as
+   * `ended` or `settled` is dropped, since no one waits for it; any other failure leaves the call
+   * open, with a warning.
+   */
   async #end(call: AdoptedCall): Promise<void> {
     try {
       await this.#send(this.#endOp(call, await call.ended));
     } catch (error) {
+      if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
       const why = error instanceof Error ? error.message : String(error);
-      this.#ports.warn(`background call ${call.label} (${call.handle}) sent no end note: ${why}`);
+      this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open: ${why}`);
     }
   }
 
