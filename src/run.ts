@@ -208,6 +208,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
+import { recordedBackground } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -1440,7 +1441,7 @@ async function startRun(
       defaults: nonDefaults(runDefaults),
       flow: flow.source,
       skills: recordedSkills(flow.compiled, skills),
-      tools: recordedTools(flow.compiled, runTools),
+      tools: recordedTools(flow.compiled, runTools, runDefaults),
       toolGroups: recordedToolGroups(flow.compiled, runTools),
       toolModules: recordedToolModules(flow.compiled, runTools),
       yianVersion: VERSION,
@@ -1529,7 +1530,7 @@ function runToolSet(
  *
  * @throws RangeError when a grant can't be resolved (`checkToolGrants` reports it first).
  */
-function recordedTools(flow: CompiledFlow, tools: ToolSet): Record<string, RecordedTool> {
+function recordedTools(flow: CompiledFlow, tools: ToolSet, defaults: Defaults): Record<string, RecordedTool> {
   const recorded = new Map<string, RecordedTool>();
   const record = (ref: ToolRef) => {
     const key = tools.recordName(ref);
@@ -1537,7 +1538,9 @@ function recordedTools(flow: CompiledFlow, tools: ToolSet): Record<string, Recor
     const tool = tools.resolve([ref])[0]!;
     const { name, description } = tool;
     // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.
-    recorded.set(key, { name, description, parameters: tool.parametersJsonSchema, resumable: tool.resumable === true });
+    const resumable = tool.resumable === true;
+    const background = recordedBackground(tool, defaults);
+    recorded.set(key, { name, description, parameters: tool.parametersJsonSchema, resumable, background });
   };
   for (const [, node] of staticNodes(flow)) {
     const grants = node.grantedTools();
@@ -1586,7 +1589,8 @@ function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string,
       recorded.set(key, module);
       for (const { name, description, parametersJsonSchema, resumable } of listing.tools) {
         if (exportName !== null && name !== exportName) continue;
-        module.set(name, { name, description, parameters: parametersJsonSchema, resumable });
+        // A module's tools run in the foreground: a segment closes its threads when it ends.
+        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background: null });
       }
     }
   }
@@ -1902,7 +1906,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       checkMemoryGrantNames(flow.compiled, runTools, hostTypes);
       checkFlowGrantNames(flow.compiled, runTools);
       checkToolTypes(flow.compiled, runTools);
-      checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools));
+      checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools, state.runDefaults));
       checkRecordedToolGroups(start.toolGroups, recordedToolGroups(flow.compiled, runTools));
       checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools));
       const reopened = await RunMemories.reopen(

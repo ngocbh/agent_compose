@@ -5,10 +5,12 @@
  * Knows about: `tools/context`, labels, defaults, typesys and diagnostics.
  */
 
+import type { Defaults } from "../defaults.ts";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
 import type { ToolContext } from "./context.ts";
+import type { FunctionTool } from "./function_tools.ts";
 
 /** What a tool's `onYield` hook gives when its call moves to the background. */
 export interface YieldInfo {
@@ -106,4 +108,45 @@ export function checkBackgroundOptions(value: unknown, prefix: string): ToolBack
   });
   CHECKED.add(checked);
   return checked;
+}
+
+/**
+ * A tool's background as a run records it, each number in seconds and resolved against the run's
+ * settings, so a resume compares what the run started with. A type, not an interface, so it is a
+ * `JsonObject` as recorded.
+ */
+export type RecordedBackground = {
+  /** How long a call runs before it moves, when it asks for no wait; never over `max_wait_s`. */
+  readonly wait_s: number;
+  /** The longest wait a call may ask for; never over `time_limit_s`. */
+  readonly max_wait_s: number;
+  /** The longest a call runs, from its start; `null` for no limit. */
+  readonly time_limit_s: number | null;
+  /** The declared label; `null` for the tool's name. */
+  readonly label: string | null;
+  /** Whether the tool has an `onYield` hook. */
+  readonly on_yield: boolean;
+};
+
+/**
+ * Return `tool`'s background with each unset number taken from `defaults`, or `null` for a tool
+ * that declares none. A time limit of -1 in the settings is none. The waits are clamped so a call
+ * never reaches its limit while it waits to move, and the default wait never passes the most a
+ * call may ask for.
+ */
+export function recordedBackground(tool: FunctionTool, defaults: Defaults): RecordedBackground | null {
+  // A tool built by an older copy of yian has no `background` field, and runs in the foreground.
+  const background = tool.background ?? null;
+  if (background === null) return null;
+  const setting = defaults.backgroundTimeLimitSeconds;
+  const limit = background.timeLimit !== undefined ? background.timeLimit : setting === -1 ? null : setting;
+  const most = background.maxWait ?? defaults.backgroundMaxWaitSeconds;
+  const maxWait = limit === null ? most : Math.min(most, limit);
+  return {
+    wait_s: Math.min(background.wait ?? defaults.backgroundWaitSeconds, maxWait),
+    max_wait_s: maxWait,
+    time_limit_s: limit,
+    label: background.label,
+    on_yield: background.onYield !== null,
+  };
 }

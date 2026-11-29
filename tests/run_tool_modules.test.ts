@@ -515,6 +515,7 @@ const recorded = (name: string) => ({
   description: `${name}.`,
   parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   resumable: false,
+  background: null,
 });
 
 test("run_started records, by module key, the tools agent grants reach, and no tool node's module", async () => {

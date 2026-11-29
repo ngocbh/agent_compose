@@ -8,7 +8,8 @@
  * reducer, so the same validated carriers can back memory and JSONL logs without creating an
  * authority cycle.
  *
- * Knows about: diagnostics, memory/base (`Author`), nodes/base, nodes/contracts, platform, typesys.
+ * Knows about: diagnostics, memory/base (`Author`), nodes/base, nodes/contracts, platform, typesys, and
+ * tools/background (`RecordedBackground`).
  */
 
 import fs from "node:fs";
@@ -19,6 +20,7 @@ import { compareCodeUnits, Failure, OriginRef, reprText } from "../diagnostics.t
 import { AUTHOR_KINDS, type Author, isAuthorKind } from "../memory/base.ts";
 import { retainFailure } from "../nodes/base.ts";
 import { type FileLock, FileLockError, isLocked, lockFile, syncFolder, VERSION } from "../platform.ts";
+import type { RecordedBackground } from "../tools/background.ts";
 import { isExactly } from "../nodes/contracts.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import {
@@ -174,6 +176,8 @@ export type RecordedTool = {
   readonly parameters: Readonly<JsonObject>;
   /** Whether a resume sends a call to the tool that a crash or a stop cut off again. */
   readonly resumable: boolean;
+  /** How the tool's calls may run in the background, resolved; `null` for a tool that declares none. */
+  readonly background: RecordedBackground | null;
 };
 
 /** A skill an AGENT of the run grants. A type, not an interface, so it is a `JsonObject` as recorded. */
@@ -390,10 +394,12 @@ function validatedToolGroups(
 }
 
 /**
- * Return a copy of a recorded tool, its parameters deep-frozen; `label` names it in errors.
+ * Return a copy of a recorded tool, its parameters and background deep-frozen; `label` names it in
+ * errors.
  *
  * @throws TypeError when a field has the wrong type.
- * @throws RangeError when the name is empty, or the parameters aren't JSON.
+ * @throws RangeError when the name is empty, the parameters aren't JSON, or the background is
+ *   out of range (`validatedBackground`).
  */
 function validatedTool(tool: Readonly<Record<string, unknown>>, label: string): RecordedTool {
   if (!isRecord(tool["parameters"])) throw new YianTypeError(`${label} parameters must be an object`);
@@ -402,7 +408,39 @@ function validatedTool(tool: Readonly<Record<string, unknown>>, label: string): 
     description: requireText(tool["description"], `${label} description`),
     parameters: freezeParsed(canonicalCopy(jsonPart(tool["parameters"], [], "refuse")) as JsonObject),
     resumable: wireBool(tool["resumable"], `${label} resumable`),
+    background: validatedBackground(tool["background"], `${label} background`),
   };
+}
+
+/**
+ * Return a frozen copy of a recorded tool's background, or `null` for none.
+ *
+ * @throws TypeError when it is neither `null` nor an object, or a field has the wrong type.
+ * @throws RangeError for its missing or extra fields, a negative wait, a non-positive `max_wait_s`
+ *   or `time_limit_s`, or a `wait_s` over `max_wait_s`.
+ */
+function validatedBackground(value: unknown, label: string): RecordedBackground | null {
+  if (value === null) return null;
+  if (!isRecord(value)) throw new YianTypeError(`${label} must be null or an object`);
+  requireFields(value, RECORDED_BACKGROUND_FIELDS, label);
+  const seconds = (field: string, positive: boolean): number => {
+    const given = value[field];
+    if (typeof given !== "number") throw new YianTypeError(`${label} ${field} must be a number`);
+    if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
+      throw new YianRangeError(`${label} ${field} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
+    }
+    return given;
+  };
+  const wait = seconds("wait_s", false);
+  const maxWait = seconds("max_wait_s", true);
+  if (wait > maxWait) throw new YianRangeError(`${label} wait_s ${wait} is over max_wait_s ${maxWait}`);
+  return Object.freeze({
+    wait_s: wait,
+    max_wait_s: maxWait,
+    time_limit_s: value["time_limit_s"] === null ? null : seconds("time_limit_s", true),
+    label: wireNullableText(value["label"], `${label} label`),
+    on_yield: wireBool(value["on_yield"], `${label} on_yield`),
+  });
 }
 
 /**
@@ -3129,7 +3167,10 @@ function toolModulesPayload(modules: Readonly<Record<string, readonly RecordedTo
 }
 
 /** The fields of a recorded tool's wire object. */
-const RECORDED_TOOL_FIELDS = ["name", "description", "parameters", "resumable"];
+const RECORDED_TOOL_FIELDS = ["name", "description", "parameters", "resumable", "background"];
+
+/** The fields of a recorded tool's background. */
+const RECORDED_BACKGROUND_FIELDS = ["wait_s", "max_wait_s", "time_limit_s", "label", "on_yield"];
 
 /**
  * Decode a `run_started` payload's tool modules; `label` names them in errors. Only the fields are

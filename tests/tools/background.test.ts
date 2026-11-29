@@ -2,7 +2,9 @@
 
 import { expect, test } from "bun:test";
 
-import { checkBackgroundOptions } from "../../src/tools/background.ts";
+import { BUILTIN } from "../../src/defaults.ts";
+import { checkBackgroundOptions, recordedBackground } from "../../src/tools/background.ts";
+import { tool } from "../../src/tools/function_tools.ts";
 
 test("background options are checked and frozen", () => {
   const checked = checkBackgroundOptions({ wait: 2, maxWait: 30, timeLimit: null, label: "shell" }, "tool 'run'")!;
@@ -23,4 +25,32 @@ test("background options are checked and frozen", () => {
   );
   expect(() => checkBackgroundOptions({ onYield: 1 }, "tool 'run'")).toThrow(TypeError);
   expect(() => checkBackgroundOptions({ later: true }, "tool 'run'")).toThrow("unknown background option 'later'");
+});
+
+test("the recorded background resolves the settings, and a lower time-limit setting clamps the waits", () => {
+  const parameters = { type: "object" } as const;
+  const build = tool({ name: "build", description: "", parameters, execute: () => 1, background: { maxWait: 120 } });
+  expect(recordedBackground(build, BUILTIN)).toEqual({
+    wait_s: 5,
+    max_wait_s: 120,
+    time_limit_s: 1800,
+    label: null,
+    on_yield: false,
+  });
+  expect(recordedBackground(build, { ...BUILTIN, backgroundTimeLimitSeconds: 60 })).toMatchObject({
+    wait_s: 5,
+    max_wait_s: 60,
+    time_limit_s: 60,
+  });
+  expect(recordedBackground(build, { ...BUILTIN, backgroundTimeLimitSeconds: -1 })).toMatchObject({
+    time_limit_s: null,
+    max_wait_s: 120,
+  });
+  const short = tool({ name: "short", description: "", parameters, execute: () => 1, background: { maxWait: 2, timeLimit: null } });
+  // `wait_s` is clamped to `max_wait_s` even with no time limit.
+  expect(recordedBackground(short, BUILTIN)).toMatchObject({ wait_s: 2, max_wait_s: 2, time_limit_s: null });
+  const plain = tool({ name: "plain", description: "", parameters, execute: () => 1 });
+  expect(recordedBackground(plain, BUILTIN)).toBeNull();
+  const hooked = tool({ name: "hooked", description: "", parameters, execute: () => 1, background: { onYield: () => ({}) } });
+  expect(recordedBackground(hooked, BUILTIN)!.on_yield).toBe(true);
 });

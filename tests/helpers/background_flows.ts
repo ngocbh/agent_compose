@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { loadFlow } from "../../src/compose/loader.ts";
-import { userMessage } from "../../src/nodes/agent/structured.ts";
 import type { Scheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, runFlow, send } from "../../src/run.ts";
 import type { BackgroundOptions } from "../../src/tools/background.ts";
@@ -14,6 +13,7 @@ import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
 import { hostEnv } from "./mcp_helpers.ts";
+import { userText } from "./run_state_fixtures.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -123,7 +123,7 @@ export async function chat(flowText: string, options: Partial<RunFlowOptions>, .
   const env = options.env ?? hostEnv(dir);
   const started = await runFlow(await loadFlow(flowText), {}, { ...options, env, log });
   if (started.status !== "waiting") throw new Error(`the run didn't wait at its take: ${started.status}`);
-  for (const text of messages) await send(log, "m", userMessage(text), { env });
+  for (const text of messages) await send(log, "m", userText(text), { env });
   const drive = Object.fromEntries(DRIVE.filter((key) => options[key] !== undefined).map((key) => [key, options[key]]));
   return { log, result: await advance({ ...drive, log, env }) };
 }
