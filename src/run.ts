@@ -1016,17 +1016,26 @@ function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabel
 }
 
 /**
- * Refuse a run whose agents may move tool calls to the background before anything is appended: one
- * with no durable log, whose calls nothing could deliver after the segment, or one with a granted
- * tool that declares `background:` and would sign its calls with a refused label (`toolLabelRefusal`:
- * its declared label, else the name the model sees).
+ * Refuse a run with no durable log whose agents may move tool calls to the background, before
+ * anything is opened: nothing could deliver their calls after the segment.
  *
- * @throws RangeError naming the agent or the tool.
+ * @throws RangeError naming the first such agent.
  */
-function checkBackgroundStart(flow: CompiledFlow, tools: ToolSet, labels: BackgroundLabels, durable: boolean): void {
-  for (const [path, node] of staticNodes(flow)) {
+function checkBackgroundLog(flow: CompiledFlow): void {
+  const [path] = staticNodes(flow).find(([, node]) => node.allowsBackgroundTools()) ?? [];
+  if (path !== undefined) throw new YianRangeError(`node ${reprText(path)}: background_tools needs a run log; pass runFlow a log`);
+}
+
+/**
+ * Refuse a run, before anything is appended, when a tool granted to an agent that may move tool
+ * calls to the background declares `background:` and would sign its calls with a refused label
+ * (`toolLabelRefusal`: its declared label, else the name the model sees).
+ *
+ * @throws RangeError naming the tool.
+ */
+function checkBackgroundLabels(flow: CompiledFlow, tools: ToolSet, labels: BackgroundLabels): void {
+  for (const [, node] of staticNodes(flow)) {
     if (!node.allowsBackgroundTools()) continue;
-    if (!durable) throw new YianRangeError(`node ${reprText(path)}: background_tools needs a run log; pass runFlow a log`);
     for (const granted of expandGrants(node.grantedTools(), tools.scopes())) {
       const tool = tools.resolve([{ group: granted.group, name: granted.tool }])[0]!;
       const background = tool.background ?? null;
@@ -1427,6 +1436,7 @@ async function startRun(
   let runHold: RunHold | null = null;
   let keep: () => IdleRun | null = () => null;
   try {
+    if (log === null) checkBackgroundLog(flow.compiled);
     runServers = await openRunServers(unopened, signal);
     runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal);
     const runTools = runToolSet(tools, { context, modules: runModules, completesCalls, gate });
@@ -1435,7 +1445,7 @@ async function startRun(
     checkMemoryGrantNames(flow.compiled, runTools, hostTypes);
     checkFlowGrantNames(flow.compiled, runTools);
     checkToolTypes(flow.compiled, runTools);
-    checkBackgroundStart(flow.compiled, runTools, backgroundLabels(options.background ?? null), log !== null);
+    checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
 
     // Identity belongs to the authored program, before cascade resolution or any per-run copy can
     // change object topology.
@@ -1984,7 +1994,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       checkMemoryGrantNames(flow.compiled, runTools, hostTypes);
       checkFlowGrantNames(flow.compiled, runTools);
       checkToolTypes(flow.compiled, runTools);
-      checkBackgroundStart(flow.compiled, runTools, backgroundLabels(options.background ?? null), true);
+      checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
       checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools, state.runDefaults));
       checkRecordedToolGroups(start.toolGroups, recordedToolGroups(flow.compiled, runTools));
       checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools));

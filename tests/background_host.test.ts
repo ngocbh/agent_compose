@@ -1,7 +1,7 @@
 /** Background tool calls as a host sees them: the checks a run makes of them before it starts. */
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +23,13 @@ test("background_tools needs a run log", async () => {
   const flow = await loadFlow(chatLoop());
   await expect(runFlow(flow, {}, { env, tools: { build: slowTool().tool }, models: serving(model) })).rejects.toThrow(
     "background_tools needs a run log",
+  );
+  // Before any tool module starts: this one's import would fail the run otherwise.
+  writeFileSync(join(dir, "broken.ts"), 'throw new Error("boom");\n');
+  const text = chatLoop({ tools: ["build", "broken"] }).replace("nodes:\n", "uses:\n  broken: ./broken.ts\nnodes:\n");
+  const modules = await loadFlow(text, { searchPaths: [dir] });
+  await expect(runFlow(modules, {}, { env, tools: { build: slowTool().tool }, models: serving(model) })).rejects.toThrow(
+    "node 'loop/chat': background_tools needs a run log; pass runFlow a log",
   );
   // An agent that runs every call to its end needs none.
   const plain = await loadFlow(chatLoop({ background: false }));
