@@ -86,7 +86,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { BackgroundState } from "./background.ts";
+import { applyBackgroundRecord, BackgroundState, settleAtEnd } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -3196,7 +3196,9 @@ const PLAN_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Append one prepared record, verify the log's result, then apply its total plan.
+ * Append one prepared record, verify the log's result, then apply its total plan and fold the
+ * record into the waits and the background calls. The commit that sets the run's result settles
+ * every background call still open `cancelled`.
  *
  * A log that durably appends but returns a different envelope has broken the `RunLog` protocol.
  * The live state stays unapplied; the caller must discard it and rebuild from the log's durable
@@ -3216,6 +3218,8 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
   if (!isExactly(prepared, PreparedTransition)) throw new YianTypeError("commitPrepared expects a PreparedTransition");
   const kind = (prepared._plan as { kind?: unknown } | null)?.kind;
   if (typeof kind !== "string" || !PLAN_KINDS.has(kind)) throw new YianTypeError("unsupported prepared transition plan");
+  // The run ends at the commit that sets its result, whatever record that is.
+  const ended = state.result !== null;
   let observers: readonly RunEvent[];
   switch (prepared._plan.kind) {
     case "runStarted":
@@ -3248,7 +3252,10 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
     default:
       throw new YianTypeError("unsupported prepared transition plan");
   }
-  applyWaitsRecord(state.waits, { seq: prepared.expectedSequence, record: prepared.record });
+  const envelope = { seq: prepared.expectedSequence, record: prepared.record };
+  applyWaitsRecord(state.waits, envelope);
+  applyBackgroundRecord(state.background, envelope);
+  if (!ended && state.result !== null) settleAtEnd(state.background, envelope.seq);
   return observers;
 }
 

@@ -5,9 +5,11 @@
 
 import { expect, test } from "bun:test";
 
+import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
+import { cancel } from "../../src/run.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
-import { NodeStepRecord } from "../../src/runtime/log.ts";
+import { NodeStepRecord, readRunLog, type RecordEnvelope } from "../../src/runtime/log.ts";
 import {
   commitPrepared,
   prepareNodeStarted,
@@ -20,7 +22,8 @@ import {
 import type { JsonObject } from "../../src/typesys/json.ts";
 import { builtinType } from "../../src/typesys/types.ts";
 import { inboxType, Type, ValueKind } from "../../src/typesys/values.ts";
-import { FINGERPRINT, FIXED_AT, FuncNode, RUN_ID, startData, userText } from "../helpers/run_state_fixtures.ts";
+import { ranToEnd, replayLog, yieldIntoLog } from "../helpers/background_flows.ts";
+import { FINGERPRINT, FIXED_AT, FuncNode, requiredEndFlow, RUN_ID, startData, userText } from "../helpers/run_state_fixtures.ts";
 import { paramFlow, started } from "../helpers/waits_fixtures.ts";
 
 /** The handle of `build`, the one call of `chat`'s first reply. */
@@ -174,4 +177,159 @@ test("a yield's fields are checked, and it is no closer", () => {
     [{ ...yieldStep(), started_at: null }, "a yield's started_at must be a record time"],
   ];
   for (const [step, message] of refusals) expect(() => prepareNodeStep(state, "chat", step)).toThrow(message);
+});
+
+test("a committed yield opens its handle, and a second yield for it is refused", () => {
+  const { log, state } = runningAgent("chat");
+  commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
+  expect(openOnInbox(state.background, "m").map((call) => call.handle)).toEqual([H]);
+  expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toThrow(`call '${H}' already moved to the background`);
+});
+
+/** An agent `chat` that calls `build` with `background_tools`, steer inbox `m`, followed by `rest` (each line indented two spaces). */
+const withChat = (id: string, input: string, rest: string, output: string) => `
+id: ${id}
+name: ${id}
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+${input}nodes:
+  chat:
+    kind: agent
+    prompt: build it
+    tools: [build]
+    steer_inbox: \${input.m}
+    background_tools: true
+    output: !str
+${rest}output: ${output}
+`;
+
+/** END reads `chat`; `side` reads it too and sleeps a second, so END succeeds while `side` still runs or waits. */
+const BRANCH = withChat(
+  "branch",
+  "",
+  `  side:
+    kind: call
+    call: sleep
+    depends_on: [chat]
+    input:
+      for: 1s
+`,
+  "${chat.output}",
+);
+
+/** After `chat`, a case whose only branch isn't taken proves END unreachable. */
+const UNREACHABLE = withChat(
+  "unreachable",
+  "  score: !float\n",
+  `  gate:
+    kind: case
+    depends_on: [chat]
+    cases:
+      - when: "input.score >= 1.0"
+        then: selected
+  selected:
+    kind: code
+    code: return "selected"
+    output: !str
+`,
+  "${selected.output}",
+);
+
+/** After `chat`, a code node that throws. */
+const FAILING = withChat(
+  "failing",
+  "",
+  `  boom:
+    kind: code
+    depends_on: [chat]
+    code: throw new Error("boom")
+`,
+  "${chat.output}",
+);
+
+/** The handle of `chat`'s one call. */
+const CALL = "r/chat/1/0";
+
+/** The seq of the first record of `log` that `test` matches. */
+function seqOf(log: string, test: (envelope: RecordEnvelope) => boolean): number {
+  return readRunLog(log).find(test)!.seq;
+}
+
+test("END's success with another node waiting ends nothing; the last node's success ends the run", async () => {
+  const { flow, log, result } = await ranToEnd(BRANCH);
+  expect(result.status).toBe("succeeded");
+  yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+  const records = readRunLog(log);
+  const endSeq = records.find((e) => e.kind === "node_succeeded" && e.payload["node_id"] === "__end__")!.seq;
+  const last = records.at(-1)!;
+  expect(last).toMatchObject({ kind: "node_succeeded", payload: { node_id: "side" } });
+  expect(endSeq).toBeLessThan(last.seq);
+  expect(replayLog(log, flow, { through: endSeq }).background.calls.get(CALL)!.state).toBe("open");
+  expect(replayLog(log, flow).background.calls.get(CALL)).toMatchObject({
+    state: "settled",
+    outcome: "cancelled",
+    delivered: "none",
+    settledAt: last.seq,
+  });
+});
+
+test("a route that proves END unreachable ends the run and settles its open calls", async () => {
+  const { flow, log, result } = await ranToEnd(requiredEndFlow(await loadFlow(UNREACHABLE)), { inputs: { score: 0.0 } });
+  expect(result.failure?.code).toBe("graph.terminal_unreachable");
+  yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+  const routed = readRunLog(log).at(-1)!;
+  expect(routed.kind).toBe("node_routed");
+  expect(replayLog(log, flow).background.calls.get(CALL)).toMatchObject({ outcome: "cancelled", settledAt: routed.seq });
+});
+
+test("a cancel and a top-level node failure end the run too", async () => {
+  const cancelled = await ranToEnd(BRANCH, { waiting: (log, env) => cancel(log, { env }) });
+  yieldIntoLog(cancelled.log, CALL, { inbox: "m", label: "build 1" });
+  const cancelSeq = seqOf(cancelled.log, (e) => e.kind === "run_cancelled");
+  expect(replayLog(cancelled.log, cancelled.flow, { through: cancelSeq - 1 }).background.calls.get(CALL)!.state).toBe("open");
+  expect(replayLog(cancelled.log, cancelled.flow).background.calls.get(CALL)).toMatchObject({ outcome: "cancelled", settledAt: cancelSeq });
+
+  const failed = await ranToEnd(FAILING);
+  expect(failed.result.status).toBe("failed");
+  yieldIntoLog(failed.log, CALL, { inbox: "m", label: "build 1" });
+  const failSeq = seqOf(failed.log, (e) => e.kind === "node_failed");
+  expect(replayLog(failed.log, failed.flow, { through: failSeq - 1 }).background.calls.get(CALL)!.state).toBe("open");
+  expect(replayLog(failed.log, failed.flow).background.calls.get(CALL)).toMatchObject({ outcome: "cancelled", settledAt: failSeq });
+});
+
+/** A def whose agent reads its `Inbox(Any)` input as its steer inbox, called with the run's `Inbox(str)`. */
+const THROUGH_A_DEF = `
+id: through-a-def
+name: through_a_def
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(str)
+defs:
+  turn:
+    input:
+      m: !Inbox(Any)
+    nodes:
+      chat:
+        kind: agent
+        prompt: build it
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !str
+    output: \${chat.output}
+nodes:
+  step:
+    kind: call
+    call: turn
+    input:
+      m: \${input.m}
+output: \${step.output}
+`;
+
+test("a yield is checked against the run's own inbox, whatever type a def's input gives it", async () => {
+  const { flow, log, result } = await ranToEnd(THROUGH_A_DEF);
+  expect(result.status).toBe("succeeded");
+  yieldIntoLog(log, "r/step/chat/1/0", { inbox: "m", label: "build 1" });
+  expect(() => replayLog(log, flow)).toThrow("a yield's inbox 'm' can't hold a Message");
 });

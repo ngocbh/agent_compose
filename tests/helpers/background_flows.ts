@@ -1,17 +1,24 @@
 /** Flows, tools and runs the tests of background tool calls share. */
 
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { buildGrow } from "../../src/compile/expand.ts";
+import { copyGraph } from "../../src/compile/model.ts";
+import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
-import type { Scheduler } from "../../src/platform.ts";
-import { advance, type RunFlowOptions, runFlow, send } from "../../src/run.ts";
+import type { Env } from "../../src/defaults.ts";
+import { ScriptedModel } from "../../src/llm/testing.ts";
+import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
+import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
+import { decodeRecord, encodeRecord, NodeStepRecord, readRunLog, RecordEnvelope } from "../../src/runtime/log.ts";
+import { replayRecords, RunState } from "../../src/runtime/state.ts";
 import type { BackgroundOptions } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
 import { hostEnv } from "./mcp_helpers.ts";
-import { userText } from "./run_state_fixtures.ts";
+import { callReply, serving, textReply, userText } from "./run_state_fixtures.ts";
 
 /** A fresh, absent log path in this test's temp folder, beside its HOME, which the preload removes. */
 export function freshLog(): string {
@@ -119,4 +126,67 @@ export async function chat(flowText: string, options: Partial<RunFlowOptions>, .
   for (const text of messages) await send(log, "m", userText(text), { env });
   const drive = Object.fromEntries(DRIVE.filter((key) => options[key] !== undefined).map((key) => [key, options[key]]));
   return { log, result: await advance({ ...drive, log, env }) };
+}
+
+/** When `ranToEnd`'s runs start: 2026-10-20 at 14:00 UTC. */
+const RAN_AT = Date.UTC(2026, 9, 20, 14, 0);
+
+/**
+ * Run `flow` with `inputs` on a fresh log, as run `r`: its agent `chat` calls `build` (which
+ * declares `background`) once as `c1`, then answers `built it`. While the run waits it is advanced
+ * a minute later each time, at most three times, or handed to `waiting` once when given (to cancel
+ * it, say).
+ */
+export async function ranToEnd(
+  flow: string | ComposedFlow,
+  options: { inputs?: Record<string, unknown>; waiting?: (log: string, env: Env) => Promise<unknown> } = {},
+): Promise<{ flow: ComposedFlow; log: string; result: RunResult }> {
+  const loaded = typeof flow === "string" ? await loadFlow(flow) : flow;
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const build = tool({ name: "build", description: "Build.", parameters: { type: "object" }, background: {}, execute: () => "built" });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("built it")], { provider: "openai", model: "test-model" });
+  const drive = { env, log, tools: { build }, models: serving(model) };
+  let result = await runFlow(loaded, options.inputs ?? {}, { ...drive, runId: "r", scheduler: virtualScheduler(RAN_AT) });
+  for (let minutes = 1; result.status === "waiting" && minutes <= 3; minutes++) {
+    if (options.waiting !== undefined) {
+      await options.waiting(log, env);
+      break;
+    }
+    result = await advance({ ...drive, scheduler: virtualScheduler(RAN_AT + minutes * 60_000) });
+  }
+  return { flow: loaded, log, result };
+}
+
+/**
+ * Rewrite the `tool_result` of call `callId` (`<run>/<node>/<n>/<index>`) in `log` into its yield:
+ * its step gains `background` (`callId` as its handle, tool `build`, owner `o1`, moved at its
+ * window's end, `fields` replacing any of them).
+ */
+export function yieldIntoLog(log: string, callId: string, fields: Record<string, unknown>): void {
+  const [, node, n, index] = /^[^/]+\/(.+)\/(\d+)\/(\d+)$/.exec(callId) ?? [];
+  let id: unknown;
+  let rewritten = false;
+  const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "").map((line) => {
+    const envelope = decodeRecord(line);
+    const { record } = envelope;
+    if (!(record instanceof NodeStepRecord) || record.nodeId !== node || rewritten) return line;
+    if (record.step["kind"] === "model_call" && record.n === Number(n)) {
+      const parts = (record.step["output"] as JsonObject)["parts"] as JsonObject[];
+      id = parts.filter((part) => part["type"] === "tool_call")[Number(index)]!["id"];
+    }
+    if (record.step["kind"] !== "tool_result" || id === undefined || record.step["call_id"] !== id) return line;
+    rewritten = true;
+    const background = { handle: callId, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", cancelled: false, ...fields };
+    const step = new NodeStepRecord(record.nodeId, record.n, { ...record.step, background });
+    return encodeRecord(new RecordEnvelope(envelope.schema, envelope.runId, envelope.seq, step, envelope.at));
+  });
+  if (!rewritten) throw new Error(`no tool_result of ${callId} in ${log}`);
+  writeFileSync(log, `${lines.join("\n")}\n`);
+}
+
+/** Replay `log` (through the record at seq `through`, when given) into a fresh state of `flow`. */
+export function replayLog(log: string, flow: ComposedFlow, options: { through?: number } = {}): RunState {
+  const records = readRunLog(log).filter((envelope) => options.through === undefined || envelope.seq <= options.through);
+  return replayRecords(new RunState(copyGraph(flow.compiled)), records, { growBuilder: buildGrow });
 }
