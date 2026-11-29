@@ -7,6 +7,7 @@
 
 import type { Defaults } from "../defaults.ts";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
+import { labelRefusal, labelsAlike } from "../labels.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
 import type { ToolContext } from "./context.ts";
@@ -158,4 +159,52 @@ export function recordedBackground(tool: FunctionTool, defaults: Defaults): Reco
     label: background.label,
     on_yield: background.onYield !== null,
   };
+}
+
+/**
+ * Whom a run's background calls may not sign as: its `people`, and the label stems it keeps for
+ * some tools (`reserved`, by stem: the names, as the model sees them, of the tools that may take it).
+ */
+export interface BackgroundLabels {
+  readonly people: readonly string[];
+  readonly reserved: Readonly<Record<string, readonly string[]>>;
+}
+
+/** The people a run has when its host names none: the person `yian chat` and `yian run` sign as. */
+export const DEFAULT_PEOPLE: readonly string[] = Object.freeze(["the user"]);
+
+/** A trailing number, which a call's label carries: `shell 2`. */
+const NUMBERED = / (\d+)$/;
+
+/** Return `label` without its number: `shell` for `shell 3`, and `build` for `build`. */
+export function labelStem(label: string): string {
+  return label.replace(NUMBERED, "");
+}
+
+/** Return `stem` numbered `k` (`build 2`), or `stem` itself when it already ends in a number. */
+export function labelOf(stem: string, k: number): string {
+  return NUMBERED.test(stem) ? stem : `${stem} ${k}`;
+}
+
+/**
+ * Return why tool `tool` (the name the model sees) can't sign its calls `label`, or `null` when it
+ * can: the label or its stem is refused alone (`labelRefusal`) or reads as one of `labels.people`,
+ * or the stem reads as a stem `labels.reserved` keeps for other tools.
+ */
+export function toolLabelRefusal(label: string, tool: string, labels: BackgroundLabels): string | null {
+  const stem = labelStem(label);
+  const head = `tool \`${tool}\`'s label \`${label}\``;
+  for (const text of new Set([label, stem])) {
+    const of = text === label ? head : `${head}, whose stem \`${stem}\``;
+    const refused = labelRefusal(text);
+    if (refused !== null) return `${of} ${refused.reason}`;
+    const person = labels.people.find((name) => labelsAlike(text, name) !== null);
+    if (person !== undefined) return `${of} reads as \`${person}\`, one of the people`;
+  }
+  for (const [reserved, tools] of Object.entries(labels.reserved)) {
+    if (labelsAlike(stem, reserved) === null || tools.includes(tool)) continue;
+    const owners = tools.length === 0 ? "" : ` for ${tools.join(", ")}`;
+    return `tool \`${tool}\`'s label stem \`${reserved}\` is reserved${owners}`;
+  }
+  return null;
 }

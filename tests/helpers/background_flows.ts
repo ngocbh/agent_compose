@@ -1,9 +1,7 @@
 /** Flows, tools and runs the tests of background tool calls share. */
 
-import { afterAll } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { loadFlow } from "../../src/compose/loader.ts";
 import type { Scheduler } from "../../src/platform.ts";
@@ -15,14 +13,9 @@ import type { JsonObject } from "../../src/typesys/json.ts";
 import { hostEnv } from "./mcp_helpers.ts";
 import { userText } from "./run_state_fixtures.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "yian-background-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-let logs = 0;
-
-/** A fresh, absent log path in this test's temp folder. */
+/** A fresh, absent log path in this test's temp folder, beside its HOME, which the preload removes. */
 export function freshLog(): string {
-  return join(dir, `run-${++logs}.jsonl`);
+  return join(mkdtempSync(join(dirname(process.env.HOME!), "background-")), "run.jsonl");
 }
 
 /** A chat loop of `times` turns: each takes all of `m`, then `chat` answers, reading `m` as its steer inbox. */
@@ -120,7 +113,7 @@ const DRIVE = [
 /** Start `flowText` on a fresh log in a temp folder (it waits at its take), send each message to `m`, and advance. */
 export async function chat(flowText: string, options: Partial<RunFlowOptions>, ...messages: string[]) {
   const log = freshLog();
-  const env = options.env ?? hostEnv(dir);
+  const env = options.env ?? hostEnv(dirname(log));
   const started = await runFlow(await loadFlow(flowText), {}, { ...options, env, log });
   if (started.status !== "waiting") throw new Error(`the run didn't wait at its take: ${started.status}`);
   for (const text of messages) await send(log, "m", userText(text), { env });

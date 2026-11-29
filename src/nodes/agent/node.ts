@@ -777,6 +777,11 @@ export class AgentNode extends Node {
     return this.tools.filter((grant) => !this.memoryInputs.includes(grantName(grant)) && !local.has(grantName(grant)));
   }
 
+  /** Return `background_tools:`. */
+  override allowsBackgroundTools(): boolean {
+    return this.backgroundTools;
+  }
+
   /** Return the authored grants of flows and libraries, and their node scope by name. */
   override flowGrants(): FlowGrants {
     const names = this.flowGrantNames();
