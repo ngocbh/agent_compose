@@ -406,6 +406,11 @@ export class AgentNode extends Node {
   /** The text template each steer event renders through, over `${event}`; `null` for the default rendering. */
   readonly steerRender: string | null;
   /**
+   * Whether this agent's granted tools that declare `background:` may move a call to the
+   * background (`background_tools:`); with `false`, every call runs to its end.
+   */
+  readonly backgroundTools: boolean;
+  /**
    * The author-facing phrase naming this agent's `llm_config` when a desugar synthesized the
    * agent from another node's text (e.g. `node 'ask' adaptive_questions.llm_config`).
    * Render-only and absent from run records and the manifest. `null` for an authored agent,
@@ -452,12 +457,14 @@ export class AgentNode extends Node {
    * @param options.steerInbox Whether this agent reads a steer inbox; defaults to `false`.
    * @param options.steerRender The template each steer event renders through, over `${event}`;
    *   defaults to `null`, the default rendering.
+   * @param options.backgroundTools Whether granted tools that declare `background:` may run in
+   *   the background; defaults to `false`.
    * @param options.memoryInputs The memory inputs of the agent's flow its grants name; defaults
    *   to none.
    * @param options.flowTools The flows its grants name, baked; defaults to none.
    * @param options.moduleTools The tool modules its grants name; defaults to none.
    * @throws TypeError for a bad `prompt` item, `systemPrompt`, `llmConfig`, `variables`,
-   *   `steerInbox`, `steerRender`, `memoryInputs`, `flowTools` or `moduleTools`.
+   *   `steerInbox`, `steerRender`, `backgroundTools`, `memoryInputs`, `flowTools` or `moduleTools`.
    * @throws RangeError for an empty list prompt or one ending in an assistant message, the retired
    *   `builtin_tools` grant, a steer render without a steer inbox, a variable whose name repeats
    *   or whose default is missing or invalid, a flow tool named twice, or one no name grant names,
@@ -479,6 +486,7 @@ export class AgentNode extends Node {
       skills?: readonly string[] | "all" | null;
       steerInbox?: boolean;
       steerRender?: string | null;
+      backgroundTools?: boolean;
       memoryInputs?: readonly string[] | null;
       flowTools?: readonly FlowTool[] | null;
       moduleTools?: readonly ToolModuleRef[] | null;
@@ -496,6 +504,7 @@ export class AgentNode extends Node {
       skills = null,
       steerInbox = false,
       steerRender = null,
+      backgroundTools = false,
       memoryInputs = null,
       flowTools = null,
       moduleTools = null,
@@ -569,6 +578,10 @@ export class AgentNode extends Node {
       throw new YianRangeError(`AGENT node ${reprText(nodeId)}: a steer render needs a steer inbox`);
     }
     this.steerRender = steerRender;
+    if (typeof backgroundTools !== "boolean") {
+      throw new YianTypeError(`AGENT node ${reprText(nodeId)}: backgroundTools must be a bool`);
+    }
+    this.backgroundTools = backgroundTools;
     this.llmConfigLabel = null;
     this.wiresLlmConfig = false;
     this.llmValueTypes = [];

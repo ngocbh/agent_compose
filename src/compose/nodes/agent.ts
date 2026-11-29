@@ -638,6 +638,7 @@ export interface AgentDescriptorFields extends NodeDescriptorFields {
   asserts?: readonly string[] | null;
   steerInbox?: string | null;
   steerRender?: string | null;
+  backgroundTools?: boolean;
   outputContractOverride?: ValueContract | null;
 }
 
@@ -663,6 +664,7 @@ export class AgentDescriptor extends NodeDescriptor {
     "retries",
     "asserts",
     "steer_inbox",
+    "background_tools",
   );
   static override readonly required = this.require();
   static override readonly bindingFields: readonly string[] = ["inputs"];
@@ -692,6 +694,8 @@ export class AgentDescriptor extends NodeDescriptor {
   readonly steerInbox: string | null;
   /** The `steer_inbox:` mapping's `render:` template over `${event}`; `null` when absent. */
   readonly steerRender: string | null;
+  /** Whether granted tools that declare `background:` may run in the background (`background_tools:`). */
+  readonly backgroundTools: boolean;
   /**
    * Never parsed from YAML: set only by the `adaptive_questions` desugar, for a synthesized AGENT
    * whose output type is built in code and has no type text; it overrides the declared `output:`.
@@ -718,6 +722,7 @@ export class AgentDescriptor extends NodeDescriptor {
     this.asserts = fields.asserts ?? [];
     this.steerInbox = fields.steerInbox ?? null;
     this.steerRender = fields.steerRender ?? null;
+    this.backgroundTools = fields.backgroundTools ?? false;
     this.outputContractOverride = fields.outputContractOverride ?? null;
   }
 
@@ -822,8 +827,8 @@ export class AgentDescriptor extends NodeDescriptor {
   }
 
   /**
-   * Check the `prompt:`, `system_prompt:`, `tools:`, `retries:`, `skills:` and `steer_inbox:`
-   * shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into its source and
+   * Check the `prompt:`, `system_prompt:`, `tools:`, `retries:`, `skills:`, `steer_inbox:` and
+   * `background_tools:` shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into its source and
    * `steerRender`.
    *
    * @throws LoadError at the field for a bad shape or a lone surrogate in a prompt.
@@ -905,6 +910,11 @@ export class AgentDescriptor extends NodeDescriptor {
         });
       }
     }
+    if (Object.hasOwn(fields, "backgroundTools") && typeof fields["backgroundTools"] !== "boolean") {
+      throw diagnostics.error(`node ${id} (kind=${this.kind}): \`background_tools:\` must be true or false`, {
+        range: rangeOf("background_tools"),
+      });
+    }
     super._validateFields(nodeId, fields, ranges, ownRange, diagnostics, cursor);
   }
 
@@ -985,6 +995,7 @@ export class AgentDescriptor extends NodeDescriptor {
         skills: this.skills,
         steerInbox: this.steerInbox !== null,
         steerRender: this.steerRender,
+        backgroundTools: this.backgroundTools,
         memoryInputs,
         flowTools,
         moduleTools,
