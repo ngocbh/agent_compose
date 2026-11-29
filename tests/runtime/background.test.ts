@@ -179,6 +179,32 @@ test("a yield's fields are checked, and it is no closer", () => {
   for (const [step, message] of refusals) expect(() => prepareNodeStep(state, "chat", step)).toThrow(message);
 });
 
+test("the fold and the reducer agree on a yield's shape: the fold skips each yield the reducer refuses", () => {
+  const { state } = runningAgent("chat");
+  const background = yieldStep()["background"] as JsonObject;
+  const malformed: JsonObject[] = [
+    { ...yieldStep(), background: { ...background, extra: 1 } },
+    { ...yieldStep(), background: { ...background, cancelled: "no" } },
+    { ...yieldStep(), is_error: true },
+    { ...yieldStep(), closed: "skipped" },
+    { ...yieldStep(), started_at: null },
+    yieldStep({ label: "" }),
+    yieldStep({ owner: "" }),
+    yieldStep({ moved: "later" }),
+  ];
+  const folded = (step: JsonObject) => {
+    const b = new BackgroundState();
+    applyBackgroundRecord(b, { seq: 3, record: new NodeStepRecord("chat", 2, step) });
+    return b.calls.size;
+  };
+  for (const step of malformed) {
+    expect(() => prepareNodeStep(state, "chat", step)).toThrow(RangeError);
+    expect(folded(step)).toBe(0);
+  }
+  expect(prepareNodeStep(state, "chat", yieldStep())).toBeInstanceOf(PreparedTransition);
+  expect(folded(yieldStep())).toBe(1);
+});
+
 test("a committed yield opens its handle, and a second yield for it is refused", () => {
   const { log, state } = runningAgent("chat");
   commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));

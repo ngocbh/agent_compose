@@ -44,7 +44,7 @@ import {
 } from "../events.ts";
 import { ExpressionError } from "../expr/expressions.ts";
 import { exprRefsOf } from "../expr/template.ts";
-import { BACKGROUND_MOVES, type BackgroundMove, type CompleteResult, ELSE_HANDLE, Grow, Node, NodeKind, Output } from "../nodes/base.ts";
+import { type CompleteResult, ELSE_HANDLE, Grow, Node, NodeKind, Output } from "../nodes/base.ts";
 import { BindingError, copyValue } from "../nodes/binding.ts";
 import { ToolNode } from "../nodes/tool/node.ts";
 import {
@@ -86,7 +86,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState, settleAtEnd } from "./background.ts";
+import { applyBackgroundRecord, BackgroundState, settleAtEnd, yieldFacts } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -119,7 +119,6 @@ import {
   type RunStopReason,
   RunStoppedRecord,
   RunWaitingRecord,
-  recordTimeMs,
   requireRecordTime,
   SCHEMA_VERSION,
   type TakeCommit,
@@ -4535,41 +4534,21 @@ function validateSteerStep(state: RunState, nodeId: string, step: Readonly<JsonO
   }
 }
 
-/** The keys of a yield's `background`. */
-const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "cancelled"] as const;
-
 /**
  * Require a yield, a `tool_result` whose `background` says its call moved to the background, to be
- * written by a running node that lets its tools run there (`allowsBackgroundTools`), for a call
- * that started (`started_at` a record time), with no `closed` and `is_error` false. Its
- * `background` holds exactly `YIELD_KEYS`: `handle` the call id (`<run>/<node>/<n>/<index>`) its
- * `call_id` has in the node's latest reply; `inbox` a top-level inbox whose events can be a
- * `Message`, and the inbox the node's steer steps and earlier yields name; `tool`, `label` and
- * `owner` non-empty texts; `moved` a `BackgroundMove`; `cancelled` a bool. Its handle isn't in the
- * run's map yet, and no call of the run holds its label.
+ * written by a running node that lets its tools run there (`allowsBackgroundTools`), in the shape
+ * `yieldFacts` reads: `handle` the call id (`<run>/<node>/<n>/<index>`) its `call_id` has in the
+ * node's latest reply; `inbox` a top-level inbox whose events can be a `Message`, and the inbox
+ * the node's steer steps and earlier yields name. Its handle isn't in the run's map yet, and no
+ * call of the run holds its label.
  */
 function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonObject>, idle: boolean): void {
   if (!state.flow.nodes.get(nodeId)!.allowsBackgroundTools()) {
     throw new YianRangeError(`node ${reprText(nodeId)} doesn't run tools in the background`);
   }
   if (idle) throw new YianRangeError(`${idleNode(state, nodeId)} records no yield; only a running node does`);
-  const fields = step["background"];
-  const sized = isRecord(fields) && Object.keys(fields).length === YIELD_KEYS.length;
-  if (!sized || !YIELD_KEYS.every((key) => Object.hasOwn(fields, key))) {
-    throw new YianRangeError(`a yield's background holds exactly ${YIELD_KEYS.slice(0, -1).join(", ")} and cancelled`);
-  }
-  for (const key of ["handle", "inbox", "tool", "label", "owner"] as const) {
-    if (typeof fields[key] !== "string" || fields[key] === "") throw new YianRangeError(`a yield's ${key} must be a non-empty string`);
-  }
-  const { handle, inbox, label } = fields as Record<"handle" | "inbox" | "label", string>;
-  if (!BACKGROUND_MOVES.includes(fields["moved"] as BackgroundMove)) {
-    throw new YianRangeError(`a yield's moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
-  }
-  if (typeof fields["cancelled"] !== "boolean") throw new YianRangeError("a yield's cancelled must be a bool");
-  if (Object.hasOwn(step, "closed")) throw new YianRangeError("a yield is no closer");
-  if (step["is_error"] !== false) throw new YianRangeError("a yield is no error");
-  if (typeof step["started_at"] !== "string") throw new YianRangeError("a yield's started_at must be a record time");
-  recordTimeMs(step["started_at"], "a yield's started_at");
+  // Its shape, as the run scan's fold reads it.
+  const { handle, inbox, label } = yieldFacts(step);
   // An agent's calls are mostly unregistered, so its latest reply is what names them.
   const latest = latestReply(state, nodeId);
   const reply = latest === null ? undefined : state.nodeSteps.get(nodeId)![latest - 1]!["output"];

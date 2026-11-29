@@ -1,7 +1,8 @@
 /**
  * A run's background calls: one map by handle, which the run's records build. A call's yield opens
  * it, and one later record settles it. One fold keeps the map for the reducer (`RunState`) and the
- * run scan (`RunScan`), so both read the same calls from the same records.
+ * run scan (`RunScan`), so both read the same calls from the same records, and one reader of a
+ * yield's shape serves the fold and the reducer's check.
  *
  * Knows about: runtime/log (records, record times), nodes/base (`BackgroundMove`), diagnostics,
  * typesys.
@@ -10,6 +11,7 @@
 import { reprText } from "../diagnostics.ts";
 import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
 import { YianRangeError } from "../typesys/errors.ts";
+import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
 import { NodeStepRecord, type RunRecord, recordTimeMs } from "./log.ts";
 
@@ -132,27 +134,74 @@ function int(value: unknown): number | null | undefined {
   return typeof n === "number" && Number.isSafeInteger(n) ? n : undefined;
 }
 
+/** The keys of a yield's `background`. */
+const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "cancelled"] as const;
+/** The keys of a yield's `background` that hold texts. */
+const YIELD_TEXTS = ["handle", "inbox", "tool", "label", "owner"] as const;
+
+/** What a yield says of its call: its `background`'s fields, and when the call started (epoch milliseconds). */
+export interface YieldFacts {
+  readonly handle: string;
+  readonly inbox: string;
+  readonly tool: string;
+  readonly label: string;
+  readonly owner: string;
+  readonly moved: BackgroundMove;
+  readonly cancelled: boolean;
+  readonly startedAt: number;
+}
+
 /**
- * The call a node step opens: a `tool_result` whose `background` is a well-formed yield, or `null`.
- * The reducer refuses a malformed yield before it is recorded, so a scan of any log skips one.
+ * Return what the yield `step` (a `tool_result` with a `background`) says: its `background` holds
+ * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove` and `cancelled` a bool,
+ * and the step has no `closed`, `is_error` false and a record-time `started_at`. The reducer
+ * refuses a step this refuses, and the fold skips it, so the two never disagree on a yield.
+ *
+ * @throws RangeError naming what the step gets wrong.
  */
-function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
-  if (!(record instanceof NodeStepRecord) || record.step["kind"] !== "tool_result") return null;
-  const fields = record.step["background"];
-  if (!isRecord(fields)) return null;
-  const text = (key: string) => (typeof fields[key] === "string" ? fields[key] : null);
-  const [handle, inbox, tool, label, owner] = ["handle", "inbox", "tool", "label", "owner"].map(text);
-  const moved = fields["moved"] as BackgroundMove;
-  if (handle == null || inbox == null || tool == null || label == null || owner == null || !BACKGROUND_MOVES.includes(moved)) {
-    return null;
+export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
+  const fields = step["background"];
+  const sized = isRecord(fields) && Object.keys(fields).length === YIELD_KEYS.length;
+  if (!sized || !YIELD_KEYS.every((key) => Object.hasOwn(fields, key))) {
+    throw new YianRangeError(`a yield's background holds exactly ${YIELD_KEYS.slice(0, -1).join(", ")} and cancelled`);
   }
+  for (const key of YIELD_TEXTS) {
+    if (typeof fields[key] !== "string" || fields[key] === "") throw new YianRangeError(`a yield's ${key} must be a non-empty string`);
+  }
+  const { moved, cancelled } = fields;
+  if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) {
+    throw new YianRangeError(`a yield's moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
+  }
+  if (typeof cancelled !== "boolean") throw new YianRangeError("a yield's cancelled must be a bool");
+  if (Object.hasOwn(step, "closed")) throw new YianRangeError("a yield is no closer");
+  if (step["is_error"] !== false) throw new YianRangeError("a yield is no error");
   let startedAt: number;
   try {
-    startedAt = recordTimeMs(record.step["started_at"]);
+    startedAt = recordTimeMs(step["started_at"]);
   } catch {
-    return null;
+    throw new YianRangeError("a yield's started_at must be a record time, such as 2026-10-20T14:02:11.123Z");
   }
-  const settled = fields["cancelled"] === true;
+  const texts = fields as Record<(typeof YIELD_TEXTS)[number], string>;
+  const { handle, inbox, tool, label, owner } = texts;
+  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, cancelled, startedAt };
+}
+
+/**
+ * The call a node step opens: a `tool_result` whose `background` is a yield `yieldFacts` reads, or
+ * `null`. The reducer refuses any other before it is recorded, so a scan of any log skips one.
+ */
+function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
+  if (!(record instanceof NodeStepRecord)) return null;
+  const { step } = record;
+  if (step["kind"] !== "tool_result" || !Object.hasOwn(step, "background")) return null;
+  let facts: YieldFacts;
+  try {
+    facts = yieldFacts(step);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+  const { handle, inbox, tool, label, owner, startedAt, moved, cancelled: settled } = facts;
   return {
     handle,
     inbox,

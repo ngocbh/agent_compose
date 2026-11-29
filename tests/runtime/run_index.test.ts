@@ -1294,6 +1294,21 @@ describe("the run scan, shared by inspectRun and the index", () => {
     expect(stored().background).toEqual(scan.background);
   });
 
+  test("a yield the reducer would refuse, with an empty label, is left out of the scan, and the index still lists the run", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "" });
+    expect(scanOf(log).background.calls.size).toBe(0);
+    const runs = freshRuns();
+    mkdirSync(join(runs, "r"));
+    writeFileSync(join(runs, "r", "log.jsonl"), readFileSync(log));
+    const warnings: string[] = [];
+    withWarnings((message) => warnings.push(message), () => {
+      updateRunIndex(runs);
+      expect(readRunIndex(runs).map((row) => [row.runId, row.status])).toEqual([["r", "succeeded"]]);
+    });
+    expect(warnings).toEqual([]);
+  });
+
   /** As `BRANCH`, but `side` waits for a code node after `chat`, so END succeeds while a node is still ready. */
   const GAP = withChat(
     "gap",
