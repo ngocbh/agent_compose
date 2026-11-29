@@ -2,10 +2,10 @@
  * The earlier `yian chat` sessions of a folder, which `/resume`, `--resume` and `--continue` go
  * on from, and the person's `/model` actions.
  *
- * A session is a top-level run of the bundled chat flow whose recorded flow folder is the folder
- * the chat works in (`chat.ts` loads the flow there). The run index finds them; each one's log
- * gives its name, first user line, model and message count, and its fold the transcript a new
- * chat starts from.
+ * A session is a run of the bundled chat flow whose recorded flow folder is the folder the chat
+ * works in (`chat.ts` loads the flow there), and whose run id names no flow it started
+ * (`chatOf`). The run index finds them; each one's log gives its name, first user line, model and
+ * message count, and its fold the transcript a new chat starts from.
  *
  * Knows about: the run index, the run log's records and its fold, the bundled chat flow's names
  * and the waiting children `chat.ts` prints.
@@ -34,6 +34,18 @@ import type { PickChoice } from "./terminal.ts";
 
 /** How many earlier chats `chatSessions` lists at most, the newest. */
 const SESSIONS_LISTED = 20;
+
+/** The `-r<n>` the child-flow toolkit adds to its owner's run id for each child, at the end of a run id. */
+const CHILD_SUFFIXES = /(?:-r\d+)+$/;
+
+/**
+ * The run id of the chat that run `runId` belongs to, by `yian chat`'s naming: the toolkit names a
+ * flow a chat starts `<chat's run id>-r<n>`, and a run that flow starts `<its run id>-r<m>`, so
+ * `4f1c-r1-r3` is chat `4f1c`'s. A chat's own run id, a fresh one with no such suffix, is its own.
+ */
+export function chatOf(runId: string): string {
+  return runId.replace(CHILD_SUFFIXES, "");
+}
 
 /** A provider and model the assistant's replies use. */
 export interface ModelChoice {
@@ -250,12 +262,12 @@ function indexRows(runsDir: string): RunIndexRow[] {
 /**
  * The `yian chat` sessions started in the folder `root` whose runs are in `runsDir`, newest first,
  * that the user typed in and that no chat holds now, at most `SESSIONS_LISTED` of them. A log
- * that can't be read is left out.
+ * that can't be read is left out, and so is a run a chat started (`chatOf`).
  */
 export function chatSessions(runsDir: string, root: string): ChatSession[] {
   const flow = join(real(root), CHAT_FLOW_FILE);
   const rows = indexRows(runsDir).filter(
-    (row) => row.parentRunId === null && row.flow === flow && row.status !== "running",
+    (row) => chatOf(row.runId) === row.runId && row.flow === flow && row.status !== "running",
   );
   // Newest first, so the logs are read only until enough chats are found.
   const newer = (a: RunIndexRow, b: RunIndexRow) =>
@@ -285,7 +297,7 @@ export interface SessionSeed {
   readonly title: string | null;
   /** Its message count (`ChatSession.messages`), which `/resume` showed. */
   readonly messages: number;
-  /** The earlier chat's child runs, and theirs, left waiting or stopped; they aren't restarted. */
+  /** The earlier chat's child runs, and theirs (`chatOf`), left waiting or stopped; they aren't restarted. */
   readonly waiting: WaitingChild[];
 }
 
@@ -318,19 +330,9 @@ export async function sessionSeed(
   // A turn of their own would use up one that compaction keeps.
   const turns = noted.length === 0 ? history : [...history.slice(0, -1), [...(history.at(-1) ?? []), ...noted]];
   const transcript = { summary, history: turns };
-  const rows = indexRows(runsDir);
-  // A run an authoring run started is the chat's child's child.
-  const ours = new Set([session.runId]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const row of rows) {
-      if (row.parentRunId === null || !ours.has(row.parentRunId) || ours.has(row.runId)) continue;
-      ours.add(row.runId);
-      grew = true;
-    }
-  }
-  const waiting = rows.flatMap((row): WaitingChild[] => {
-    if (row.runId === session.runId || !ours.has(row.runId)) return [];
+  // A run an authoring run started, the chat's child's child, is the chat's too.
+  const waiting = indexRows(runsDir).flatMap((row): WaitingChild[] => {
+    if (row.runId === session.runId || chatOf(row.runId) !== session.runId) return [];
     const log = join(runsDir, row.runId, "log.jsonl");
     if (row.status === "stopped" || row.status === "crashed") {
       return [{ run: row.runId, kind: "halted", log }];
