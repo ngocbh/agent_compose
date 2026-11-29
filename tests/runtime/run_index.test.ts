@@ -43,6 +43,7 @@ import {
 } from "../../src/run.ts";
 import { emptyRunScan, foldRunScan, indexRows, type RunScan, runScanFromJson, scanStatus } from "../../src/runtime/run_index.ts";
 import { WaitsState } from "../../src/runtime/waits.ts";
+import { BRANCH, CALL, ranToEnd, yieldIntoLog } from "../helpers/background_flows.ts";
 import { DEADLINE, runStart, sleepWait, send as sendTo, takeWait as takeWaitOn, WAIT_LOGS } from "./wait_logs.ts";
 import {
   InboxClosedRecord,
@@ -1112,7 +1113,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
     const path = join(runs, "run-1", "log.jsonl");
     const scan = scanOf(path);
     // The resume came after a stop that covered both starts, so it counts no crashed attempt.
-    expect({ ...scan, waits: null }).toEqual({
+    expect({ ...scan, waits: null, background: null }).toEqual({
       inFlight: [["b", 8]],
       lastStop: null,
       endSucceeded: false,
@@ -1122,6 +1123,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
       runFailureSeq: null,
       cancelled: false,
       waits: null,
+      background: null,
     });
     expect(scan.waits.lastFrontier).toBe("node_routed");
     expect(runScanFromJson(JSON.stringify(scan))).toEqual(scan);
@@ -1241,6 +1243,15 @@ describe("the run scan, shared by inspectRun and the index", () => {
     expect(copy.waits).toBeInstanceOf(WaitsState);
     expect(copy.waits.calls.get("r/heard")).toMatchObject({ state: "answered", assigned: [4], closedReason: null });
     expect(copy.waits.lastFrontier).toBe("run_waiting");
+  });
+
+  test("the run scan folds background calls, and never settles them at the run's end", async () => {
+    const { log } = await ranToEnd(BRANCH);
+    yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
+    const scan = emptyRunScan();
+    for (const envelope of readRunLog(log)) foldRunScan(scan, envelope);
+    expect(scanStatus(scan)).toBe("succeeded");
+    expect(scan.background.calls.get(CALL)).toMatchObject({ state: "open", label: "build 1" });
   });
 });
 

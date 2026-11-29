@@ -128,6 +128,59 @@ export async function chat(flowText: string, options: Partial<RunFlowOptions>, .
   return { log, result: await advance({ ...drive, log, env }) };
 }
 
+/** An agent `chat` that calls `build` with `background_tools`, steer inbox `m`, followed by `rest` (each line indented two spaces). */
+export const withChat = (id: string, input: string, rest: string, output: string) => `
+id: ${id}
+name: ${id}
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+${input}nodes:
+  chat:
+    kind: agent
+    prompt: build it
+    tools: [build]
+    steer_inbox: \${input.m}
+    background_tools: true
+    output: !str
+${rest}output: ${output}
+`;
+
+/** END reads `chat`; `side` reads it too and sleeps a second, so END succeeds while `side` still runs or waits. */
+export const BRANCH = withChat(
+  "branch",
+  "",
+  `  side:
+    kind: call
+    call: sleep
+    depends_on: [chat]
+    input:
+      for: 1s
+`,
+  "${chat.output}",
+);
+
+/** After `chat`, a case whose only branch isn't taken proves END unreachable. */
+export const UNREACHABLE = withChat(
+  "unreachable",
+  "  score: !float\n",
+  `  gate:
+    kind: case
+    depends_on: [chat]
+    cases:
+      - when: "input.score >= 1.0"
+        then: selected
+  selected:
+    kind: code
+    code: return "selected"
+    output: !str
+`,
+  "${selected.output}",
+);
+
+/** The handle of the one call of `chat`'s first reply, in `ranToEnd`'s run. */
+export const CALL = "r/chat/1/0";
+
 /** When `ranToEnd`'s runs start: 2026-10-20 at 14:00 UTC. */
 const RAN_AT = Date.UTC(2026, 9, 20, 14, 0);
 

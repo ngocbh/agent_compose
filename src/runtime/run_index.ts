@@ -11,8 +11,8 @@
  * layout or run-log schema is rebuilt, and so is a damaged one, as deleting it would.
  *
  * Knows about: compile (the START and END ids), compose's source parser (a run's declared memory
- * inputs), diagnostics, platform, runtime/log, runtime/state (`addCrashedAttempts`), runtime/waits
- * (the waits fold), typesys.
+ * inputs), diagnostics, platform, runtime/background (the background fold), runtime/log,
+ * runtime/state (`addCrashedAttempts`), runtime/waits (the waits fold), typesys.
  */
 
 import fs from "node:fs";
@@ -26,6 +26,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import { logJson } from "../typesys/json.ts";
 import { parseType, type TypeExpr } from "../typesys/types.ts";
 import { isRecord, type MemoryRef, shownText, TypedValue, valueRepr } from "../typesys/values.ts";
+import { applyBackgroundRecord, BackgroundState } from "./background.ts";
 import {
   checkMaxLineBytes,
   type FlowSource,
@@ -213,8 +214,8 @@ export class RunIndexBusyError extends Error {
 /**
  * What the records of a run log show about where it stands, folded one record at a time
  * (`foldRunScan`) by `inspectRun` and by the run index, which stores it between updates. JSON
- * data but for `waits`, which writes its own JSON form; `runScanFromJson` reads the stored text
- * back. Numbers are record seqs or counts.
+ * data but for `waits` and `background`, which write their own JSON forms; `runScanFromJson`
+ * reads the stored text back. Numbers are record seqs or counts.
  */
 export interface RunScan {
   /**
@@ -238,6 +239,11 @@ export interface RunScan {
   cancelled: boolean;
   /** The inbox and call fold (`applyWaitsRecord`): the waiting nodes, their calls and the inboxes. */
   waits: WaitsState;
+  /**
+   * The background calls (`applyBackgroundRecord`), which a scan never settles at the run's end: it
+   * can't see ready nodes. `backgroundOf` reads the end from `scanStatus`.
+   */
+  background: BackgroundState;
 }
 
 /** Return the scan of a log with no record. */
@@ -252,6 +258,7 @@ export function emptyRunScan(): RunScan {
     runFailureSeq: null,
     cancelled: false,
     waits: new WaitsState(),
+    background: new BackgroundState(),
   };
 }
 
@@ -296,6 +303,7 @@ export function runScanFromJson(text: string): RunScan {
     runFailureSeq: seqOrNull("runFailureSeq"),
     cancelled: flag("cancelled"),
     waits: WaitsState.fromJSON(raw["waits"]),
+    background: BackgroundState.fromJSON(raw["background"]),
   };
 }
 
@@ -304,7 +312,7 @@ export function runScanFromJson(text: string): RunScan {
  * stops and resumes: a start or a wake puts its node in flight (a node already in flight keeps its
  * place), a wait takes it out, an outcome settles it, a stop is remembered until the next resume,
  * and a resume counts the attempts no stop covers (`addCrashedAttempts`) and retries every node in
- * flight. Every record is folded into `scan.waits` too.
+ * flight. Every record is folded into `scan.waits` and `scan.background` too.
  */
 export function foldRunScan(scan: RunScan, envelope: { readonly seq: number; readonly record: RunRecord }): void {
   const { seq, record } = envelope;
@@ -316,6 +324,7 @@ export function foldRunScan(scan: RunScan, envelope: { readonly seq: number; rea
     scan.inFlight = scan.inFlight.filter(([id]) => !id.startsWith(`${scope}/`));
   };
   applyWaitsRecord(scan.waits, envelope);
+  applyBackgroundRecord(scan.background, envelope);
   if (record instanceof NodeStartedRecord || record instanceof NodeWokenRecord) {
     const entry = scan.inFlight.find(([id]) => id === record.nodeId);
     if (entry === undefined) scan.inFlight.push([record.nodeId, seq]);

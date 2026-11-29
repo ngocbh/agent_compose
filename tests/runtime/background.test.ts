@@ -22,7 +22,7 @@ import {
 import type { JsonObject } from "../../src/typesys/json.ts";
 import { builtinType } from "../../src/typesys/types.ts";
 import { inboxType, Type, ValueKind } from "../../src/typesys/values.ts";
-import { ranToEnd, replayLog, yieldIntoLog } from "../helpers/background_flows.ts";
+import { BRANCH, CALL, ranToEnd, replayLog, UNREACHABLE, withChat, yieldIntoLog } from "../helpers/background_flows.ts";
 import { FINGERPRINT, FIXED_AT, FuncNode, requiredEndFlow, RUN_ID, startData, userText } from "../helpers/run_state_fixtures.ts";
 import { paramFlow, started } from "../helpers/waits_fixtures.ts";
 
@@ -186,56 +186,6 @@ test("a committed yield opens its handle, and a second yield for it is refused",
   expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toThrow(`call '${H}' already moved to the background`);
 });
 
-/** An agent `chat` that calls `build` with `background_tools`, steer inbox `m`, followed by `rest` (each line indented two spaces). */
-const withChat = (id: string, input: string, rest: string, output: string) => `
-id: ${id}
-name: ${id}
-llm_config: {provider: openai, model: test-model}
-input:
-  m: !Inbox(Message)
-${input}nodes:
-  chat:
-    kind: agent
-    prompt: build it
-    tools: [build]
-    steer_inbox: \${input.m}
-    background_tools: true
-    output: !str
-${rest}output: ${output}
-`;
-
-/** END reads `chat`; `side` reads it too and sleeps a second, so END succeeds while `side` still runs or waits. */
-const BRANCH = withChat(
-  "branch",
-  "",
-  `  side:
-    kind: call
-    call: sleep
-    depends_on: [chat]
-    input:
-      for: 1s
-`,
-  "${chat.output}",
-);
-
-/** After `chat`, a case whose only branch isn't taken proves END unreachable. */
-const UNREACHABLE = withChat(
-  "unreachable",
-  "  score: !float\n",
-  `  gate:
-    kind: case
-    depends_on: [chat]
-    cases:
-      - when: "input.score >= 1.0"
-        then: selected
-  selected:
-    kind: code
-    code: return "selected"
-    output: !str
-`,
-  "${selected.output}",
-);
-
 /** After `chat`, a code node that throws. */
 const FAILING = withChat(
   "failing",
@@ -247,9 +197,6 @@ const FAILING = withChat(
 `,
   "${chat.output}",
 );
-
-/** The handle of `chat`'s one call. */
-const CALL = "r/chat/1/0";
 
 /** The seq of the first record of `log` that `test` matches. */
 function seqOf(log: string, test: (envelope: RecordEnvelope) => boolean): number {
