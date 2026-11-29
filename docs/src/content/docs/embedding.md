@@ -12,7 +12,7 @@ runs on disk, move messages and answers into them, and watch what they do. Insta
 | Import | What it's for |
 |---|---|
 | `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`; `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
-| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
+| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
 | `@ngocbh/yian/tools` | Tools without the run API: `registerTool`, `registeredTools`, `invokeTool`, `mcpServer` and the `Mcp*` errors, `pending`, `isPending`, the ask handler types `AskHandler` and `AskRequest`, and the `beforeToolCall` types |
 | `@ngocbh/yian/skills` | `loadSkills`, `loadSkillDir`, `defaultSkillRoots`, `Skill`, `SkillError` |
 | `@ngocbh/yian/platform` | yian's file lock and SQLite wrapper, for hosts that lock files the same way: `lockFile`, `waitForLock`, `isLocked`, `FileLockError`, `openSqlite`, `sqliteErrorCode`; and `syncFolder`, which makes a folder's new entries durable |
@@ -142,6 +142,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
+| `background` | none | `{people, reserved}`: the names a background call's label may not read as (default `["the user"]`), and label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)). `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -882,6 +883,14 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
     },
   });
   ```
+- **Background calls.** `background: {wait, maxWait, timeLimit, label, onYield}`, each
+  optional, lets an agent with [`background_tools: true`](/agents/#background-calls) move the
+  tool's calls to the background. The numbers are seconds: `wait` 0 or more, `maxWait` above 0
+  and at least `wait`, and `timeLimit` above 0 and at least both, or `null` for none. `label` is
+  non-empty text and `onYield` a function. `tool()` throws for any other option or value. A
+  number left out takes its `YIAN_BACKGROUND_*` setting (see [Reference](/reference/#all-defaults-and-limits)),
+  and `run_started` records each granted tool's resolved values, so a resume whose tool's
+  `background:` differs is refused. In this version every call runs to its end.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a
   `tools` entry and its tools become one group. `concurrencySafe: true` (or a list of tool names)

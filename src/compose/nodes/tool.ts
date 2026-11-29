@@ -27,6 +27,7 @@ import { parseQuestions, QuestionSpecError } from "../../nodes/tool/questions.ts
 import { memoryKey } from "../../nodes/base.ts";
 import { ToolNode } from "../../nodes/tool/node.ts";
 import { LOAD_SKILL } from "../../skills/tool.ts";
+import { BACKGROUND_TOOL_NAMES } from "../../tools/background.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "../../tools/context.ts";
 import { visibleToolName } from "../../tools/grants.ts";
 import { splitModuleRef, type ToolModuleRef } from "../../tools/modules.ts";
@@ -377,9 +378,10 @@ export class ToolDescriptor extends NodeDescriptor {
     // A group's tool showing as a built-in's name is refused at build, which knows whether the
     // group is a memory input, whose fix is to rename the input.
     const toolId = visibleToolName(ref.group, ref.name);
-    if (toolId === LOAD_SKILL && ref.group === null) {
+    // `load_skill` and the background built-ins are an agent's: no host tool may take their names.
+    if ((toolId === LOAD_SKILL || BACKGROUND_TOOL_NAMES.has(toolId)) && ref.group === null) {
       throw diagnostics.error(
-        `${wording.node()}: \`${wording.written(LOAD_SKILL)}\`: \`${LOAD_SKILL}\` is reserved by yian`,
+        `${wording.node()}: \`${wording.written(toolId)}\`: \`${toolId}\` is reserved by yian`,
         { range: rangeOf("call") },
       );
     }

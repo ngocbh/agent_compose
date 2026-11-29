@@ -232,7 +232,7 @@ test("a reserved server name is an error naming the file", () => {
 
   expect(error.message).toBe(
     `${second}: server 'ask_user': the name is reserved (a registered tool or a yian built-in: take,` +
-      " sleep, ask, ask_user, load_skill); rename the server",
+      " sleep, ask, ask_user, load_skill, background_list, background_wait, background_cancel); rename the server",
   );
 });
 

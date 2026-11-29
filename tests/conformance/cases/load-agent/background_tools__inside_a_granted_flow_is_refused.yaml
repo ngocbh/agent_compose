@@ -1,0 +1,34 @@
+# A flow granted as a tool can't take an inbox, so an agent in it has none for a background
+# call's notes: `background_tools: true` there is refused by name, before the inbox input is.
+kind: load
+flow: |
+  id: outer
+  name: outer
+  defs:
+    inner:
+      description: Work in the background.
+      input:
+        m: !Inbox(Message)
+      nodes:
+        work:
+          kind: agent
+          prompt: work
+          steer_inbox: ${input.m}
+          background_tools: true
+          output: !Optional(str)
+      output: ${work.output}
+  nodes:
+    helper:
+      kind: agent
+      prompt: Help.
+      tools: [inner]
+      output: !Optional(str)
+  output: ${helper.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "node 'helper': flow `inner` has an agent with background_tools, which isn't allowed in a flow granted as a tool"
+      frames:
+      - label: flow.yaml
+        range: [20, 12, 20, 19]

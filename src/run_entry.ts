@@ -60,6 +60,7 @@ export {
   type AgentToolOutcome,
   type AgentToolResult,
   type AskQuestion,
+  type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
   checkConversation,

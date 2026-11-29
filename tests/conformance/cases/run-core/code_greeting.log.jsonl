@@ -1,14 +1,14 @@
-{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"id: code-greeting\nname: code_greeting\ninput:\n  name: !str\nnodes:\n  greet:\n    kind: code\n    input:\n      name: ${input.name}\n    output: !str\n    code: |\n      return \"hi \" + inputs.name\noutput: ${greet.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"52af1b7465f27e8a557d28c2db74ea795bfad765a5651e432010515704a0c72a","num_workers":0,"skills":{},"start_wiring_override":{"name":"${input.name}"},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":40,"seq":0}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":40,"seq":1}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":40,"seq":2}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":40,"seq":3}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"name":"Ada"}},"run_id":"r1","schema":40,"seq":4}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":40,"seq":5}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"name":"Ada"}},"run_id":"r1","schema":40,"seq":6}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":40,"seq":7}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"greet"},"run_id":"r1","schema":40,"seq":8}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"greet","kind":"str","node_id":"greet","value":"hi Ada"},"run_id":"r1","schema":40,"seq":9}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":9,"messages":null,"node_id":"greet"},"run_id":"r1","schema":40,"seq":10}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":40,"seq":11}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"hi Ada"},"run_id":"r1","schema":40,"seq":12}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":12,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":40,"seq":13}
+{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"id: code-greeting\nname: code_greeting\ninput:\n  name: !str\nnodes:\n  greet:\n    kind: code\n    input:\n      name: ${input.name}\n    output: !str\n    code: |\n      return \"hi \" + inputs.name\noutput: ${greet.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"52af1b7465f27e8a557d28c2db74ea795bfad765a5651e432010515704a0c72a","num_workers":0,"skills":{},"start_wiring_override":{"name":"${input.name}"},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":41,"seq":0}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":1}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":41,"seq":2}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":3}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"name":"Ada"}},"run_id":"r1","schema":41,"seq":4}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":41,"seq":5}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"name":"Ada"}},"run_id":"r1","schema":41,"seq":6}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":41,"seq":7}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"greet"},"run_id":"r1","schema":41,"seq":8}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"greet","kind":"str","node_id":"greet","value":"hi Ada"},"run_id":"r1","schema":41,"seq":9}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":9,"messages":null,"node_id":"greet"},"run_id":"r1","schema":41,"seq":10}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":41,"seq":11}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"hi Ada"},"run_id":"r1","schema":41,"seq":12}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":12,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":41,"seq":13}

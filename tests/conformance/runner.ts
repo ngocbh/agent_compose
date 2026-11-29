@@ -99,6 +99,7 @@ import {
   replayRunLog,
   type AdvanceOptions,
   advance,
+  type BackgroundRunOptions,
   close,
   complete,
   interrupt,
@@ -138,6 +139,7 @@ import {
   ToolCheckError,
   TransientToolError,
 } from "../../src/tools/errors.ts";
+import type { BackgroundOptions } from "../../src/tools/background.ts";
 import { type FunctionTool, tool } from "../../src/tools/function_tools.ts";
 import { visibleToolName } from "../../src/tools/grants.ts";
 import type { AskRequest, AskTool, ToolEntry } from "../../src/tools/registry.ts";
@@ -238,7 +240,8 @@ const RESUME_KEYS: ReadonlySet<string> = new Set(["num_workers", "api_key", "hea
 // Host keys the format reserves and this runner doesn't support yet.
 const RESERVED_HOST_KEYS: readonly string[] = ["skills"];
 const HOST_KEYS: ReadonlySet<string> = new Set([
-  "tools", "human", "jitter", "models", "stop", "sends", "memory", "gate", "resumable_tools", ...RESERVED_HOST_KEYS,
+  "tools", "human", "jitter", "models", "stop", "sends", "memory", "gate", "resumable_tools", "background",
+  ...RESERVED_HOST_KEYS,
 ]);
 const RESUME_HOST_KEYS: ReadonlySet<string> = new Set([...HOST_KEYS, "crash_after_record"]);
 /** The `[section, key]` pairs a case may not use yet: it fails before it is set up. */
@@ -652,11 +655,19 @@ function completion(item: Case): CompleteResult {
 
 /** Throw unless `entry`, the stub tool at `where`, uses only the format's keys and scripts. */
 function checkStub(where: string, entry: Value | undefined): void {
-  const toolKeys = new Set(["parameters", "description", "concurrency_safe", "resumable", "results", "pending"]);
+  const toolKeys = new Set(["parameters", "description", "concurrency_safe", "resumable", "background", "results", "pending"]);
   const tool = keys(where, entry, toolKeys, { required: ["parameters"] });
   for (const flag of ["concurrency_safe", "resumable"]) {
     if (Object.hasOwn(tool, flag) && typeof tool[flag] !== "boolean") {
       throw new Error(`\`${where}.${flag}\` must be a boolean`);
+    }
+  }
+  if (Object.hasOwn(tool, "background")) {
+    const background = keys(`${where}.background`, tool["background"], new Set(["wait", "max_wait", "time_limit", "label"]));
+    for (const [key, value] of Object.entries(background)) {
+      const seconds = typeof value === "bigint" || typeof value === "number";
+      const fits = key === "label" ? typeof value === "string" : seconds || (key === "time_limit" && value === null);
+      if (!fits) throw new Error(`\`${where}.background.${key}\` must be ${key === "label" ? "text" : "seconds"}`);
     }
   }
   const waits = Object.hasOwn(tool, "pending");
@@ -848,6 +859,7 @@ function checkHost(value: Value | undefined, kind: Kind): void {
   if (!Array.isArray(resumable) || resumable.some((name) => typeof name !== "string")) {
     throw new Error("`host.resumable_tools` must be a list of tool names");
   }
+  if (Object.hasOwn(host, "background")) keys("host.background", host["background"], new Set(["people", "reserved"]));
   const human = mapping("host.human", get(host, "human", {}));
   if (Object.values(human).some((answers) => !Array.isArray(answers))) {
     throw new Error("`host.human` maps node ids to lists of answers");
@@ -2292,6 +2304,8 @@ interface Host {
   runs: { callId: string; sequence: number }[];
   /** With `host.gate`, the run's `beforeToolCall` hook; else `null`. */
   gate: BeforeToolCall | null;
+  /** `host.background`, the run's background options; else `null`. */
+  background: BackgroundRunOptions | null;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
   resumeGate: BeforeToolCall | null;
   /** Each call the hook was asked about, in order, as `{tool, call_id, node, source, arguments, attempt, scopes}`. */
@@ -2455,7 +2469,8 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
     const description = get(stub, "description", "") as string;
     const isConcurrencySafe = stub["concurrency_safe"] === true ? () => true : null;
     const parameters = stub["parameters"] as JsonObject;
-    return tool({ name, description, parameters, execute, isConcurrencySafe, resumable });
+    const background = stubBackground(stub["background"]);
+    return tool({ name, description, parameters, execute, isConcurrencySafe, resumable, background });
   };
   const tools: [string, ToolEntry][] = [];
   // Each group's stub tools by `<group>.<tool>`, which a later `same_as` reuses.
@@ -2582,8 +2597,19 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   };
   return {
     tools: Object.fromEntries(tools), random, models, inbox, stop, calls, runs, gate, resumeGate, gateCalls, taken, putBack, crashed,
-    check, sent, release: releaseLocks,
+    check, sent, release: releaseLocks, background: get(spec, "background", null) as BackgroundRunOptions | null,
   };
+}
+
+/** A stub's `background` as `tool()` takes it, its keys camelCased and its ints numbers; `null` for none. */
+function stubBackground(value: Value | undefined): BackgroundOptions | null {
+  if (value === undefined) return null;
+  const seconds = (given: Value | undefined) => (typeof given === "bigint" ? Number(given) : (given as number | null));
+  const fields: [keyof BackgroundOptions, string][] = [["wait", "wait"], ["maxWait", "max_wait"], ["timeLimit", "time_limit"]];
+  const options: Record<string, unknown> = {};
+  for (const [key, written] of fields) if (Object.hasOwn(value as Case, written)) options[key] = seconds((value as Case)[written]);
+  if (Object.hasOwn(value as Case, "label")) options["label"] = (value as Case)["label"];
+  return options as BackgroundOptions;
 }
 
 /** Return the decision the `host.gate` entry `entry` gives; a `throw` entry throws its text. */
@@ -2926,7 +2952,7 @@ async function cutFirstRun(
 function runHooks(
   log: string,
   env: Env,
-  { tools, random, models, gate, inbox }: Host,
+  { tools, random, models, gate, inbox, background }: Host,
   start: number,
   events: RunEvent[] = [],
   chunks: StreamChunk[] = [],
@@ -2948,6 +2974,7 @@ function runHooks(
       chunks.push(chunk);
     },
     beforeToolCall: gate,
+    background,
   };
 }
 

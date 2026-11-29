@@ -12,7 +12,8 @@
  * tool given as a name, description, JSON Schema and `execute`, with optional Standard Schema
  * validators and an output JSON Schema) and `tool()`, which builds one from a Standard Schema
  * validator or a raw JSON Schema, and `ToolOptions`, the type of `tool()`'s options, beside the
- * `JsonObject` type its schemas take. `tools/errors` holds
+ * `JsonObject` type its schemas take. `tools/background` holds `BackgroundOptions`, the type of a
+ * tool's `background:` option, and `YieldInfo`, what its `onYield` hook gives. `tools/errors` holds
  * `ReportedToolError`, which a tool throws for a failure an AGENT's model reads as the call's
  * result, `PermanentToolError` and `TransientToolError`, which a tool throws to stop or steer a
  * TOOL node's retries, and `ToolCheckError`, thrown when a check yian runs on a call fails; yian
@@ -28,6 +29,7 @@
  * `llm/auth`, `llm/body` and `llm/errors` (for MCP servers) and the skills leaf (`skills/tool`).
  */
 
+export type { BackgroundOptions, YieldInfo } from "./background.ts";
 export { ASK, isPending, pending, type PendingMarker, SLEEP, TAKE, ToolContext } from "./context.ts";
 export {
   isPermanentToolError,

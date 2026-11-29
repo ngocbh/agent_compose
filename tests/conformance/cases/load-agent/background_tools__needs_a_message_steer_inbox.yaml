@@ -1,0 +1,24 @@
+# A background call's notes are `Message`s, so `background_tools: true` needs a steer inbox whose
+# events can be one: an `Inbox(str)` would refuse every note.
+kind: load
+flow: |
+  id: bg
+  name: bg
+  input:
+    notes: !Inbox(str)
+  nodes:
+    chat:
+      kind: agent
+      prompt: go
+      steer_inbox: ${input.notes}
+      background_tools: true
+      output: !Optional(str)
+  output: ${chat.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "node 'chat' (kind=agent): background_tools needs a steer_inbox whose events can be a Message, such as `Inbox(Message)`"
+      frames:
+      - label: flow.yaml
+        range: [10, 23, 10, 27]

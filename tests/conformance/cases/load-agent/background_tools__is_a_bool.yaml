@@ -1,0 +1,23 @@
+# `background_tools:` is true or false; the default is false.
+kind: load
+flow: |
+  id: bg
+  name: bg
+  input:
+    notes: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      prompt: go
+      steer_inbox: ${input.notes}
+      background_tools: "yes"
+      output: !Optional(str)
+  output: ${chat.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "node 'chat' (kind=agent): `background_tools:` must be true or false"
+      frames:
+      - label: flow.yaml
+        range: [10, 23, 10, 28]

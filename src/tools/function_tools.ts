@@ -6,8 +6,8 @@
  * validator (zod, valibot, ArkType, ...) or a raw JSON Schema; yian imports no validator library.
  * `stringArguments` and `stringArg` declare and read a tool's string arguments.
  *
- * Knows about: `tools/context`, `tools/errors`, `tools/gate` (its text check), `llm/messages` (the
- * JSON check), typesys and diagnostics.
+ * Knows about: `tools/background` (its options' check), `tools/context`, `tools/errors`, `tools/gate`
+ * (its text check), `llm/messages` (the JSON check), typesys and diagnostics.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -15,6 +15,7 @@ import { checkJsonValue, MessageFormatError } from "../llm/messages.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
+import { type BackgroundOptions, checkBackgroundOptions, type ToolBackground } from "./background.ts";
 import type { ToolContext } from "./context.ts";
 import { ReportedToolError } from "./errors.ts";
 import { checkGateText } from "./gate.ts";
@@ -73,6 +74,7 @@ export interface ToolOptions<
   resumable?: boolean;
   gateTarget?: ((args: ArgsOf<P>, ctx: ToolContext<any>) => JsonObject | null) | null;
   refuseUngated?: string | null;
+  background?: BackgroundOptions | null;
 }
 
 /**
@@ -87,9 +89,11 @@ export interface ToolOptions<
  *   `outputJsonSchema` is not a plain object or not JSON, `parametersValidator` or
  *   `outputValidator` is not a Standard Schema v1 validator, `execute` is not a function,
  *   `isConcurrencySafe` or `gateTarget` is neither a function nor `null`, `resumable` is not a
- *   boolean, or `refuseUngated` is neither a string nor `null`.
- * @throws {RangeError} `name` is empty, `parametersJsonSchema`'s `type` is not `"object"`, or
- *   `refuseUngated` is empty, has a lone surrogate or is over `GATE_TEXT_MAX_BYTES`.
+ *   boolean, `refuseUngated` is neither a string nor `null`, or `background` is not an object of
+ *   known options with fields of the right types.
+ * @throws {RangeError} `name` is empty, `parametersJsonSchema`'s `type` is not `"object"`,
+ *   `refuseUngated` is empty, has a lone surrogate or is over `GATE_TEXT_MAX_BYTES`, or a
+ *   `background` field is out of range (`checkBackgroundOptions`).
  *
  * @example
  * const echo = new FunctionTool({
@@ -149,6 +153,11 @@ export class FunctionTool {
    * TOOL node's call, which nothing checks, fails. `null` when none was given.
    */
   readonly refuseUngated: string | null;
+  /**
+   * Lets an agent with `background_tools: true` move a call to the background; `null` for a tool
+   * whose calls always end in the foreground.
+   */
+  readonly background: ToolBackground | null;
 
   /** Check the fields and build a frozen tool. */
   constructor(options: {
@@ -163,6 +172,7 @@ export class FunctionTool {
     resumable?: boolean;
     gateTarget?: ((args: Record<string, unknown>, ctx: ToolContext<any>) => JsonObject | null) | null;
     refuseUngated?: string | null;
+    background?: BackgroundOptions | ToolBackground | null;
   }) {
     const { name, description, parametersJsonSchema, execute, isConcurrencySafe } = options;
     const { parametersValidator, outputJsonSchema, outputValidator, resumable, gateTarget, refuseUngated } = options;
@@ -214,6 +224,7 @@ export class FunctionTool {
       throw new YianTypeError(`${prefix} gateTarget must be a function, got ${jsTypeName(gateTarget)}`);
     }
     if (refuseUngated !== undefined && refuseUngated !== null) checkGateText(refuseUngated, `${prefix} refuseUngated`);
+    const background = checkBackgroundOptions(options.background, prefix);
     this.name = name;
     this.description = description;
     this.parametersJsonSchema = schema;
@@ -225,6 +236,7 @@ export class FunctionTool {
     this.resumable = resumable ?? false;
     this.gateTarget = gateTarget ?? null;
     this.refuseUngated = refuseUngated ?? null;
+    this.background = background;
     Object.freeze(this);
   }
 }
@@ -247,6 +259,7 @@ export function withExecute(original: FunctionTool, execute: FunctionTool["execu
     resumable: original.resumable,
     gateTarget: original.gateTarget,
     refuseUngated: original.refuseUngated,
+    background: original.background ?? null,
     execute,
   });
 }
@@ -319,7 +332,7 @@ export function tool<
   P extends StandardSchemaV1 | JsonObject,
   O extends StandardSchemaV1 | JsonObject | undefined = undefined,
 >(options: ToolOptions<P, O>): FunctionTool {
-  const { name, description, execute, isConcurrencySafe, resumable, gateTarget, refuseUngated } = options;
+  const { name, description, execute, isConcurrencySafe, resumable, gateTarget, refuseUngated, background } = options;
   // `String`: the prefix must not throw on a non-string name; `FunctionTool` reports a bad name
   // when nothing fails first.
   const prefix = `tool ${reprText(String(name))}`;
@@ -344,6 +357,7 @@ export function tool<
     resumable,
     gateTarget: gateTarget as FunctionTool["gateTarget"] | undefined,
     refuseUngated,
+    background,
   });
 }
 

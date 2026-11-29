@@ -692,13 +692,13 @@ function sourcedRunStarted(): RunStartedRecord {
       },
     },
     skills: { s: { description: "d", instructions: "i" } },
-    tools: { t: { name: "t", description: "d", parameters: { type: "object" }, resumable: true } },
+    tools: { t: { name: "t", description: "d", parameters: { type: "object" }, resumable: true, background: null } },
     toolGroups: { g: ["t"] },
     // A list, so an integer-like name keeps its place.
     toolModules: {
       "tools/crm.ts": [
-        { name: "b", description: "d", parameters: { type: "object" }, resumable: false },
-        { name: "1", description: "d", parameters: { type: "object" }, resumable: true },
+        { name: "b", description: "d", parameters: { type: "object" }, resumable: false, background: null },
+        { name: "1", description: "d", parameters: { type: "object" }, resumable: true, background: null },
       ],
     },
     yianVersion: "0.0.0",
@@ -777,6 +777,19 @@ test.each<[string, () => unknown, (string | number)[]]>([
 });
 
 const RUN_STARTED_WIRE = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 0, roundTripRunStarted()));
+
+test("run_started records each tool's background and reads it back", () => {
+  const background = { wait_s: 5, max_wait_s: 120, time_limit_s: null, label: "build", on_yield: true };
+  const build = { name: "build", description: "Build.", parameters: { type: "object" }, resumable: false, background };
+  const record = runStarted({ tools: { build } });
+  const decoded = decodeRecord(encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r1", 0, record))).record as RunStartedRecord;
+  expect(decoded.tools["build"]!.background).toEqual(background);
+  expect(runStarted({ tools: { build: { ...build, background: null } } }).tools["build"]!.background).toBeNull();
+  expect(() => runStarted({ tools: { build: { ...build, background: { ...background, wait_s: -1 } } } })).toThrow(RangeError);
+  expect(() => runStarted({ tools: { build: { ...build, background: { ...background, wait_s: 200 } } } })).toThrow(
+    "wait_s 200 is over max_wait_s 120",
+  );
+});
 
 test.each<[string, (payload: Record<string, unknown>) => void, new (...args: never[]) => Error, string]>([
   [
@@ -878,27 +891,42 @@ test.each<[string, (payload: Record<string, unknown>) => void, new (...args: nev
   ],
   [
     "a tool missing its name",
-    (payload) => (payload["tools"] = { t: { description: "d", parameters: {}, resumable: false } }),
+    (payload) => (payload["tools"] = { t: { description: "d", parameters: {}, resumable: false, background: null } }),
     RangeError,
     `invalid run_started payload tools['t'] fields; missing=["name"], extra=[]`,
   ],
   [
     "a tool missing its resumable flag",
-    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: {} } }),
+    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: {}, background: null } }),
     RangeError,
     `invalid run_started payload tools['t'] fields; missing=["resumable"], extra=[]`,
   ],
   [
     "a tool whose parameters aren't an object",
-    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: [], resumable: false } }),
+    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: [], resumable: false, background: null } }),
     TypeError,
     "RunStarted tools['t'] parameters must be an object",
   ],
   [
     "a tool whose resumable flag isn't a boolean",
-    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: {}, resumable: 1n } }),
+    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: {}, resumable: 1n, background: null } }),
     TypeError,
     "RunStarted tools['t'] resumable must be a boolean",
+  ],
+  [
+    "a tool missing its background",
+    (payload) => (payload["tools"] = { t: { name: "t", description: "d", parameters: {}, resumable: false } }),
+    RangeError,
+    `invalid run_started payload tools['t'] fields; missing=["background"], extra=[]`,
+  ],
+  [
+    "a tool whose background misses a field",
+    (payload) => {
+      const background = { wait_s: 5, max_wait_s: 120, time_limit_s: null, label: null };
+      payload["tools"] = { t: { name: "t", description: "d", parameters: {}, resumable: false, background } };
+    },
+    RangeError,
+    `invalid RunStarted tools['t'] background fields; missing=["on_yield"], extra=[]`,
   ],
   [
     "a tool group that isn't a list of names",
@@ -932,14 +960,14 @@ test.each<[string, (payload: Record<string, unknown>) => void, new (...args: nev
   ],
   [
     "a tool module's tool missing its resumable flag",
-    (payload) => (payload["tool_modules"] = { "crm.ts": [{ name: "t", description: "d", parameters: {} }] }),
+    (payload) => (payload["tool_modules"] = { "crm.ts": [{ name: "t", description: "d", parameters: {}, background: null }] }),
     RangeError,
     `invalid run_started payload tool_modules['crm.ts'] item fields; missing=["resumable"], extra=[]`,
   ],
   [
     "a tool module listing a tool twice",
     (payload) => {
-      const tool = { name: "t", description: "d", parameters: {}, resumable: false };
+      const tool = { name: "t", description: "d", parameters: {}, resumable: false, background: null };
       payload["tool_modules"] = { "crm.ts": [tool, tool] };
     },
     RangeError,

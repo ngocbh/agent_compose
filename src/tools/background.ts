@@ -1,0 +1,209 @@
+/**
+ * Background tool calls: what a tool declares to let an agent's call to it keep running after
+ * the model's turn moves on, and the form a run records.
+ *
+ * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
+ * and diagnostics.
+ */
+
+import type { Defaults } from "../defaults.ts";
+import { getCloseMatches, reprText } from "../diagnostics.ts";
+import { labelRefusal, labelsAlike } from "../labels.ts";
+import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
+import { isRecord, jsTypeName } from "../typesys/values.ts";
+import type { ToolContext } from "./context.ts";
+import type { FunctionTool } from "./function_tools.ts";
+
+/** The built-in that lists an agent's background calls. */
+export const BACKGROUND_LIST = "background_list";
+/** The built-in that waits for one of an agent's background calls to end. */
+export const BACKGROUND_WAIT = "background_wait";
+/** The built-in that stops one of an agent's background calls. */
+export const BACKGROUND_CANCEL = "background_cancel";
+/** The background built-ins' names, which no host tool may take, whatever an agent sets. */
+export const BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set([BACKGROUND_LIST, BACKGROUND_WAIT, BACKGROUND_CANCEL]);
+
+/** What a tool's `onYield` hook gives when its call moves to the background. */
+export interface YieldInfo {
+  /** The call's label, in place of the declared one. */
+  readonly label?: string;
+  /** Text the model reads after yian's "still running", such as the output so far. */
+  readonly text?: string;
+}
+
+/**
+ * The `background:` option of a host tool: it lets an agent with `background_tools: true` move a
+ * call to the background. Each number is in seconds.
+ */
+export interface BackgroundOptions {
+  /** How long a call runs before it moves, when the call asks for no wait. */
+  wait?: number;
+  /** The longest wait a call may ask for. */
+  maxWait?: number;
+  /** The longest a call runs, from its start; `null` for no limit. */
+  timeLimit?: number | null;
+  /** The label the call's messages are signed with. */
+  label?: string;
+  /** Asked when a call moves, for its label and the text the model reads. */
+  onYield?: ((args: Record<string, unknown>, ctx: ToolContext<any>) => YieldInfo | PromiseLike<YieldInfo>) | null;
+}
+
+/** A tool's checked background options, frozen. An absent number is the setting's. */
+export type ToolBackground = Readonly<{
+  wait?: number;
+  maxWait?: number;
+  timeLimit?: number | null;
+  label: string | null;
+  onYield: NonNullable<BackgroundOptions["onYield"]> | null;
+}>;
+
+const OPTION_KEYS: readonly string[] = ["wait", "maxWait", "timeLimit", "label", "onYield"];
+
+/** Return `given` as seconds, finite and 0 or more (above 0 when `positive`); a TypeError or RangeError names `label`. */
+export function checkSeconds(given: unknown, label: string, positive: boolean): number {
+  if (typeof given !== "number") throw new YianTypeError(`${label} must be a number, got ${jsTypeName(given)}`);
+  if (!Number.isFinite(given) || given < 0 || (positive && given === 0)) {
+    throw new YianRangeError(`${label} must be ${positive ? "above 0" : "0 or more"}, got ${given}`);
+  }
+  return given;
+}
+
+/** The options this module checked, so a copy of a tool (`withExecute`) keeps them as they are. */
+const CHECKED = new WeakSet<ToolBackground>();
+
+/**
+ * Check a tool's `background:` option, and return it frozen, or `null` when it is absent.
+ *
+ * @throws {TypeError} The option isn't a plain object, has an unknown key, or a field has the
+ *   wrong type.
+ * @throws {RangeError} A number isn't finite, `wait` is negative, `maxWait` or `timeLimit` isn't
+ *   positive, `wait` is over `maxWait`, `timeLimit` is under `wait` or `maxWait`, or `label` is
+ *   empty.
+ */
+export function checkBackgroundOptions(value: unknown, prefix: string): ToolBackground | null {
+  if (value === undefined || value === null) return null;
+  if (CHECKED.has(value as ToolBackground)) return value as ToolBackground;
+  const head = `${prefix} background`;
+  if (!isRecord(value)) throw new YianTypeError(`${head} must be an object, got ${jsTypeName(value)}`);
+  const unknown = Object.keys(value).find((key) => !OPTION_KEYS.includes(key));
+  if (unknown !== undefined) {
+    const [close] = getCloseMatches(unknown, OPTION_KEYS, 1);
+    const hint = close === undefined ? "" : `; did you mean ${reprText(close)}?`;
+    throw new YianTypeError(`${prefix} has an unknown background option ${reprText(unknown)}${hint}`);
+  }
+  const seconds = (name: string, given: unknown, positive: boolean) =>
+    given === undefined ? undefined : checkSeconds(given, `${head} ${name}`, positive);
+  const wait = seconds("wait", value.wait, false);
+  const maxWait = seconds("maxWait", value.maxWait, true);
+  if (wait !== undefined && maxWait !== undefined && wait > maxWait) {
+    throw new YianRangeError(`${head} wait ${wait} is over its maxWait ${maxWait}`);
+  }
+  const timeLimit = value.timeLimit === null ? null : seconds("timeLimit", value.timeLimit, true);
+  // A call must not reach its limit while it still waits to move.
+  for (const [name, given] of [["maxWait", maxWait], ["wait", wait]] as const) {
+    if (typeof timeLimit === "number" && given !== undefined && timeLimit < given) {
+      throw new YianRangeError(`${head} timeLimit ${timeLimit} is under its ${name} ${given}`);
+    }
+  }
+  const { label = null, onYield = null } = value;
+  if (label !== null && typeof label !== "string") {
+    throw new YianTypeError(`${head} label must be a string, got ${jsTypeName(label)}`);
+  }
+  if (label === "") throw new YianRangeError(`${head} label must not be empty`);
+  if (onYield !== null && typeof onYield !== "function") {
+    throw new YianTypeError(`${head} onYield must be a function, got ${jsTypeName(onYield)}`);
+  }
+  const checked: ToolBackground = Object.freeze({
+    ...(wait === undefined ? {} : { wait }),
+    ...(maxWait === undefined ? {} : { maxWait }),
+    ...(timeLimit === undefined ? {} : { timeLimit }),
+    label,
+    onYield: onYield as ToolBackground["onYield"],
+  });
+  CHECKED.add(checked);
+  return checked;
+}
+
+/**
+ * A tool's background as a run records it, each number in seconds and resolved against the run's
+ * settings, so a resume compares what the run started with. A type, not an interface, so it is a
+ * `JsonObject` as recorded.
+ */
+export type RecordedBackground = {
+  /** How long a call runs before it moves, when it asks for no wait; never over `max_wait_s`. */
+  readonly wait_s: number;
+  /** The longest wait a call may ask for; never over `time_limit_s`. */
+  readonly max_wait_s: number;
+  /** The longest a call runs, from its start; `null` for no limit. */
+  readonly time_limit_s: number | null;
+  /** The declared label; `null` for the tool's name. */
+  readonly label: string | null;
+  /** Whether the tool has an `onYield` hook. */
+  readonly on_yield: boolean;
+};
+
+/**
+ * Return `tool`'s background with each unset number taken from `defaults`, or `null` for a tool
+ * that declares none. A time limit of -1 in the settings is none. The waits are clamped so a call
+ * never reaches its limit while it waits to move, and the default wait never passes the most a
+ * call may ask for.
+ */
+export function recordedBackground(tool: FunctionTool, defaults: Defaults): RecordedBackground | null {
+  // A tool built by an older copy of yian has no `background` field, and runs in the foreground.
+  const background = tool.background ?? null;
+  if (background === null) return null;
+  const setting = defaults.backgroundTimeLimitSeconds;
+  const limit = background.timeLimit !== undefined ? background.timeLimit : setting === -1 ? null : setting;
+  const most = background.maxWait ?? defaults.backgroundMaxWaitSeconds;
+  const maxWait = limit === null ? most : Math.min(most, limit);
+  return {
+    wait_s: Math.min(background.wait ?? defaults.backgroundWaitSeconds, maxWait),
+    max_wait_s: maxWait,
+    time_limit_s: limit,
+    label: background.label,
+    on_yield: background.onYield !== null,
+  };
+}
+
+/**
+ * Whom a run's background calls may not sign as: its `people`, and the label stems it keeps for
+ * some tools (`reserved`, by stem: the names, as the model sees them, of the tools that may take it).
+ */
+export interface BackgroundLabels {
+  readonly people: readonly string[];
+  readonly reserved: Readonly<Record<string, readonly string[]>>;
+}
+
+/** The people a run has when its host names none: the person `yian chat` and `yian run` sign as. */
+export const DEFAULT_PEOPLE: readonly string[] = Object.freeze(["the user"]);
+
+/** A trailing number, which a call's label carries: `shell 2`. */
+const NUMBERED = / \d+$/;
+
+/** Return `label` without its number: `shell` for `shell 3`, and `build` for `build`. */
+export function labelStem(label: string): string {
+  return label.replace(NUMBERED, "");
+}
+
+/**
+ * Return why tool `tool` (the name the model sees) can't sign its calls `label`, or `null` when it
+ * can: the label or its stem is refused alone (`labelRefusal`) or reads as one of `labels.people`,
+ * or the stem reads as a stem `labels.reserved` keeps for other tools.
+ */
+export function toolLabelRefusal(label: string, tool: string, labels: BackgroundLabels): string | null {
+  const stem = labelStem(label);
+  const head = `tool \`${tool}\`'s label \`${label}\``;
+  for (const text of new Set([label, stem])) {
+    const of = text === label ? head : `${head}, whose stem \`${stem}\``;
+    const refused = labelRefusal(text);
+    if (refused !== null) return `${of} ${refused.reason}`;
+    const person = labels.people.find((name) => labelsAlike(text, name) !== null);
+    if (person !== undefined) return `${of} reads as \`${person}\`, one of the people`;
+  }
+  for (const [reserved, tools] of Object.entries(labels.reserved)) {
+    if (labelsAlike(stem, reserved) === null || tools.includes(tool)) continue;
+    const owners = tools.length === 0 ? "" : ` for ${tools.join(", ")}`;
+    return `tool \`${tool}\`'s label stem \`${reserved}\` is reserved${owners}`;
+  }
+  return null;
+}

@@ -190,7 +190,8 @@ output:
   child-summarize}` loads `child-summarize.yaml` beside the flow). A ref is a path relative to the
   importing file, without the extension (only `.yaml` files are found); `@<version>` must equal
   the child's quoted `version:` text (`clean: ../common/clean@1`). A def or alias can't be named
-  `take`, `sleep`, `ask`, `ask_user` or `load_skill`.
+  `take`, `sleep`, `ask`, `ask_user`, `load_skill`, `background_list`, `background_wait` or
+  `background_cancel`.
 - **On a `call`, `map` or `loop` node or in a `call(...)`, a built-in, a module or memory input's
   tool, or a name the file doesn't define is a tool**, called with `input:` as its arguments:
   `call: sleep`, `{crm: lookup}`, `{lessons: append}`, or one of the run's tools (`search`,
@@ -266,6 +267,10 @@ output:
   the listed ones, each shown as `billing_<def>` and needing a `description:`. See
   [Flows as tools](https://yian.readthedocs.io/agents/#flows-as-tools). A tool module's alias
   grants its tools the same way (`crm`, `{crm: [lookup]}`), or one export by its alias.
+- **`background_tools: true` lets an agent's host tools that declare `background:` run in the
+  background.** It needs a `steer_inbox:` of `Inbox(Message)` (or another type a `Message` fits),
+  isn't allowed in a flow granted as a tool, and the run needs a log. See
+  [Background calls](https://yian.readthedocs.io/agents/#background-calls).
 - **An agent a host may interrupt needs an `Optional(...)` output.** An interrupted agent's
   output is null; with `str` or any other type it fails with `agent.interrupted`. This applies
   to every agent with `steer_inbox:`.

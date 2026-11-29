@@ -552,7 +552,7 @@ test("run_started records the tools and skills the AGENTs grant", async () => {
   const record = started(await runInto(flow, { tools: { t }, skills: skill(), models }, {}));
 
   expect(record.tools).toEqual({
-    t: { name: "t", description: "Look it up.", parameters: t.parametersJsonSchema, resumable: false },
+    t: { name: "t", description: "Look it up.", parameters: t.parametersJsonSchema, resumable: false, background: null },
   });
   expect(record.skills).toEqual({ s: { description: "Answer briefly.", instructions: "Be brief." } });
 });
@@ -562,7 +562,7 @@ test("run_started records each tool's resumable flag", async () => {
 
   const record = started(await runInto(await loadFlow(AGENT_FLOW), { tools: { t }, skills: skill(), models }, {}));
 
-  expect(record.tools["t"]).toEqual({ name: "t", description: "Look it up.", parameters: t.parametersJsonSchema, resumable: true });
+  expect(record.tools["t"]).toEqual({ name: "t", description: "Look it up.", parameters: t.parametersJsonSchema, resumable: true, background: null });
 });
 
 /** Run AGENT_FLOW with the agent's `tools:` line `line`, no skills, and the host tools `tools`; return its log. */

@@ -120,6 +120,7 @@ const KIND_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "variables",
     "skills",
     "steerRender",
+    "backgroundTools",
     "flowTools",
     "moduleTools",
   ],
@@ -785,6 +786,8 @@ function nodeManifest(node: Node, ctx: ManifestContext, path: string, topologyOn
       if (agent.systemPrompt !== null) manifest.system_prompt = authoredText(agent.systemPrompt);
       // Left out when unset so flows without a render keep their identity.
       if (agent.steerRender !== null) manifest.steer_render = agent.steerRender;
+      // Left out unless set, so flows that run every call to its end keep their identity.
+      if (agent.backgroundTools) manifest.background_tools = true;
       const tools: unknown = agent.tools;
       if (!isList(tools)) throw new YianTypeError(`${path}.tools: expected array, got ${typeName(tools)}`);
       manifest.llm_inherit = agent.llmInherit;

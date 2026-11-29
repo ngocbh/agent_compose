@@ -12,7 +12,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: 'node ''x'' (kind=agent): field ''when'' is not allowed (allowed: asserts, depends_on, env, input, kind, llm_config, node_name, output, prompt, retries, runs_after, skills, steer_inbox, system_prompt, tools, variables); to run a node only when a condition holds, route to it from a `case` node (`cases: [{when: ..., then: <node>}]`)'
+      message: 'node ''x'' (kind=agent): field ''when'' is not allowed (allowed: asserts, background_tools, depends_on, env, input, kind, llm_config, node_name, output, prompt, retries, runs_after, skills, steer_inbox, system_prompt, tools, variables); to run a node only when a condition holds, route to it from a `case` node (`cases: [{when: ..., then: <node>}]`)'
       frames:
       - label: flow.yaml
         range: [7, 11, 7, 22]

@@ -368,7 +368,7 @@ The file uses the `mcpServers` format other MCP clients use:
   as for a provider's `base_url`, so headers and tokens never cross the network in cleartext.
 - A key set to `null` counts as absent.
 - A server can't share a name with a registered tool or a built-in: `take`, `sleep`, `ask`,
-  `ask_user`, `load_skill`.
+  `ask_user`, `load_skill`, `background_list`, `background_wait`, `background_cancel`.
 - A server may share its name with one of its own tools, as a server keyed `fetch` that lists
   `fetch` does. `tools: [fetch]` then grants the whole server, `{fetch: [fetch]}` just the tool,
   and a TOOL node's `call: fetch` calls the tool.
@@ -522,6 +522,42 @@ A [library](/flows/#library-files) alias grants its defs, each shown as `<alias>
   error names the def.
 - A bare `quote` never names a library's def. A flow's own `defs:` are private, so
   `{clean: [trim]}` on a flow alias is a load error.
+
+### Background calls
+
+A host tool can declare `background:` (see [Embedding yian](/embedding/#tools-and-skills)): its
+calls may then keep running in the background. An agent lets its tools do so with
+`background_tools: true`:
+
+```yaml
+id: builder
+name: builder
+input:
+  m: !Inbox(Message)
+nodes:
+  worker:
+    kind: agent
+    steer_inbox: ${input.m}
+    background_tools: true
+    tools: [build]
+    prompt: Build the project.
+    output: !Optional(str)
+output: ${worker.output}
+```
+
+- `background_tools:` is `true` or `false`, the default. With `false`, every call runs to its end.
+- With `true`, the agent needs a `steer_inbox:` whose events can be a `Message`, such as
+  `Inbox(Message)`: a background call reports there. Without one, or with an
+  `Inbox(str)`, the flow doesn't load. Nor does an agent with `true` in a flow granted as a tool.
+- A run with such an agent needs a run log, and each of its granted tools that declares
+  `background:` signs with its label, else the name the model sees. The run throws a
+  `RangeError` before it starts when that label, or the part before its number, fails
+  `labelRefusal` or reads as one of the host's people or a label stem it keeps for other tools
+  (the [`background`](/embedding/#runflow-options) option).
+- yian reserves the names `background_list`, `background_wait` and `background_cancel`: no tool,
+  group's tool, library def or module tool may show under them.
+- In this version every call runs to its end; the declarations are checked and recorded with the
+  run.
 
 ## Skills
 

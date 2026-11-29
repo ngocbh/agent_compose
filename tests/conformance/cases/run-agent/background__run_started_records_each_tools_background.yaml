@@ -1,0 +1,141 @@
+# `build` declares `background:` and the agent sets `background_tools: true`. Calls don't move to
+# the background yet, so the call runs to its end and its value is the result. `run_started`
+# records the tool's background with the settings resolved: the declared waits, the default time
+# limit and the label (the golden log holds it). A serial run expecting `output`, so
+# `--crash-sweep` cuts it after every record: a cut call isn't resumable, so the resume closes it
+# `crashed`.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      steer_inbox: ${input.m}
+      background_tools: true
+      tools: [build]
+      system_prompt: Help.
+      prompt: Build it.
+      output: !Optional(str)
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 1, max_wait: 30, label: build}
+      parameters:
+        type: object
+        properties: {}
+      results:
+      - return: built
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: done}
+expect:
+  output: {status: succeeded, output: done}
+  tool_calls:
+    build:
+    - args: {}
+      call_id: r1/chat/1/0
+      attempt: 1
+      node: chat
+  trace:
+  - - run_started
+    - null
+    - effective_llm_by_static_path:
+        chat:
+          model: gpt-5.5
+          provider: openai
+          _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}
+      num_workers: 0
+  - - pool_commit
+    - __start__
+    - {key: system.now}
+  - - pool_commit
+    - __start__
+    - {key: system.run_id, value: r1}
+  - - pool_commit
+    - __start__
+    - {key: system.today}
+  - - pool_commit
+    - __start__
+    - value: {}
+  - [node_started, __start__]
+  - - pool_commit
+    - __start__
+    - value:
+        m: {inbox: m}
+  - - node_succeeded
+    - __start__
+    - {commit: 6}
+  - [node_started, chat]
+  - - node_step
+    - chat
+    - n: 1
+      step:
+        finish: null
+        kind: model_call
+        model: gpt-5.5
+        output:
+          format: yian.message.v1
+          parts:
+          - arguments: {}
+            id: c1
+            name: build
+            type: tool_call
+          role: assistant
+        purpose: chat
+        request_sha256: 719159601d8cd06e3627b8eca98a46a0fb6108afb8369be818f5f0df2ed10f08
+        response_id: null
+        usage: null
+  - - node_step
+    - chat
+    - n: 2
+      step: {call_id: c1, is_error: false, kind: tool_result, output: built}
+  - - node_step
+    - chat
+    - n: 3
+      step:
+        finish: null
+        kind: model_call
+        model: gpt-5.5
+        output:
+          format: yian.message.v1
+          parts:
+          - {text: done, type: text}
+          role: assistant
+        purpose: chat
+        request_sha256: 872f367b4e82999632e8b4e170f80e4ef6f72e9340fc700cadaa1e26d7b0b4ff
+        response_id: null
+        usage: null
+  - - pool_commit
+    - chat
+    - {value: done}
+  - - pool_commit
+    - chat
+    - key: chat.new_messages
+      steps: [9, 10, 11]
+  - - node_succeeded
+    - chat
+    - {commit: 12, messages: 13}
+  - [node_started, __end__]
+  - - pool_commit
+    - __end__
+    - {value: done}
+  - - node_succeeded
+    - __end__
+    - {commit: 16}

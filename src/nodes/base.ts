@@ -1379,6 +1379,14 @@ export abstract class Node {
   }
 
   /**
+   * Return whether a model inside this node may move a call of a granted tool that declares
+   * `background:` to the background (an AGENT's `background_tools:`). The base may not.
+   */
+  allowsBackgroundTools(): boolean {
+    return false;
+  }
+
+  /**
    * Return the tool modules whose tools this node grants a model or calls itself, each a `uses:`
    * alias of its file. The base has none.
    */

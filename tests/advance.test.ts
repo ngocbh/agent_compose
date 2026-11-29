@@ -38,8 +38,9 @@ import {
 import { commitPrepared, prepareRunCancelled } from "../src/runtime/state.ts";
 import { pending } from "../src/tools/context.ts";
 import { FunctionTool } from "../src/tools/function_tools.ts";
+import { chatLoop, freshLog as freshChatLog, slowTool } from "./helpers/background_flows.ts";
 import { completeByHand, gateTool, handClock } from "./helpers/inbox_fixtures.ts";
-import { crashAfter, graph, NO_ENV, rejected, serving, textReply } from "./helpers/run_state_fixtures.ts";
+import { crashAfter, graph, NO_ENV, rejected, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 import { YianTypeError } from "../src/typesys/errors.ts";
 
 const ROOT = mkdtempSync(join(tmpdir(), "advance-"));
@@ -557,4 +558,16 @@ test("a crashed run resumed without its host key is refused before anything is a
   expect(readFileSync(log).equals(before)).toBe(true);
   const resumed = await advance({ log, env: NO_ENV, apiKey: "sk-test", models: serving(new ScriptedModel([textReply("ok")])) });
   expect([resumed.status, resumed.output]).toEqual(["succeeded", "ok"]);
+});
+
+test("a resume refuses a tool whose background changed", async () => {
+  const flow = await loadFlow(chatLoop());
+  const log = freshChatLog();
+  const config = { provider: "openai", model: "test-model" };
+  const models = () => serving(new ScriptedModel([], config));
+  await runFlow(flow, {}, { log, env: NO_ENV, tools: { build: slowTool({ wait: 1 }).tool }, models: models() });
+  await send(log, "m", userText("go"), { env: NO_ENV });
+  await expect(advance({ log, env: NO_ENV, tools: { build: slowTool({ wait: 2 }).tool }, models: models() })).rejects.toThrow(
+    "resume refused: tools.build background differs from the recorded one",
+  );
 });

@@ -12,10 +12,14 @@
  *
  * Knows about: diagnostics, compose source and helpers, expr (span reading and the binder),
  *              llm_clients (config and provider blocks), nodes (agent and contracts), skills,
- *              tools (grants, reserved names and modules), typesys, defaults, and the callable
+ *              tools (grants, reserved names and modules), typesys, defaults, compile (a flow's
+ *              static children, a lone reference's path and type relations), and the callable
  *              resolver (`resolver.ts`), which bakes the flows an agent grants as tools.
  */
 
+import { type Flow, nodeChildren } from "../../compile/model.ts";
+import { directReferencePathParts } from "../../compile/output_contracts.ts";
+import { typeRelation } from "../../compile/validation.ts";
 import { type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
 import { current } from "../../defaults.ts";
 import { MISSING_ROOT } from "../../expr/expressions.ts";
@@ -61,7 +65,7 @@ import {
 import { splitModuleRef, type ToolModuleRef } from "../../tools/modules.ts";
 import { reservedShownError } from "../../tools/registry.ts";
 import { YianTypeError } from "../../typesys/errors.ts";
-import type { TypeRegistry } from "../../typesys/types.ts";
+import { builtinType, type TypeRegistry } from "../../typesys/types.ts";
 import {
   isInboxType,
   isList,
@@ -508,6 +512,13 @@ export function maxToolIterationsError(env: Readonly<Record<string, unknown>>): 
   return `\`env.max_tool_iterations\` must be a positive int or -1 (no cap), got ${valueRepr(value)}`;
 }
 
+/** Whether an AGENT of `flow`, or of a flow it calls, sets `background_tools: true`. */
+function hasBackgroundAgent(flow: Flow): boolean {
+  return [...flow.nodes.values()].some(
+    (node) => node.allowsBackgroundTools() || nodeChildren(node).some((child) => hasBackgroundAgent(child.flow)),
+  );
+}
+
 /** The roles a prompt list message may take; `system` is `system_prompt:`. */
 const PROMPT_ROLES: ReadonlySet<string> = new Set(["user", "assistant"]);
 
@@ -638,6 +649,7 @@ export interface AgentDescriptorFields extends NodeDescriptorFields {
   asserts?: readonly string[] | null;
   steerInbox?: string | null;
   steerRender?: string | null;
+  backgroundTools?: boolean;
   outputContractOverride?: ValueContract | null;
 }
 
@@ -663,6 +675,7 @@ export class AgentDescriptor extends NodeDescriptor {
     "retries",
     "asserts",
     "steer_inbox",
+    "background_tools",
   );
   static override readonly required = this.require();
   static override readonly bindingFields: readonly string[] = ["inputs"];
@@ -692,6 +705,8 @@ export class AgentDescriptor extends NodeDescriptor {
   readonly steerInbox: string | null;
   /** The `steer_inbox:` mapping's `render:` template over `${event}`; `null` when absent. */
   readonly steerRender: string | null;
+  /** Whether granted tools that declare `background:` may run in the background (`background_tools:`). */
+  readonly backgroundTools: boolean;
   /**
    * Never parsed from YAML: set only by the `adaptive_questions` desugar, for a synthesized AGENT
    * whose output type is built in code and has no type text; it overrides the declared `output:`.
@@ -718,6 +733,7 @@ export class AgentDescriptor extends NodeDescriptor {
     this.asserts = fields.asserts ?? [];
     this.steerInbox = fields.steerInbox ?? null;
     this.steerRender = fields.steerRender ?? null;
+    this.backgroundTools = fields.backgroundTools ?? false;
     this.outputContractOverride = fields.outputContractOverride ?? null;
   }
 
@@ -822,9 +838,9 @@ export class AgentDescriptor extends NodeDescriptor {
   }
 
   /**
-   * Check the `prompt:`, `system_prompt:`, `tools:`, `retries:`, `skills:` and `steer_inbox:`
-   * shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into its source and
-   * `steerRender`.
+   * Check the `prompt:`, `system_prompt:`, `tools:`, `retries:`, `skills:`, `steer_inbox:` and
+   * `background_tools:` shapes, store `retries` as a `number`, split a `steer_inbox:` mapping into
+   * its source and `steerRender`.
    *
    * @throws LoadError at the field for a bad shape or a lone surrogate in a prompt.
    */
@@ -905,6 +921,11 @@ export class AgentDescriptor extends NodeDescriptor {
         });
       }
     }
+    if (Object.hasOwn(fields, "backgroundTools") && typeof fields["backgroundTools"] !== "boolean") {
+      throw diagnostics.error(`node ${id} (kind=${this.kind}): \`background_tools:\` must be true or false`, {
+        range: rangeOf("background_tools"),
+      });
+    }
     super._validateFields(nodeId, fields, ranges, ownRange, diagnostics, cursor);
   }
 
@@ -940,6 +961,7 @@ export class AgentDescriptor extends NodeDescriptor {
       llmFieldRanges,
     );
     const steerInboxRange = this.fieldRanges.get(siteKey("field", "steer_inbox")) ?? this.range;
+    if (this.backgroundTools) this.checkBackgroundTools(ctx);
     const maxToolIterations = maxToolIterationsError(this.env);
     if (maxToolIterations !== null) {
       throw ctx.diagnostics.error(`node ${id}: ${maxToolIterations}`, {
@@ -985,6 +1007,7 @@ export class AgentDescriptor extends NodeDescriptor {
         skills: this.skills,
         steerInbox: this.steerInbox !== null,
         steerRender: this.steerRender,
+        backgroundTools: this.backgroundTools,
         memoryInputs,
         flowTools,
         moduleTools,
@@ -1054,6 +1077,26 @@ export class AgentDescriptor extends NodeDescriptor {
       fieldRanges.set(siteKey("field", STEER_INBOX_KEY), steerInboxRange);
     }
     return new BuildResult({ ...result, fieldRanges });
+  }
+
+  /**
+   * Check that `background_tools: true` has a steer inbox whose events can be a `Message`, since
+   * a background call's notes arrive there; else throw a LoadError at `background_tools:`.
+   */
+  private checkBackgroundTools(ctx: BuildContext): void {
+    const fail = (message: string) =>
+      ctx.diagnostics.error(`node ${reprText(this.id)} (kind=${this.kind}): ${message}`, {
+        range: this.fieldRanges.get(siteKey("field", "background_tools")) ?? this.range,
+      });
+    if (this.steerInbox === null) throw fail("background_tools needs a steer_inbox");
+    // A source that isn't a lone Inbox input reference is refused where references are checked.
+    const [root, name] = directReferencePathParts(this.steerInbox) ?? [];
+    const type = root === "input" && name !== undefined ? ctx.flowInputs.get(name) : undefined;
+    const element = isInboxType(type) ? type.element : undefined;
+    // `Any` is only narrower than a `Message` slot, so a type is refused only when no Message fits it.
+    if (element !== undefined && typeRelation(builtinType("Message")!, element) === "disjoint") {
+      throw fail("background_tools needs a steer_inbox whose events can be a Message, such as `Inbox(Message)`");
+    }
   }
 
   /**
@@ -1135,7 +1178,8 @@ export class AgentDescriptor extends NodeDescriptor {
    *
    * @param label How messages name the flow: ``flow `shout` `` or ``def `quote` of `billing` ``.
    * @param fix Where to add a missing description, for its message.
-   * @throws LoadError when the flow has no `description:`, or an input a model can't send.
+   * @throws LoadError when the flow has no `description:`, has an agent with `background_tools:
+   *   true`, or has an input a model can't send.
    */
   private flowTool(
     fail: (message: string, cause?: unknown) => LoadError,
@@ -1148,6 +1192,11 @@ export class AgentDescriptor extends NodeDescriptor {
     const description = child.description ?? null;
     if (description === null || description.trim() === "") {
       throw fail(`${label} is granted as a tool, so it needs a \`description:\`, which the model reads to choose it; ${fix}`);
+    }
+    // A granted flow takes no inbox, so its agents have none for a background call's notes; this
+    // comes before the input check, which would refuse the inbox without naming the field.
+    if (hasBackgroundAgent(child.compiled)) {
+      throw fail(`${label} has an agent with background_tools, which isn't allowed in a flow granted as a tool`);
     }
     const args: { name: string; type: Type; required: boolean }[] = [];
     for (const input of child.input) {

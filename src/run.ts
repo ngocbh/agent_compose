@@ -208,6 +208,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
+import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -252,6 +253,7 @@ import {
   canonicalTypeLabel,
   fromHost,
   isInboxType,
+  isList,
   isMemoryType,
   isRecord,
   listKindForElement,
@@ -796,6 +798,19 @@ export interface RunFlowOptions {
   random?: (() => number) | null;
   /** For tests: the model builder AGENT nodes use (default `defaultModelAccess(env)`). */
   models?: ModelAccess | null;
+  /** Whom the run's background tool calls may not sign as (`BackgroundRunOptions`); never recorded. */
+  background?: BackgroundRunOptions | null;
+}
+
+/**
+ * The host's options for the background calls of a run's agents with `background_tools: true`.
+ * Their labels are checked against them when a run starts or resumes.
+ */
+export interface BackgroundRunOptions {
+  /** The names the host signs people's messages with, which no label may read as (default `["the user"]`). */
+  people?: readonly string[] | null;
+  /** Label stems kept for the tools listed by the name the model sees, as `{shell: ["terminal_run"]}`. */
+  reserved?: Readonly<Record<string, readonly string[]>> | null;
 }
 
 /**
@@ -901,7 +916,7 @@ function checkStartOptions(options: RunFlowOptions): void {
 type DriveOptions = Pick<
   RunFlowOptions,
   | "tools" | "context" | "completesCalls" | "signal" | "live" | "onEvent" | "onStream" | "onConsole"
-  | "scheduler" | "random" | "models" | "beforeToolCall"
+  | "scheduler" | "random" | "models" | "beforeToolCall" | "background"
 >;
 
 /**
@@ -927,7 +942,8 @@ function refuseRemovedOptions(options: object, takesMemory = false): void {
  * @throws TypeError when `signal` isn't an `AbortSignal`, `live` isn't a `LiveChannel`, `onEvent`,
  *   `onStream` or `onConsole` isn't a function, `completesCalls` isn't a boolean, `scheduler` lacks
  *   `now` or `sleep`, `random` isn't a function, `models` lacks `env` or `createModel`, the
- *   `beforeToolCall` hook isn't a function or `null`, or a `tools` entry is malformed.
+ *   `beforeToolCall` hook isn't a function or `null`, a `tools` entry is malformed, or
+ *   `background` isn't as `backgroundLabels` reads it.
  * @throws RangeError when a `tools` key is reserved, or a server was opened by another run in
  *   progress, or a removed option is given (`memory` unless `takesMemory`).
  * @throws The signal's reason when it has aborted.
@@ -954,11 +970,67 @@ function checkDriveOptions(options: DriveOptions, takesMemory = false): [string,
   }
   if (random !== null && typeof random !== "function") throw new YianTypeError("random must be a function or null");
   requireModels(models);
+  backgroundLabels(options.background ?? null);
   signal?.throwIfAborted();
   const [otherTools, unopened] = splitRunServers(tools);
   // The other entries' errors come before anything is opened.
   new ToolSet(otherTools, { context });
   return unopened;
+}
+
+/**
+ * Return the host's `background` option with its defaults: the people `["the user"]` and no
+ * reserved stems.
+ *
+ * @throws TypeError when it isn't an object of `people` (a list of names) and `reserved` (an object
+ *   of lists of tool names), or `null`.
+ */
+function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabels {
+  if (options === null) return { people: DEFAULT_PEOPLE, reserved: {} };
+  const given: unknown = options;
+  if (!isRecord(given)) throw new YianTypeError("background must be an object or null");
+  const unknown = Object.keys(given).find((key) => key !== "people" && key !== "reserved");
+  if (unknown !== undefined) throw new YianTypeError(`background has an unknown option ${reprText(unknown)}`);
+  const names = (value: unknown): value is string[] => isList(value) && value.every((name) => typeof name === "string" && name);
+  const { people = null, reserved = null } = given;
+  if (people !== null && !names(people)) throw new YianTypeError("background.people must be a list of names");
+  if (reserved !== null && !isRecord(reserved)) throw new YianTypeError("background.reserved must be an object or null");
+  const stems = Object.entries(reserved ?? {}).map(([stem, tools]) => {
+    if (!names(tools)) throw new YianTypeError(`background.reserved[${reprText(stem)}] must be a list of tool names`);
+    return [stem, Object.freeze([...tools])] as const;
+  });
+  // `Object.fromEntries` defines own data properties, so a `__proto__` stem stays a key.
+  return { people: Object.freeze([...(people ?? DEFAULT_PEOPLE)]), reserved: Object.freeze(Object.fromEntries(stems)) };
+}
+
+/**
+ * Refuse a run with no durable log whose agents may move tool calls to the background, before
+ * anything is opened: nothing could deliver their calls after the segment.
+ *
+ * @throws RangeError naming the first such agent.
+ */
+function checkBackgroundLog(flow: CompiledFlow): void {
+  const [path] = staticNodes(flow).find(([, node]) => node.allowsBackgroundTools()) ?? [];
+  if (path !== undefined) throw new YianRangeError(`node ${reprText(path)}: background_tools needs a run log; pass runFlow a log`);
+}
+
+/**
+ * Refuse a run before anything is appended when a background agent's granted tool that declares
+ * `background:` would sign with a refused label: its own, else the name the model sees.
+ *
+ * @throws RangeError naming the tool.
+ */
+function checkBackgroundLabels(flow: CompiledFlow, tools: ToolSet, labels: BackgroundLabels): void {
+  for (const [, node] of staticNodes(flow)) {
+    if (!node.allowsBackgroundTools()) continue;
+    for (const granted of expandGrants(node.grantedTools(), tools.scopes())) {
+      const tool = tools.resolve([{ group: granted.group, name: granted.tool }])[0]!;
+      const background = tool.background ?? null;
+      if (background === null) continue;
+      const refusal = toolLabelRefusal(background.label ?? granted.visible, granted.visible, labels);
+      if (refusal !== null) throw new YianRangeError(refusal);
+    }
+  }
 }
 
 /**
@@ -1351,6 +1423,7 @@ async function startRun(
   let runHold: RunHold | null = null;
   let keep: () => IdleRun | null = () => null;
   try {
+    if (log === null) checkBackgroundLog(flow.compiled);
     runServers = await openRunServers(unopened, signal);
     runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal);
     const runTools = runToolSet(tools, { context, modules: runModules, completesCalls, gate });
@@ -1359,6 +1432,7 @@ async function startRun(
     checkMemoryGrantNames(flow.compiled, runTools, hostTypes);
     checkFlowGrantNames(flow.compiled, runTools);
     checkToolTypes(flow.compiled, runTools);
+    checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
 
     // Identity belongs to the authored program, before cascade resolution or any per-run copy can
     // change object topology.
@@ -1440,7 +1514,7 @@ async function startRun(
       defaults: nonDefaults(runDefaults),
       flow: flow.source,
       skills: recordedSkills(flow.compiled, skills),
-      tools: recordedTools(flow.compiled, runTools),
+      tools: recordedTools(flow.compiled, runTools, runDefaults),
       toolGroups: recordedToolGroups(flow.compiled, runTools),
       toolModules: recordedToolModules(flow.compiled, runTools),
       yianVersion: VERSION,
@@ -1529,7 +1603,7 @@ function runToolSet(
  *
  * @throws RangeError when a grant can't be resolved (`checkToolGrants` reports it first).
  */
-function recordedTools(flow: CompiledFlow, tools: ToolSet): Record<string, RecordedTool> {
+function recordedTools(flow: CompiledFlow, tools: ToolSet, defaults: Defaults): Record<string, RecordedTool> {
   const recorded = new Map<string, RecordedTool>();
   const record = (ref: ToolRef) => {
     const key = tools.recordName(ref);
@@ -1537,7 +1611,9 @@ function recordedTools(flow: CompiledFlow, tools: ToolSet): Record<string, Recor
     const tool = tools.resolve([ref])[0]!;
     const { name, description } = tool;
     // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.
-    recorded.set(key, { name, description, parameters: tool.parametersJsonSchema, resumable: tool.resumable === true });
+    const resumable = tool.resumable === true;
+    const background = recordedBackground(tool, defaults);
+    recorded.set(key, { name, description, parameters: tool.parametersJsonSchema, resumable, background });
   };
   for (const [, node] of staticNodes(flow)) {
     const grants = node.grantedTools();
@@ -1586,7 +1662,8 @@ function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string,
       recorded.set(key, module);
       for (const { name, description, parametersJsonSchema, resumable } of listing.tools) {
         if (exportName !== null && name !== exportName) continue;
-        module.set(name, { name, description, parameters: parametersJsonSchema, resumable });
+        // A module's tools run in the foreground: a segment closes its threads when it ends.
+        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background: null });
       }
     }
   }
@@ -1709,6 +1786,8 @@ export interface AdvanceOptions {
   random?: (() => number) | null;
   /** For tests: as `runFlow`'s `models`. */
   models?: ModelAccess | null;
+  /** As `runFlow`'s, checked again on each resume; the log doesn't hold it. */
+  background?: BackgroundRunOptions | null;
   /** @internal See `LlmConfigsCheck`; not called for a finished log. */
   checkLlmConfigs?: LlmConfigsCheck | null;
 }
@@ -1902,7 +1981,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       checkMemoryGrantNames(flow.compiled, runTools, hostTypes);
       checkFlowGrantNames(flow.compiled, runTools);
       checkToolTypes(flow.compiled, runTools);
-      checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools));
+      checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
+      checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools, state.runDefaults));
       checkRecordedToolGroups(start.toolGroups, recordedToolGroups(flow.compiled, runTools));
       checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools));
       const reopened = await RunMemories.reopen(
