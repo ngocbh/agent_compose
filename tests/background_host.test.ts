@@ -475,3 +475,32 @@ test("the cap counts another reply's calls as they stood at the reply, so a resu
   expect(resultText(stepsOf(copy, "loop#1/chat"), "c2")).toBe(refusal);
   expect(again.calls).toEqual([]);
 });
+
+// --- notes ---------------------------------------------------------------------- //
+
+test("a loud note is numbered, keyed and signed, and refused before the move, after the end and past the cap", async () => {
+  const replies: unknown[] = [];
+  const build = slowTool({ wait: 0 }, {}, { onStart: async (ctx) => void replies.push(await ctx.background!.note("early")) });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_NOTES: "2" }) };
+  const { log } = await chat(chatLoop({ times: 3 }), options, "go");
+  const ctx = build.calls[0]!.ctx;
+  const handle = ctx.background!.handle;
+  expect(replies).toEqual([{ sent: false, reason: "the call hasn't moved to the background yet" }]);
+  expect(await ctx.background!.note("50%")).toEqual({ sent: true });
+  expect(await ctx.background!.note("90%")).toEqual({ sent: true });
+  expect(await ctx.background!.note("95%")).toEqual({ sent: false, reason: "a call sends at most 2 notes" });
+  const notes = sendsOf(log).filter((sent) => sent.key !== null);
+  expect(notes.map((sent) => [sent.key, sent.background])).toEqual([
+    [`background:${handle}:1`, { handle, note: 1 }],
+    [`background:${handle}:2`, { handle, note: 2 }],
+  ]);
+  expect(notes[0]).toMatchObject({
+    value: { author: "build 1", parts: [{ type: "text", text: `build 1 (handle \`${handle}\`) is still running.\n\n50%` }] },
+    by: { kind: "tool", name: "build", node: "loop#0/chat" },
+  });
+  expect(callOf(log, handle)).toMatchObject({ state: "open", notes: 2 });
+  build.finish("done");
+  await until(() => settled(log, handle));
+  expect(await ctx.background!.note("late")).toEqual({ sent: false, reason: "the call has ended" });
+});

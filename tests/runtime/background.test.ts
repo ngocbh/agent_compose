@@ -317,9 +317,9 @@ test("an owner's end note, cut to fit the run's recorded limit, settles its call
     commitPrepared(log, state, prepared);
     return { seq: prepared.expectedSequence };
   };
-  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const { backgroundNoteChars: noteChars, maxEventBytes, backgroundMaxNotes: maxNotes } = state.runDefaults;
   const startedAt = state.background.calls.get(H)!.startedAt;
-  const segment = { runId: RUN_ID, log: log.path, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes } };
+  const segment = { runId: RUN_ID, log: log.path, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes, maxNotes } };
   const owner = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) }).forLog(log.path, segment);
   const ended = Promise.resolve({ outcome: "done" as const, text: "é".repeat(5000), result: "é".repeat(5000) });
   owner.adopt({ handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} });

@@ -45,26 +45,34 @@ export type DeliverResult = { readonly seq: number | null } | { readonly busy: t
  */
 export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) => Promise<DeliverResult>;
 
-/** The run's recorded limits that cut an end note. */
+/** The run's recorded limits on a call's notes. */
 export interface NoteLimits {
   /** `YIAN_BACKGROUND_NOTE_CHARS`: the most characters of a call's text the agent reads. */
   readonly noteChars: number;
   /** `YIAN_MAX_EVENT_BYTES`: the largest event the run's inboxes take. */
   readonly maxEventBytes: number;
+  /** `YIAN_BACKGROUND_MAX_NOTES`: the most notes a call sends while it runs, besides its end note. */
+  readonly maxNotes: number;
 }
 
-/** A note that landed, as the host hears of it (`onNote`). */
+/** The limits that cut a note's text. */
+type Cut = Pick<NoteLimits, "noteChars" | "maxEventBytes">;
+
+/** What `note()` answers once the call's end is out of its hands. */
+const ENDED = "the call has ended";
+
+/** A call's note that landed, as the host hears of it (`onNote`): its end note (`end`), or a note it sent while it ran (`note`). */
 export interface NoteEvent {
   /** The run's log, as the host named it. */
   readonly log: string;
   readonly handle: string;
-  /** What the note says: the call ended. */
-  readonly kind: "end";
-  /** Whether the agent reads it only with its next turn; never for an end note. */
+  readonly kind: "end" | "note";
+  /** Whether the agent reads it only with its next turn: only a quiet `note`. */
   readonly quiet: boolean;
   /** Its send's seq. */
   readonly seq: number;
-  readonly outcome: CallEnd["outcome"];
+  /** How the call ended; `null` for a `note`. */
+  readonly outcome: CallEnd["outcome"] | null;
 }
 
 /** What a host is called with once each note lands; a promise it returns that rejects is warned of. */
@@ -147,8 +155,11 @@ export class LogOwner {
   #segment: OwnerSegment;
   #onNote: NoteListener | null = null;
   #id: string | null = null;
-  /** The calls this owner still runs or still sends the end of, by handle, in adoption order. */
-  readonly #live = new Map<string, AdoptedCall>();
+  /**
+   * The calls this owner still runs or still sends the end of, by handle, in adoption order, each
+   * with the notes it numbered and whether its function returned.
+   */
+  readonly #live = new Map<string, { readonly call: AdoptedCall; notes: number; over: boolean }>();
   /** Each call's end, from when it is adopted until its note lands or is dropped. */
   readonly #ending = new Set<Promise<void>>();
   /** The labels claimed for calls whose yields aren't written yet. */
@@ -190,8 +201,9 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    this.#live.set(call.handle, call);
-    const ending: Promise<void> = this.#end(call).finally(() => {
+    const live = { call, notes: 0, over: false };
+    this.#live.set(call.handle, live);
+    const ending: Promise<void> = this.#end(live).finally(() => {
       this.#live.delete(call.handle);
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
@@ -199,6 +211,35 @@ export class LogOwner {
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
     this.#ending.add(ending);
+  }
+
+  /**
+   * Send `text` to the agent as the next note of the adopted call `handle`, keyed
+   * `background:<handle>:<n>` and signed as its end note is (`runningNote`); a quiet one is an
+   * action. Refused, saying why, once the call's function returned or the run settled it, past the
+   * run's `maxNotes`, or when the run refuses the send. Never rejects.
+   */
+  async note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }> {
+    const live = this.#live.get(handle);
+    if (live === undefined || live.over) return { sent: false, reason: ENDED };
+    const { limits, runId } = this.#segment;
+    if (live.notes >= limits.maxNotes) {
+      return { sent: false, reason: `a call sends at most ${limits.maxNotes} note${limits.maxNotes === 1 ? "" : "s"}` };
+    }
+    const { call } = live;
+    const n = ++live.notes;
+    const by: Author = { kind: "tool", name: call.tool, run: runId, node: call.node };
+    const event = runningNote(call, text, quiet, limits);
+    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event, key: `background:${handle}:${n}`, by, background: { handle, note: n } };
+    let seq: number;
+    try {
+      seq = await this.#send(op);
+    } catch (error) {
+      const ended = error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled");
+      return { sent: false, reason: ended ? ENDED : error instanceof Error ? error.message : String(error) };
+    }
+    this.#tell(call, { kind: "note", quiet, seq, outcome: null });
+    return { sent: true };
   }
 
   /**
@@ -266,14 +307,14 @@ export class LogOwner {
    * as the run's end does; its end then sends nothing.
    */
   sawState(background: BackgroundState): void {
-    for (const call of this.#live.values()) {
+    for (const { call } of this.#live.values()) {
       if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call);
     }
   }
 
   /** Abort every call this owner still runs when `record`, appended outside a segment, ends the run. */
   sawRecord(record: RunRecord): void {
-    if (record instanceof RunCancelledRecord) for (const call of this.#live.values()) this.#cancel(call);
+    if (record instanceof RunCancelledRecord) for (const { call } of this.#live.values()) this.#cancel(call);
   }
 
   /** Abort `call`, which the run's end cancelled, once. */
@@ -285,7 +326,7 @@ export class LogOwner {
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
   live(): readonly AdoptedCall[] {
-    return [...this.#live.values()];
+    return [...this.#live.values()].map(({ call }) => call);
   }
 
   /** Resolve once every adopted call's end has been sent or dropped. */
@@ -298,22 +339,29 @@ export class LogOwner {
    * sends none. A note the run refuses as `ended` or `settled` is dropped, since no one waits for
    * it; any other failure leaves the call open, with a warning.
    */
-  async #end(call: AdoptedCall): Promise<void> {
-    let note: NoteEvent;
+  async #end(live: { readonly call: AdoptedCall; over: boolean }): Promise<void> {
+    const { call } = live;
+    let end: CallEnd;
+    let seq: number;
     try {
-      const end = await call.ended;
+      end = await call.ended;
+      live.over = true;
       // The run would refuse it as ended, after a pointless open of its log.
       if (this.#cancelled.has(call.handle)) return;
-      const seq = await this.#send(this.#endOp(call, end));
-      note = { log: this.#segment.log, handle: call.handle, kind: "end", quiet: false, seq, outcome: end.outcome };
+      seq = await this.#send(this.#endOp(call, end));
     } catch (error) {
       if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
       this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open`, error);
       return;
     }
+    this.#tell(call, { kind: "end", quiet: false, seq, outcome: end.outcome });
+  }
+
+  /** Tell the host's `onNote` of what became of `call`'s note; one that throws or rejects is warned of. */
+  #tell(call: AdoptedCall, fields: Pick<NoteEvent, "kind" | "quiet" | "seq" | "outcome">): void {
     const threw = (error: unknown) => this.#warn(`a host's onNote for background call ${call.label} threw`, error);
     try {
-      const returned = this.#onNote?.(note);
+      const returned = this.#onNote?.({ log: this.#segment.log, handle: call.handle, ...fields });
       if (isThenable(returned)) Promise.resolve(returned).then(undefined, threw);
     } catch (error) {
       threw(error);
@@ -369,18 +417,46 @@ export interface EndNote {
 export function endNote(
   call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
   end: CallEnd,
-  limits: NoteLimits & { readonly now: number },
+  limits: Cut & { readonly now: number },
 ): EndNote {
   const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
   const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
   const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
+  const text = noteText(head, end.text, limits, message);
+  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
+  const result = fitted(end.result.toWellFormed(), Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
+  return { text, message: message(text), result };
+}
+
+/**
+ * Return the message of a note `call` sends while it runs, cut as an end note is: a loud one is
+ * signed by its label and names its handle; a quiet one is an action of the tool `background`,
+ * whose summary is `text` and whose arguments name the call's handle and tool.
+ */
+export function runningNote(call: Pick<AdoptedCall, "label" | "handle" | "tool">, text: string, quiet: boolean, limits: Cut): object {
+  if (!quiet) {
+    const message = (said: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text: said }] });
+    return message(noteText(`${call.label} (handle \`${call.handle}\`) is still running.\n\n`, text, limits, message));
+  }
+  const action = (summary: string) => ({
+    role: "user",
+    author: call.label,
+    parts: [{ type: "action", tool: "background", summary, arguments: { handle: call.handle, tool: call.tool } }],
+  });
+  return action(noteText("", text, limits, action));
+}
+
+/**
+ * Return `head`, then `said` cut at `limits.noteChars` characters (code points) and further until
+ * `message` of the text fits `limits.maxEventBytes`; a head that alone is over it is cut too. A cut
+ * text ends with where it was cut. A lone surrogate in `said` is replaced by U+FFFD.
+ */
+function noteText(head: string, said: string, limits: Cut, message: (text: string) => unknown): string {
   const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
   // A lone surrogate can't be written to the log, so it reads as U+FFFD.
-  const [said, whole] = [end.text.toWellFormed(), end.result.toWellFormed()];
-  const body = fitted(said, limits.noteChars, (cut) => fits(head + cut));
-  const text = fits(head + body) ? head + body : fitted(head + said, Number.POSITIVE_INFINITY, fits);
-  const result = fitted(whole, Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
-  return { text, message: message(text), result };
+  const whole = said.toWellFormed();
+  const body = fitted(whole, limits.noteChars, (cut) => fits(head + cut));
+  return fits(head + body) ? head + body : fitted(head + whole, Number.POSITIVE_INFINITY, fits);
 }
 
 /** `text` cut after its first `chars` characters (code points), with a line saying so. */

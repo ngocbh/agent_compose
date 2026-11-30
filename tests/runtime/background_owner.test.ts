@@ -34,7 +34,7 @@ const LOG = "/runs/r.jsonl";
 const OTHER_LOG = "/runs/q.jsonl";
 const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
-const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024 };
+const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024, maxNotes: 20 };
 /** What the segment that moved run `r` gives its owner. */
 const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
 /** A plain end. */
@@ -259,7 +259,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0 });
   });
   return map;
 }
