@@ -61,15 +61,18 @@ type Cut = Pick<NoteLimits, "noteChars" | "maxEventBytes">;
 /** What `note()` answers once the call's end is out of its hands. */
 const ENDED = "the call has ended";
 
-/** A call's note that landed, as the host hears of it (`onNote`): its end note (`end`), or a note it sent while it ran (`note`). */
+/**
+ * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
+ * note it sent while it ran landed (`note`), or the run refused its end note (`refused`).
+ */
 export interface NoteEvent {
   /** The run's log, as the host named it. */
   readonly log: string;
   readonly handle: string;
-  readonly kind: "end" | "note";
+  readonly kind: "end" | "note" | "refused";
   /** Whether the agent reads it only with its next turn: only a quiet `note`. */
   readonly quiet: boolean;
-  /** Its send's seq. */
+  /** The seq of its send, or of the `background_settled` that settled a `refused` call. */
   readonly seq: number;
   /** How the call ended; `null` for a `note`. */
   readonly outcome: CallEnd["outcome"] | null;
@@ -222,15 +225,14 @@ export class LogOwner {
   async note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }> {
     const live = this.#live.get(handle);
     if (live === undefined || live.over) return { sent: false, reason: ENDED };
-    const { limits, runId } = this.#segment;
+    const { limits } = this.#segment;
     if (live.notes >= limits.maxNotes) {
       return { sent: false, reason: `a call sends at most ${limits.maxNotes} note${limits.maxNotes === 1 ? "" : "s"}` };
     }
     const { call } = live;
     const n = ++live.notes;
-    const by: Author = { kind: "tool", name: call.tool, run: runId, node: call.node };
     const event = runningNote(call, text, quiet, limits);
-    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event, key: `background:${handle}:${n}`, by, background: { handle, note: n } };
+    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event, key: `background:${handle}:${n}`, by: this.#by(call), background: { handle, note: n } };
     let seq: number;
     try {
       seq = await this.#send(op);
@@ -337,24 +339,56 @@ export class LogOwner {
   /**
    * Wait for `call` to end, then send its end note; never rejects. A call the run's end cancelled
    * sends none. A note the run refuses as `ended` or `settled` is dropped, since no one waits for
-   * it; any other failure leaves the call open, with a warning.
+   * it. Any other refusal settles the call `refused` with its result, warned of unless the inbox
+   * closed, so its handle never stays open; any other failure leaves it open, with a warning.
    */
   async #end(live: { readonly call: AdoptedCall; over: boolean }): Promise<void> {
     const { call } = live;
+    const named = `background call ${call.label} (handle ${reprText(call.handle)})`;
     let end: CallEnd;
-    let seq: number;
     try {
       end = await call.ended;
-      live.over = true;
-      // The run would refuse it as ended, after a pointless open of its log.
-      if (this.#cancelled.has(call.handle)) return;
-      seq = await this.#send(this.#endOp(call, end));
+    } catch (error) {
+      return this.#warn(`${named} sent no end note, so it stays open`, error);
+    }
+    live.over = true;
+    // The run would refuse it as ended, after a pointless open of its log.
+    if (this.#cancelled.has(call.handle)) return;
+    const note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
+    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
+    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event: note.message, key: `background:${call.handle}:end`, by: this.#by(call), background };
+    try {
+      const seq = await this.#send(op);
+      this.#tell(call, { kind: "end", quiet: false, seq, outcome: end.outcome });
+      return;
     } catch (error) {
       if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
-      this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open`, error);
-      return;
+      if (!(error instanceof DeliveryRefused)) return this.#warn(`${named} sent no end note, so it stays open`, error);
+      if (error.reason !== "inbox_closed") this.#warn(`${named}'s end note was refused (${error.reason}), so it settles refused`, error);
     }
-    this.#tell(call, { kind: "end", quiet: false, seq, outcome: end.outcome });
+    await this.#settle(call, end, note, "refused");
+  }
+
+  /**
+   * Settle `call`, which ended as `end`, with no note sent, as `delivered` says, its result kept in
+   * the record; tell the host. A settle the run refuses as `ended` or `settled` is dropped; any
+   * other failure leaves the call open, with a warning.
+   */
+  async #settle(call: AdoptedCall, end: CallEnd, note: EndNote, delivered: "refused"): Promise<void> {
+    const op: DeliveryOp = { kind: "background_settled", handle: call.handle, outcome: end.outcome, delivered, result: note.result };
+    let seq: number;
+    try {
+      seq = await this.#send(op);
+    } catch (error) {
+      if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
+      return this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled ${delivered}, so it stays open`, error);
+    }
+    this.#tell(call, { kind: delivered, quiet: false, seq, outcome: end.outcome });
+  }
+
+  /** Who `call`'s notes are from: its tool, in this run, made by its agent. */
+  #by(call: AdoptedCall): Author {
+    return { kind: "tool", name: call.tool, run: this.#segment.runId, node: call.node };
   }
 
   /** Tell the host's `onNote` of what became of `call`'s note; one that throws or rejects is warned of. */
@@ -385,15 +419,6 @@ export class LogOwner {
       if (!("busy" in delivered)) return delivered.seq!;
       await this.#ports.timers.sleep(wait);
     }
-  }
-
-  /** The send of `call`'s end, which ends now: keyed by its handle, signed by its label, made by its tool. */
-  #endOp(call: AdoptedCall, end: CallEnd): DeliveryOp {
-    const { runId, scheduler, limits } = this.#segment;
-    const note = endNote(call, end, { ...limits, now: scheduler.now() });
-    const by: Author = { kind: "tool", name: call.tool, run: runId, node: call.node };
-    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
-    return { kind: "send", inbox: call.inbox, event: note.message, key: `background:${call.handle}:end`, by, background };
   }
 }
 

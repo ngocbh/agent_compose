@@ -183,17 +183,27 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   expect(stopped.calls).toBe(3);
 });
 
-test.each<[DeliveryRefusal, "dropped" | "warned"]>([
+test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
   ["ended", "dropped"],
   ["settled", "dropped"],
-  ["inbox_closed", "warned"],
+  ["inbox_closed", "settled"],
   ["key_reused", "warned"],
-])("a note refused %s is %s, and nothing throws out of the owner", async (reason, how) => {
+])("an end note refused %s is dropped at the call's settle, else it settles refused; nothing throws out of the owner", async (reason, how) => {
   const warnings: string[] = [];
-  const { owners: background } = owners({ deliver: refusingAfter(0, reason), warn: (text) => void warnings.push(text) });
-  const log = background.forLog(LOG, SEGMENT);
+  const sent: DeliveryOp[] = [];
+  const deliver: BackgroundDeliver = async (_log, op) => {
+    sent.push(op);
+    if (op.kind === "send") throw new DeliveryRefused(reason, `refused: ${reason}`);
+    return { seq: 30 };
+  };
+  const heard: NoteEvent[] = [];
+  const log = owners({ deliver, warn: (text) => void warnings.push(text) }).owners.forLog(LOG, { ...SEGMENT, onNote: (note) => void heard.push(note) });
   await adoptAndEnd(log, END);
-  expect(warnings).toEqual(how === "warned" ? [`background call build 1 (handle '${H}') sent no end note, so it stays open: refused: ${reason}`] : []);
+  const settles = sent.filter((op) => op.kind === "background_settled");
+  expect(settles).toEqual(how === "dropped" ? [] : [{ kind: "background_settled", handle: H, outcome: "done", delivered: "refused", result: "exit 0" }]);
+  expect(heard.map((note) => [note.kind, note.seq])).toEqual(how === "dropped" ? [] : [["refused", 30]]);
+  const why = `background call build 1 (handle '${H}')'s end note was refused (key_reused), so it settles refused: refused: key_reused`;
+  expect(warnings).toEqual(how === "warned" ? [why] : []);
   // The call is no longer this owner's.
   expect(log.live()).toEqual([]);
 });

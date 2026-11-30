@@ -14,9 +14,9 @@ import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { advance, cancel, close, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
+import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
@@ -34,6 +34,7 @@ import {
   chatLoop,
   freshLog,
   handleOf,
+  resultOf,
   sendsOf,
   settled,
   settleTicks,
@@ -547,4 +548,54 @@ test("a loud note moves the agent's other calls still in their window", async ()
   expect(sendsOf(log).at(-1)).toMatchObject({ key: `background:${handleOf(log, "c1")}:1` });
   expect(yieldOf(stepsOf(log, "loop#0/chat"), "c2")).toMatchObject({ label: "b 1", moved: "steer" });
   expect(resultText(stepsOf(log, "loop#0/chat"), "c2")).toContain("A new message came, so it moved early.");
+});
+
+/**
+ * A chat whose `build` call moved at once and still runs, while the run waits at its take; `notes`
+ * hears each note's `onNote`, and the model answers each later turn.
+ */
+async function movedCallWithNotes() {
+  const build = slowTool({ wait: 0 });
+  const notes: NoteEvent[] = [];
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("heard"), textReply("heard")], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
+  const { log, env, drive } = await chat(chatLoop({ times: 3 }), options, "go");
+  const ctx = build.calls[0]!.ctx;
+  return { log, env, drive, build, notes, model, ctx, H: ctx.background!.handle };
+}
+
+/** Run `body`, collecting the process's warnings, which the owner of background calls raises. */
+async function processWarnings(body: (warned: string[]) => Promise<void>): Promise<string[]> {
+  const warned: string[] = [];
+  const listen = (warning: Error) => void warned.push(warning.message);
+  process.on("warning", listen);
+  try {
+    await body(warned);
+  } finally {
+    process.off("warning", listen);
+  }
+  return warned;
+}
+
+test("a closed inbox settles the call refused, with its result, and the host hears of it", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  await close(log, "m", { env });
+  build.finish("late");
+  await until(() => settled(log, H));
+  expect(readRunLog(log).at(-1)!.record).toBeInstanceOf(BackgroundSettledRecord);
+  expect(callOf(log, H)).toMatchObject({ outcome: "done", delivered: "refused" });
+  expect(resultOf(log, H)).toBe("late");
+  await until(() => notes.length > 0);
+  expect(notes).toEqual([{ log, handle: H, kind: "refused", quiet: false, seq: readRunLog(log).at(-1)!.seq, outcome: "done" }]);
+});
+
+test("an end note refused key_reused settles refused, so the handle never stays open, with a warning", async () => {
+  const { log, env, build, H } = await movedCallWithNotes();
+  await send(log, "m", userText("mine"), { env, key: `background:${H}:end` }); // a host took the key first
+  const warned = await processWarnings(async (seen) => {
+    build.finish("done");
+    await until(() => settled(log, H) && seen.length > 0);
+  });
+  expect(callOf(log, H)).toMatchObject({ state: "settled", delivered: "refused" });
+  expect(warned).toEqual([expect.stringContaining("was refused (key_reused), so it settles refused")]);
 });

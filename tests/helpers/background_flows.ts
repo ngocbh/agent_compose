@@ -23,6 +23,7 @@ import { type BackgroundCall, BackgroundState, openOnInbox, openOnInboxAt } from
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
+  BackgroundSettledRecord,
   decodeRecord,
   encodeRecord,
   NodeStepRecord,
@@ -536,6 +537,17 @@ export function backgroundOfLog(log: string): readonly BackgroundCall[] {
 
 /** The call `handle` of the log at `log`, as `backgroundOfLog` reads it. */
 export const callOf = (log: string, handle: string) => backgroundOfLog(log).find((call) => call.handle === handle);
+
+/**
+ * The result the record that settled call `handle` of the log at `log` holds: its end note's send's,
+ * or its `background_settled`'s; `undefined` while it is open.
+ */
+export function resultOf(log: string, handle: string): string | null | undefined {
+  const settledAt = callOf(log, handle)?.settledAt;
+  const record = readRunLog(log).find(({ seq }) => seq === settledAt)?.record;
+  if (record instanceof BackgroundSettledRecord) return record.result;
+  return record instanceof PoolCommitRecord && record.background !== null && "result" in record.background ? record.background.result : undefined;
+}
 
 /** Whether the call `handle` of the log at `log` settled. */
 export const settled = (log: string, handle: string) => callOf(log, handle)?.state === "settled";
