@@ -6,15 +6,18 @@
  * `tool_result` the model reads as "still running", is recorded under a label claimed for it, and
  * the process adopts it, with its end as the agent renders it for the end note.
  *
- * Knows about: defaults, nodes/base, nodes/agent (its context), platform (`Scheduler`), tools.
+ * Knows about: defaults, platform (`Scheduler`), tools (background, context, function tools),
+ * nodes/base, and the peer AGENT modules context, flow_tools, live and results.
  */
+
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
 import type { Scheduler } from "../../platform.ts";
 import { isBackgroundEnd, recordedBackground } from "../../tools/background.ts";
 import { type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
-import type { BackgroundMove, CallEnd, NodeBackground } from "../base.ts";
+import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
@@ -46,6 +49,18 @@ export function windowPlan(
   if (declared === null || ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
   return { stem: declared.label ?? visible, waitMs: recordedBackground(tool, current())!.wait_s * 1000 };
+}
+
+/**
+ * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
+ * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
+ */
+export function link(from: AbortSignal | undefined, to: AbortController): () => void {
+  if (from === undefined) return () => {};
+  const relay = () => to.abort(from.reason);
+  if (from.aborted) relay();
+  else from.addEventListener("abort", relay, { once: true });
+  return () => from.removeEventListener("abort", relay);
 }
 
 /** A call in background mode, starting. */
@@ -95,18 +110,18 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  *
  * When the window ends first (at once for a wait of 0), or a steer lands, the call moves: `moved`
  * aborts, a label is claimed, and the yield is written, with nothing awaited between, so the call
- * either ends in its window or moves. Only once the yield is written does the call's signal stop
- * following `group`'s, so a call that didn't move dies with its group. Then the process adopts it,
- * its end rendered by `callEnd`, and this resolves with `Moved`. A call whose signal aborted (a
- * stop, or a sibling's failure) doesn't move. A yield whose write throws gives its label back, and
- * this rejects with what it threw; so does an adoption that throws, which aborts the call.
+ * either ends in its window or moves, once. A steer lands inside its sender's `send`, so its move
+ * runs a microtask later, in the window's own async context. Only once the yield is written does
+ * the call's signal stop following `group`'s, so a call that didn't move dies with its group. Then
+ * the process adopts it, its end rendered by `callEnd`, and this resolves with `Moved`. A call
+ * whose signal aborted (a stop, or a sibling's failure) doesn't move. A label claim, an owner id or
+ * a yield write that throws gives the label back and stops the window, and this rejects with what
+ * it threw, the call still in its group; an adoption that throws aborts the call and rejects too.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
-  const relay = () => own.abort(group.reason);
-  if (group.aborted) relay();
-  else group.addEventListener("abort", relay, { once: true });
-  const unlink = () => group.removeEventListener("abort", relay);
+  const unlink = link(group, own);
+  const inWindow = AsyncLocalStorage.snapshot();
   const moved = new AbortController();
   const timer = new AbortController();
   let progress: string | null = null;
@@ -116,7 +131,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     progress: (text) => void (progress = String(text)),
     note: async () => ({ sent: false, reason: NO_NOTES }),
   };
-  let state: "window" | "moved" | "over" = "window";
+  let state: "window" | "moving" | "moved" | "over" = "window";
   /** Settles the adopted call's end, once it moved. */
   let end: (outcome: Outcome) => void = () => {};
   const ended = new Promise<CallEnd>((settle) => (end = (outcome) => settle(callEnd(call.tool, outcome))));
@@ -130,19 +145,25 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     };
     const move = (how: BackgroundMove) => {
       if (state !== "window" || own.signal.aborted) return;
+      // Before `moved` aborts: a listener of the tool's that steers its own agent moves nothing more.
+      state = "moving";
       moved.abort();
       const { background } = ports;
-      const claim = background.claimLabel(call.plan.stem, call.tool);
-      const { handle, inbox, tool } = call;
-      const owner = background.owner();
-      const fields: YieldFields = { handle, inbox, tool, label: claim.label, owner, moved: how, cancelled: false };
-      const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
-      const text = yieldText(fields, seconds, progress, how === "steer" ? "A new message came, so it moved early." : null);
+      let claim: LabelClaim | null = null;
+      let fields: YieldFields;
+      let text: string;
       try {
+        claim = background.claimLabel(call.plan.stem, call.tool);
+        const { handle, inbox, tool } = call;
+        fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
+        const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
+        text = yieldText(fields, seconds, progress, how === "steer" ? "A new message came, so it moved early." : null);
         ports.write(text, fields);
       } catch (error) {
-        claim.drop();
+        // The call never moved, so it stays in its group, whose failure this is.
+        claim?.drop();
         state = "over";
+        timer.abort();
         reject(error);
         return;
       }
@@ -180,7 +201,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     if (call.plan.waitMs === 0) move("at_once");
     else if (call.steered.aborted) move("steer");
     else {
-      call.steered.addEventListener("abort", () => move("steer"), { once: true });
+      call.steered.addEventListener("abort", () => queueMicrotask(() => inWindow(() => move("steer"))), { once: true });
       ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
     }
   });

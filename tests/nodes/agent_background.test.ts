@@ -6,22 +6,28 @@
  * process adopts it. Driven through `runAgent` directly, with a stand-in `NodeBackground`.
  */
 
+import { dirname } from "node:path";
+
 import { expect, test } from "bun:test";
 
 import { loadFlow } from "../../src/compose/loader.ts";
 import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
-import { Output } from "../../src/nodes/base.ts";
-import { virtualScheduler } from "../../src/platform.ts";
+import { windowed } from "../../src/nodes/agent/background.ts";
+import { CapabilityFault, Output } from "../../src/nodes/base.ts";
+import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { runFlow } from "../../src/run.ts";
+import { BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { backgroundEnd } from "../../src/tools/background.ts";
-import { pending } from "../../src/tools/context.ts";
+import { pending, type ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
   chat,
   chatLoop,
   fakeBackground,
+  freshLog,
   oneCall,
   resultText,
   runAgentWith,
@@ -29,8 +35,10 @@ import {
   steerInbox,
   stepsOf,
   toolResultText,
+  withChat,
   yieldOf,
 } from "../helpers/background_flows.ts";
+import { hostEnv } from "../helpers/mcp_helpers.ts";
 import { callReply, serving, textReply } from "../helpers/run_state_fixtures.ts";
 
 const CONFIG = { provider: "openai", model: "test-model" };
@@ -248,4 +256,125 @@ test("a yield whose write throws gives its label back", async () => {
   const cut = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background, refuseYields: true }));
   expect(cut.failed).toBe(true);
   expect(background.claimLabel("build", "build").label).toBe("build 1");
+});
+
+/** A `build` tool (its `background:` `background`) whose call runs until its signal aborts, then rejects with the reason. */
+function untilAborted(background: Record<string, unknown> = { wait: 5 }, name = "build") {
+  const calls: ToolContext[] = [];
+  const built = tool({
+    name,
+    description: "Build.",
+    parameters: { type: "object" },
+    background,
+    execute: (_args, ctx) => {
+      calls.push(ctx);
+      return new Promise((_resolve, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true }));
+    },
+  });
+  return { tool: built, calls };
+}
+
+test.each([
+  ["claimLabel", "the window's end"],
+  ["claimLabel", "a steer"],
+  ["owner", "the window's end"],
+  ["owner", "a steer"],
+] as const)("a %s that throws at %s fails the group, and the call never moves", async (which, how) => {
+  const scheduler = virtualScheduler(0);
+  const build = untilAborted();
+  const fault = new CapabilityFault(new Error(`${which} refused`));
+  const background = { ...fakeBackground(), [which]: () => { throw fault; } };
+  const inbox = steerInbox(how === "a steer" ? [{ at: 1_000, text: "hi" }] : [], scheduler);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background, scheduler, steerInbox: inbox }));
+    await new Promise((settle) => setTimeout(settle, 20));
+    expect([run.failed, run.error]).toEqual([true, fault]);
+    expect(build.calls[0]!.signal.aborted).toBe(true); // it died with its group
+    expect(results(run.steps)).toEqual([]);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("a steer's move runs in the window's own context, never inside the sender's send", async () => {
+  // The real owner's claim, over a run whose map holds `build 1`, so the stem `Build` falls back with a warning.
+  const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
+  const log = owner.forLog("/runs/r.jsonl", { runId: "r", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
+  const map = new BackgroundState();
+  map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4 });
+  const background = { ...fakeBackground(), claimLabel: (stem: string, tool: string) => log.claimLabel(stem, map, tool) };
+  const scheduler = virtualScheduler(0);
+  const deploy = untilAborted({ wait: 5, label: "Build" }, "deploy");
+  const inbox = steerInbox([], scheduler);
+  const [run, sender] = [[] as string[], [] as string[]];
+  void scheduler.sleep(1_000).then(() => withWarnings((message) => void sender.push(message), () => inbox.land("hi")));
+  const test0 = agentContext({ model: oneCall("deploy"), tools: { deploy: deploy.tool }, background, scheduler, steerInbox: inbox });
+  const { steps } = await withWarnings((message) => void run.push(message), () => runAgentWith(test0));
+  expect(yieldOf(steps, "c1")).toMatchObject({ label: "deploy 1", moved: "steer" });
+  expect([run.length, sender]).toEqual([1, []]);
+});
+
+test("a tool whose moved listener sends to its own agent's inbox moves once, and its end still comes", async () => {
+  const scheduler = virtualScheduler(0);
+  const inbox = steerInbox([], scheduler);
+  let finish: (value: string) => void = () => {};
+  const build = tool({
+    name: "build",
+    description: "Build.",
+    parameters: { type: "object" },
+    background: { wait: 5 },
+    execute: (_args, ctx) => {
+      ctx.background!.moved.addEventListener("abort", () => inbox.land("I moved"));
+      return new Promise<string>((resolve) => (finish = resolve));
+    },
+  });
+  const background = fakeBackground();
+  const { steps, failed } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background, scheduler, steerInbox: inbox }));
+  expect([failed, results(steps).map((step) => (step["background"] as Record<string, unknown>)["moved"])]).toEqual([false, ["window"]]);
+  finish("the end");
+  expect([background.adopted.length, await background.adopted[0]!.ended]).toEqual([1, { outcome: "done", text: "the end", result: "the end" }]);
+});
+
+test("a steer that lands just after the call ended in its window moves nothing: one result, no yield", async () => {
+  const steer = new AbortController();
+  const writes: string[] = [];
+  let done: Promise<unknown> = Promise.resolve();
+  const call = { plan: { stem: "build", waitMs: 5_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal };
+  const ports = {
+    background: fakeBackground(),
+    scheduler: virtualScheduler(0),
+    invoke: () => (done = Promise.resolve("built")),
+    write: (text: string) => void writes.push(text),
+  };
+  const result = windowed(call, new AbortController().signal, ports);
+  // After windowed's own handler on the same promise: the call has just ended.
+  await done.then(() => steer.abort());
+  await new Promise((settle) => setTimeout(settle, 0));
+  expect(await result).toBe("built");
+  expect([writes, ports.background.adopted]).toEqual([[], []]);
+});
+
+test("a yield whose write throws stops the window's timer", async () => {
+  const sleeps: AbortSignal[] = [];
+  const base = virtualScheduler(0);
+  const scheduler = { now: () => base.now(), sleep: (ms: number, signal?: AbortSignal) => (signal && sleeps.push(signal), base.sleep(ms, signal)) };
+  const build = untilAborted();
+  const inbox = steerInbox([{ at: 1_000, text: "go" }], base);
+  const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground(), scheduler, steerInbox: inbox, refuseYields: true }));
+  expect(run.failed).toBe(true);
+  expect(sleeps.map((signal) => signal.aborted)).toEqual([true]);
+});
+
+test("an agent evaluated in runFlow's own segment keeps a background-mode call in the foreground too", async () => {
+  const build = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("built it")], CONFIG);
+  const log = freshLog();
+  const flow = await loadFlow(withChat("direct", "", "", "${chat.output}"));
+  const result = await runFlow(flow, {}, { tools: { build: build.tool }, models: serving(model), env: hostEnv(dirname(log)), log });
+  expect([result.output, build.calls[0]!.ctx.background]).toEqual(["built it", null]);
+  expect(yieldOf(stepsOf(log, "chat"), "c1")).toBeUndefined();
 });

@@ -46,10 +46,11 @@
  * closers, and the loop writes `interrupted {by}` and returns `Interrupted`. An interrupt never
  * aborts a running tool call's signal: it aborts the call's own `ToolContext.interrupted`, and the
  * loop honors it once the call returns, its result recorded as usual. A steer queued while a call
- * runs, or before it started, aborts the call's own `ToolContext.steered`. In the chat loop, a steer
- * queued when the model gives its final answer gets one more model call, within
- * `maxToolIterations`; a structured agent without tools or skills reads its steers once, before
- * its single call.
+ * runs, or before it started, aborts the call's own `ToolContext.steered`; a call in background
+ * mode moves to the background instead (`background.ts`), and its `ToolContext.steered` never
+ * aborts. In the chat loop, a steer queued when the model gives its final answer gets one more
+ * model call, within `maxToolIterations`; a structured agent without tools or skills reads its
+ * steers once, before its single call.
  *
  * Knows about: diagnostics, events, llm, llm_clients connection, platform, nodes/base,
  *              nodes/contracts, skills, tools, typesys, peer AGENT modules.
@@ -111,7 +112,7 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -653,9 +654,10 @@ interface PlannedCall {
    */
   readonly interrupted: AbortController;
   /**
-   * The call's own steer signal, which its tool reads as `ToolContext.steered`: made when the call
-   * is planned, and aborted once the agent's steer inbox holds a steer (`watchSteers`), from before
-   * the host is asked about it until it settles.
+   * The call's own steer signal: made when the call is planned, and aborted once the agent's steer
+   * inbox holds a steer (`watchSteers`), from before the host is asked about it until it settles.
+   * Its tool reads it as `ToolContext.steered`, but for a call in background mode, whose move it
+   * starts instead.
    */
   readonly steered: AbortController;
   /** How it runs in background mode (`windowPlan`); `null` for a call that runs to its end. */
@@ -1906,18 +1908,6 @@ function interruptGroup(
  */
 async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
   await runGroup(turn, [planned], { interruptible: false });
-}
-
-/**
- * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
- * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
- */
-function link(from: AbortSignal | undefined, to: AbortController): () => void {
-  if (from === undefined) return () => {};
-  const relay = () => to.abort(from.reason);
-  if (from.aborted) relay();
-  else from.addEventListener("abort", relay, { once: true });
-  return () => from.removeEventListener("abort", relay);
 }
 
 /** Run `planned`, a call in background mode that started at `startedAt`, in its window under `group` (`windowed`). */
