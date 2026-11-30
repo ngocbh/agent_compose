@@ -19,7 +19,7 @@ import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import type { Author } from "../../src/memory/base.ts";
-import { type BackgroundCall, BackgroundState } from "../../src/runtime/background.ts";
+import { type BackgroundCall, BackgroundState, openOnInbox } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
@@ -35,6 +35,7 @@ import { replayRecords, RunState } from "../../src/runtime/state.ts";
 import { type BackgroundLabels, type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
+import type { BeforeToolCall } from "../../src/tools/gate.ts";
 import { type ToolEntry, ToolSet } from "../../src/tools/registry.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
 import type { ValueRecord } from "../../src/typesys/values.ts";
@@ -292,13 +293,14 @@ export interface FakeBackground extends NodeBackground {
 }
 
 /**
- * A stand-in `NodeBackground`: owner `options.owner` (`o1`), no open calls, an inbox that holds
- * messages unless `options.holds` is false, and labels claimed by a real owner over a run whose
- * calls signed `options.used` (none by default), checked against `options.labels`. A committed
- * claim joins those calls, as its yield joins a run's. It keeps each call it adopts.
+ * A stand-in `NodeBackground`: owner `options.owner` (`o1`), an inbox that holds messages unless
+ * `options.holds` is false, and labels claimed by a real owner over a run whose settled calls
+ * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
+ * checked against `options.labels`. A committed claim joins the open calls, as its yield joins a
+ * run's. It keeps each call it adopts.
  */
 export function fakeBackground(
-  options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[] } = {},
+  options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[]; open?: readonly string[] } = {},
 ): FakeBackground {
   const adopted: AdoptedCall[] = [];
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
@@ -306,17 +308,20 @@ export function fakeBackground(
   const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
-  const sign = (label: string) => {
-    const handle = `r/used/${run.calls.size}/0`;
-    run.calls.set(handle, { handle, inbox: "m", tool: "build", label, node: "used", owner: "o0", startedAt: 0, yieldSeq: 1, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 2 });
+  const sign = (label: string, open: boolean) => {
+    const handle = `r/earlier/${run.calls.size}/0`;
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq: 1, moved: "window" as const };
+    const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 2 } as const;
+    run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
   };
-  for (const label of options.used ?? []) sign(label);
+  for (const label of options.used ?? []) sign(label, false);
+  for (const label of options.open ?? []) sign(label, true);
   const claimed = new Set<string>();
   return {
     adopted,
     claims: () => [...claimed],
     owner: () => options.owner ?? "o1",
-    open: () => [],
+    open: (inbox) => openOnInbox(run, inbox),
     labels,
     holdsMessages: () => options.holds ?? true,
     adopt: (call) => void adopted.push(call),
@@ -328,7 +333,7 @@ export function fakeBackground(
         committed: () => {
           claimed.delete(claim.label);
           claim.committed();
-          sign(claim.label);
+          sign(claim.label, true);
         },
         drop: () => {
           claimed.delete(claim.label);
@@ -354,8 +359,9 @@ const DIRECT_CONFIG = { provider: "openai", model: "test-model" };
  * A direct loop context, as `tests/nodes/agent_steering.test.ts` builds one: agent `chat` of run
  * `r`, prompted "go", calling `model`, granted `tools` with `background_tools` (unless
  * `backgroundTools` is false), its steer inbox `steerInbox` (else one of `m` with nothing queued),
- * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0). Its steps and
- * events are recorded; `refuseYields` makes recording a yield throw.
+ * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0), its tool calls
+ * checked by `beforeToolCall` when given. Its steps and events are recorded; `refuseYields` makes
+ * recording a yield throw.
  */
 export function agentContext(options: {
   model: ScriptedModel;
@@ -363,6 +369,8 @@ export function agentContext(options: {
   background?: NodeBackground;
   backgroundTools?: boolean;
   steerInbox?: SteerInbox;
+  /** The host's check before each tool call. */
+  beforeToolCall?: BeforeToolCall;
   scheduler?: Scheduler;
   refuseYields?: boolean;
   /** Sees each event the agent emits. */
@@ -383,7 +391,7 @@ export function agentContext(options: {
     outputType: null,
     retries: 0,
     maxToolIterations: -1,
-    toolset: new ToolSet(tools).forRun("r"),
+    toolset: new ToolSet(tools).withGate(options.beforeToolCall ?? null).forRun("r"),
     systemPrompt: DEFAULT_SYSTEM,
     skills: [],
     models: serving(options.model),

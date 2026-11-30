@@ -12,6 +12,7 @@ import { expect, test } from "bun:test";
 
 import { loadFlow } from "../../src/compose/loader.ts";
 import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
+import { BUILTIN, install } from "../../src/defaults.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { windowed } from "../../src/nodes/agent/background.ts";
 import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
@@ -531,4 +532,27 @@ test("a call in background mode that rejects with an abort as it moves fails: no
   const inbox = steerInbox([{ at: 1_000, interrupt: true }], scheduler);
   const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background: fakeBackground(), steerInbox: inbox, scheduler }));
   expect([run.failed, (run.error as Error).name, yieldOf(run.steps, "c1")]).toEqual([true, "AbortError", undefined]);
+});
+
+test("over the cap a background-mode call is refused before the gate, with a text that names no built-in", async () => {
+  install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 2 });
+  const gated: string[] = [];
+  const beforeToolCall = (call: GatedCall) => void gated.push(call.callId);
+  const build = slowTool({ wait: 0 });
+  const background = fakeBackground({ open: ["build 1"] }); // one already open on m
+  const { steps } = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: build.tool }, background, beforeToolCall }));
+  expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
+  expect(resultText(steps, "c2")).toBe("2 background calls are open; wait for a note saying one ended before you start another.");
+  expect(gated).toEqual(["r/chat/1/0"]);
+  expect(build.calls).toHaveLength(1);
+});
+
+test("the cap counts a group's earlier background-mode calls from their check, before any moved", async () => {
+  install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 2 });
+  const build = slowTool({ wait: 0 }, {}, { safe: true });
+  const lookup = slowTool(null, {}, { endsAtOnce: true, name: "lookup", safe: true }); // never in background mode
+  const model = callsTo(["build", "lookup", "build", "build"]);
+  const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool, lookup: lookup.tool }, background: fakeBackground() }));
+  expect(["c1", "c2", "c3"].map((id) => yieldOf(steps, id)?.["label"] ?? null)).toEqual(["build 1", null, "build 2"]);
+  expect(resultText(steps, "c4")).toBe("2 background calls are open; wait for a note saying one ended before you start another.");
 });

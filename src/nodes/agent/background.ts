@@ -83,6 +83,12 @@ export function windowPlan(
   return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs };
 }
 
+/** What the model reads for a call in background mode refused at the cap, with `open` calls open. */
+export function capText(open: number): string {
+  const are = open === 1 ? "call is" : "calls are";
+  return `${open} background ${are} open; wait for a note saying one ended before you start another.`;
+}
+
 /**
  * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
  * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.

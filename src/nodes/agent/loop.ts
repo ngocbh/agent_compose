@@ -57,6 +57,7 @@
  *              nodes/contracts, skills, tools, typesys, peer AGENT modules.
  */
 
+import { current } from "../../defaults.ts";
 import { reprText } from "../../diagnostics.ts";
 import { ReplayDegraded } from "../../events.ts";
 import { ArgumentsTooDeepError, type ChatModel, parseDeepArguments } from "../../llm/events.ts";
@@ -114,7 +115,16 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, Moved, shownBackground, shownParameters, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import {
+  capText,
+  link,
+  Moved,
+  shownBackground,
+  shownParameters,
+  type WindowPlan,
+  windowed,
+  windowPlan,
+} from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -685,7 +695,7 @@ type CallCheck = { readonly planned: PlannedCall; readonly safe: boolean } | { r
  * Calls are checked in call order. Consecutive calls that are safe to run together (a
  * `load_skill` call, or a tool whose `isConcurrencySafe` says so) form a group; an unsafe call
  * runs alone, after the group before it, as does a call refused before its tool, which gets its
- * error result. A check that faults ends the calls before it as their own group, which runs and
+ * error result, a call in background mode over the cap among them (`capped`). A check that faults ends the calls before it as their own group, which runs and
  * commits; then the node fails at it. Once a group holds a call (`runGroup` gives `held`), the
  * later calls wait until the hold is answered: none of them starts, and a check that faulted is
  * made again then.
@@ -713,7 +723,7 @@ async function runToolCalls(
     checkNodeStopped(turn);
     // After the stop; nothing of `group` has started yet, so it is skipped whole.
     if (turn.interrupt?.aborted) return skipFrom(turn, group[0]?.index ?? index);
-    const check = await checkCall(turn, call, index, attemptSince);
+    const check = capped(turn, await checkCall(turn, call, index, attemptSince), group);
     if ("error" in check) {
       const before = await runGroup(turn, group);
       return before === "ran" ? await failCall(turn, call, index, check.error) : before === "skipped";
@@ -1354,6 +1364,21 @@ async function checkCall(
   const gate = { source, target, attempt };
   const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
   return { planned, safe: toolset.isConcurrencySafe(checked) };
+}
+
+/**
+ * Return `check`, or its call's refusal when it is in background mode and the cap is reached: the
+ * run's open calls on the agent's steer inbox and `group`'s calls in background mode, open from
+ * their check, number `YIAN_BACKGROUND_MAX_OPEN` or more. Only a fresh check is capped: a call
+ * sent again, or a released one, passed the cap at its first.
+ */
+function capped(turn: ToolTurn, check: CallCheck, group: readonly PlannedCall[]): CallCheck {
+  if ("error" in check || check.planned.window === null) return check;
+  const { background, steerInbox } = turn.ctx;
+  const open = background!.open(steerInbox!.inbox).length + group.filter((planned) => planned.window !== null).length;
+  if (open < current().backgroundMaxOpen) return check;
+  const { call, index } = check.planned;
+  return refused(call, index, new ReportedToolError(capText(open)), true);
 }
 
 /**
