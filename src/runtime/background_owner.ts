@@ -76,15 +76,15 @@ const ENDED = "the call has ended";
 
 /**
  * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
- * note it sent while it ran landed (`note`), it ended while notes were held (`held`), or the run
- * refused its end note (`refused`).
+ * note it sent while it ran landed (`note`), it ended while notes were held (`held`), the run
+ * refused its end note (`refused`), or a host's withdraw took one of its notes (`taken`).
  */
 export interface NoteEvent {
   /** The run's log, as the host named it. */
   readonly log: string;
   readonly handle: string;
-  readonly kind: "end" | "note" | "held" | "refused";
-  /** Whether the agent reads it only with its next turn: only a quiet `note`. */
+  readonly kind: "end" | "note" | "held" | "refused" | "taken";
+  /** Whether the agent reads it only with its next turn: a quiet note, sent or taken. */
   readonly quiet: boolean;
   /** The seq of its send, or of the `background_settled` that settled a `held` or `refused` call. */
   readonly seq: number;
@@ -377,9 +377,19 @@ export class LogOwner {
     for (const [seq, { call }] of this.#unread) if (waits.inboxes.get(call.inbox)?.unread.includes(seq) !== true) this.#unread.delete(seq);
   }
 
-  /** Abort every call this owner still runs when `record`, appended outside a segment, ends the run. */
+  /**
+   * Take in `record`, a host's delivery: a cancel aborts every call this owner still runs, and a
+   * withdraw of any `by` but a tool's that took notes of this owner's is told to the host as `taken`.
+   */
   sawRecord(record: RunRecord): void {
     if (record instanceof RunCancelledRecord) for (const { call } of this.#live.values()) this.#cancel(call);
+    if (!(record instanceof InboxWithdrawnRecord) || record.by?.kind === "tool") return;
+    for (const seq of record.events) {
+      const sent = this.#unread.get(seq);
+      if (sent === undefined) continue;
+      this.#unread.delete(seq);
+      this.#tell(sent.call, { kind: "taken", quiet: sent.quiet, seq, outcome: sent.outcome });
+    }
   }
 
   /** Abort `call`, which the run's end cancelled, once. */

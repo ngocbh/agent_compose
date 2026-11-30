@@ -299,7 +299,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [] });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [], endSent: null });
   });
   return map;
 }

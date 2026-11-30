@@ -15,9 +15,10 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
+import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send, withdraw } from "../src/run.ts";
 import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
+import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
   type BackgroundCancelled,
@@ -699,4 +700,52 @@ test("the last release sends each owed note again, once; a held end goes as its 
   const count = sendsOf(log).length;
   await outer.release();
   expect(sendsOf(log)).toHaveLength(count);
+});
+
+test("a host withdraw that takes a call's end note leaves it withdrawn, and yian never sends it again", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  build.finish("done");
+  await until(() => settled(log, H) && notes.length === 1);
+  const endSeq = callOf(log, H)!.settledAt!;
+  const taken = await withdraw(log, "m", { env }); // no by: every unread send
+  expect(taken.map((event) => [event.seq, event.by])).toEqual([[endSeq, { kind: "tool", name: "build", run: expect.any(String), node: "loop#0/chat" }]]);
+  expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", owed: [] });
+  expect(notes.at(-1)).toEqual({ log, handle: H, kind: "taken", quiet: false, seq: endSeq, outcome: "done" });
+  // A hold has nothing left to withhold, and its release nothing to send.
+  const records = readRunLog(log).length;
+  await (await holdNotes(log)).release();
+  expect(readRunLog(log)).toHaveLength(records);
+});
+
+test("a host withdraw through the engine moving the run takes a note too, and the host hears of it", async () => {
+  const build = slowTool({ wait: 0 });
+  const notes: NoteEvent[] = [];
+  let log = "";
+  let runEnv = env;
+  // Runs after `build` moved: its end note lands while the agent runs, and the host takes it back.
+  const lookup = tool({
+    name: "lookup",
+    description: "Look.",
+    parameters: { type: "object" },
+    execute: async () => {
+      const handle = build.calls[0]!.ctx.background!.handle;
+      build.finish("done");
+      await until(() => notes.length === 1);
+      await withdraw(log, "m", { env: runEnv, events: [callOf(log, handle)!.settledAt!] });
+      return "found";
+    },
+  });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["lookup", {}, "c2"]), textReply("started")], CONFIG);
+  const flow = await loadFlow(chatLoop({ times: 2, tools: ["build", "lookup"] }));
+  log = freshLog();
+  runEnv = hostEnv(dirname(log));
+  const drive = { env: runEnv, log, tools: { build: build.tool, lookup }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
+  await runFlow(flow, {}, drive);
+  await send(log, "m", userText("go"), { env: runEnv });
+  expect((await advance(drive)).status).toBe("waiting");
+  const handle = handleOf(log, "c1");
+  expect(notes.map((note) => note.kind)).toEqual(["end", "taken"]);
+  expect(callOf(log, handle)).toMatchObject({ delivered: "withdrawn" });
+  // The agent never read it.
+  expect(model.requests[1]!.messages.some((message) => message.text().includes("ended after"))).toBe(false);
 });

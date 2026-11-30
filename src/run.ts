@@ -2436,7 +2436,10 @@ async function deliverTo(
       before(engine.state);
       return engine.deliver(op);
     });
-    if ("delivered" in found) return found.delivered;
+    if ("delivered" in found) {
+      if (found.delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(found.delivered.record);
+      return found.delivered;
+    }
     const runHold = found.hold;
     let authority: JsonlRunLog | null = null;
     let primary: { error: unknown } | null = null;
