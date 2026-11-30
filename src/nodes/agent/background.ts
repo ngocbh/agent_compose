@@ -181,10 +181,19 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
   const moved = new AbortController();
   const timer = new AbortController();
   let progress: string | null = null;
+  let warned = false;
   const context: BackgroundContext = {
     handle: call.handle,
     moved: moved.signal,
-    progress: (text) => void (progress = String(text)),
+    progress: (text) => {
+      const shown = String(text);
+      // The yield records it, and a log holds only well-formed text.
+      if (shown.isWellFormed()) progress = shown;
+      else if (!warned) {
+        warned = true;
+        warn(`tool \`${call.tool}\`'s progress isn't well-formed text, so it is left out`);
+      }
+    },
     note: async () => ({ sent: false, reason: NO_NOTES }),
   };
   let state: "window" | "moving" | "moved" | "over" = "window";
@@ -284,8 +293,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
 /**
  * Ask a tool's `onYield` hook (`ask`) for its moving call's label and text, for up to `graceMs` on
  * `scheduler` and until `stop` aborts. Resolve with what it gives, or with why it gave nothing
- * usable: it threw or rejected, answered late, or gave anything but `{label?, text?}`, each a
- * string, the label not empty. Never rejects.
+ * usable: it threw or rejected, answered late, or gave anything but `{label?, text?}`, each
+ * well-formed text, the label not empty. Never rejects.
  */
 async function askYield(
   ask: () => unknown,
@@ -299,7 +308,7 @@ async function askYield(
   try {
     const answer = await Promise.race([Promise.resolve(ask()), scheduler.sleep(graceMs, stop).then(() => late)]);
     if (answer === late) return `${hook} gave no answer within ${graceMs / 1000} s`;
-    return yieldInfo(answer) ?? `${hook} must give {label?, text?}, each a string`;
+    return yieldInfo(answer) ?? `${hook} must give {label?, text?}, each well-formed text`;
   } catch (error) {
     let why: string;
     try {
@@ -316,9 +325,10 @@ function yieldInfo(value: unknown): YieldInfo | null {
   if (value === undefined) return {};
   if (!isRecord(value) || Object.keys(value).some((key) => key !== "label" && key !== "text")) return null;
   const { label, text } = value;
-  if ((label !== undefined && (typeof label !== "string" || label === "")) || (text !== undefined && typeof text !== "string")) {
-    return null;
-  }
+  // The yield records both, and a log holds only well-formed text.
+  const fits = (given: unknown): given is string | undefined =>
+    given === undefined || (typeof given === "string" && given.isWellFormed());
+  if (!fits(label) || label === "" || !fits(text)) return null;
   return { ...(label === undefined ? {} : { label }), ...(text === undefined ? {} : { text }) };
 }
 

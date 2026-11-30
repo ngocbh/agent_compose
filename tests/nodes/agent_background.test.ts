@@ -442,7 +442,7 @@ test("onYield names the label and adds its text; a late, throwing or ill-shaped 
   expect(warnings).toEqual([
     "tool `t1`'s onYield gave no answer within 2 s, so its call is signed `t1 1`",
     "tool `t2`'s onYield failed (no shell), so its call is signed `t2 1`",
-    "tool `t3`'s onYield must give {label?, text?}, each a string, so its call is signed `t3 1`",
+    "tool `t3`'s onYield must give {label?, text?}, each well-formed text, so its call is signed `t3 1`",
   ]);
 });
 
@@ -583,4 +583,39 @@ test("a call refused at the cap is written before its group's calls start, and i
   ]);
   expect(model.requests[1]!.messages.slice(-2).map((message) => (message.parts[0] as ToolResultPart).callId)).toEqual(["c1", "c2"]);
   expect(build.calls).toHaveLength(1);
+});
+
+test("a hook's text or a progress that isn't well-formed text is left out, with a warning", async () => {
+  const scheduler = virtualScheduler(0);
+  const hooked = tool({
+    name: "build",
+    description: "Build.",
+    parameters: { type: "object" },
+    background: { wait: 1, label: "maker", onYield: () => ({ label: "shell 3", text: "a \uD800 b" }) },
+    execute: (_args, ctx) => {
+      ctx.background!.progress("compiling");
+      return new Promise(() => {});
+    },
+  });
+  const progressed = tool({
+    name: "deploy",
+    description: "Deploy.",
+    parameters: { type: "object" },
+    background: { wait: 1 },
+    execute: (_args, ctx) => {
+      ctx.background!.progress("uploading");
+      ctx.background!.progress("a \uDC00 b");
+      return new Promise(() => {});
+    },
+  });
+  const warnings: string[] = [];
+  const test0 = agentContext({ model: callsTo(["build", "deploy"]), tools: { build: hooked, deploy: progressed }, background: fakeBackground(), scheduler });
+  const { steps, failed } = await withWarnings((message) => void warnings.push(message), () => runAgentWith(test0));
+  expect(failed).toBe(false);
+  expect([yieldOf(steps, "c1")!["label"], resultText(steps, "c1")!.endsWith("\n\ncompiling")]).toEqual(["build 1", true]);
+  expect(resultText(steps, "c2")!.endsWith("\n\nuploading")).toBe(true);
+  expect(warnings).toEqual([
+    "tool `build`'s onYield must give {label?, text?}, each well-formed text, so its call is signed `build 1`",
+    "tool `deploy`'s progress isn't well-formed text, so it is left out",
+  ]);
 });
