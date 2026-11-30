@@ -355,6 +355,10 @@ describe("checkCase", () => {
       `${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{x: a}]}]}}}`,
       "unknown key `host.tools.t.results[0].notes.x`",
     ],
+    [
+      `${RUN}host: {tools: {t: {parameters: {}, background: {on_yield: {}}, results: [{return: 1, ends: waiting, notes: [{text: a}]}]}}}`,
+      "`host.tools.t.results[0].notes` is for a stub without `background.on_yield`, whose call moves at once",
+    ],
     [TOOL("[{raise: {class: A}}]"), "`host.tools.t.results[0].raise.message` is required"],
     [
       TOOL("[{raise: {class: A, message: m, x: 1}}]"),

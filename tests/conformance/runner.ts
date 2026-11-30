@@ -714,6 +714,10 @@ function checkStub(where: string, entry: Value | undefined): void {
         if (step["ends"] !== "waiting" || !Array.isArray(notes) || !notes.every(fits)) {
           throw new Error(`\`${at}.notes\` is a list of \`{text, quiet?}\`, for an entry that \`ends: waiting\``);
         }
+        // Sent a microtask after the move, they would come before the hook's answer, so before the yield.
+        if (isMapping(tool["background"]) && Object.hasOwn(tool["background"], "on_yield")) {
+          throw new Error(`\`${at}.notes\` is for a stub without \`background.on_yield\`, whose call moves at once`);
+        }
       }
       if (Object.hasOwn(step, "raise")) {
         const raiseKeys = new Set(["class", "message", "retry_after"]);

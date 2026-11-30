@@ -1,9 +1,9 @@
 # `build` declares `background: {wait: 0}`, moves at once, and sends a quiet note right after: an
 # action of the tool `background`, signed `build 1`, whose summary is the note's text. An action
 # never steers, so it starts no model call: the agent reads it with its next one. The flow skips
-# a turn whose messages are all actions, as `yian chat`'s does, so a quiet note left unread at a
-# turn's end would start no turn either. The call ends while the run waits, and its loud end note
-# starts the second turn.
+# a turn whose messages are all actions and keeps them for the next, as `yian chat`'s `noted`
+# does, so a quiet note left unread at a turn's end would start no turn either, nor be lost. The
+# call ends while the run waits, and its loud end note starts the second turn.
 kind: run
 flow: |
   id: bg
@@ -16,6 +16,7 @@ flow: |
       kind: loop
       input:
         m: ${input.m}
+        noted: !list(Message) []
         said: !Optional(str) null
       times: 2
       nodes:
@@ -27,13 +28,16 @@ flow: |
               then: chat
         chat:
           kind: agent
-          input: {got: "${heard.output.events}"}
-          prompt: "heard ${got}"
+          input: {noted: "${input.noted}", got: "${heard.output.events}"}
+          prompt:
+            - ${noted}
+            - ${got}
           tools: [build]
           steer_inbox: ${input.m}
           background_tools: true
           output: !Optional(str)
       output:
+        noted: ${input.noted + heard.output.events if chat.output == null else []}
         said: ${chat.output}
   output: ${loop.output.said}
 run: {run_id: r1, num_workers: 0}
@@ -95,11 +99,11 @@ expect:
       [node_started, loop#0/route],
       [node_routed, loop#0/route, {handle: chat}],
       [node_started, loop#0/chat],
-      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 08234a09c2c8ed33f179573fb33084b3ecc4dc048ab2ab609d53f3d22f528412, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 85ad3261ec7938147a3c5f0f7de46b467b27db9aa665ad987d6b975303a943c0, response_id: null, usage: null}}],
       [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
       [pool_commit, __start__, {background: {handle: r1/loop#0/chat/1/0, note: 1}, by: {kind: tool, name: build, node: loop#0/chat, run: r1}, key: __start__.m, value: {author: build 1, parts: [{arguments: {handle: r1/loop#0/chat/1/0, tool: build}, summary: checkpoint saved, tool: background, type: action}], role: user}}],
       [node_step, loop#0/chat, {n: 3, step: {from: [25], inbox: m, kind: steer}}],
-      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: e63a5df7cade93a6571aa395c4e353994bb4620aca40f4fd59f0e7a1e36b71f9, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: fb34e457731eb2461b47c5d635e1a90c5b3e0cda317045ac4784974269ba4a42, response_id: null, usage: null}}],
       [pool_commit, loop#0/chat, {value: started}],
       [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [23, 24, 26, 27]}],
       [node_succeeded, loop#0/chat, {commit: 28, messages: 29}],
@@ -144,7 +148,7 @@ expect:
       [node_started, loop#1/route],
       [node_routed, loop#1/route, {handle: chat}],
       [node_started, loop#1/chat],
-      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: built, type: text}], role: assistant}, purpose: chat, request_sha256: 60e33af713b450c45808d5baac3f6cf1c84883791530ba5191a418c1bc7c41e7, response_id: null, usage: null}}],
+      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: built, type: text}], role: assistant}, purpose: chat, request_sha256: 7b426b09cfcd5f162a5a7669e492496c9408f89c582a9c211d1134e6f1917a95, response_id: null, usage: null}}],
       [pool_commit, loop#1/chat, {value: built}],
       [pool_commit, loop#1/chat, {key: loop#1/chat.new_messages, steps: [49]}],
       [node_succeeded, loop#1/chat, {commit: 50, messages: 51}],

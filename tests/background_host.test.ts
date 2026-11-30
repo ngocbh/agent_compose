@@ -507,16 +507,46 @@ test("a loud note is numbered, keyed and signed, and refused before the move, af
   expect(await ctx.background!.note("late")).toEqual({ sent: false, reason: "the call has ended" });
 });
 
-/** `chatLoop()`, but a turn whose messages are all actions skips the agent, as `yian chat` does. */
-const SKIPS_ACTION_ONLY_TURNS = chatLoop({ times: 3 }).replace(
-  "      chat:\n",
-  `      route:
+/**
+ * A chat loop of three turns that skips a turn whose messages are all actions and keeps them for
+ * the next one, as `yian chat`'s `noted` does: `chat` reads the kept actions, then the new messages.
+ */
+const SKIPS_ACTION_ONLY_TURNS = `
+id: bg
+name: bg
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+nodes:
+  loop:
+    kind: loop
+    input:
+      m: \${input.m}
+      noted: !list(Message) []
+      said: !Optional(str) null
+    times: 3
+    nodes:
+      heard: {kind: call, call: take, input: {from: "\${input.m}", take: all}}
+      route:
         kind: case
         cases:
           - when: \${not all([len(e.parts) > 0 and all([p.type == "action" for p in e.parts]) for e in heard.output.events])}
             then: chat
-      chat:\n`,
-);
+      chat:
+        kind: agent
+        input: {noted: "\${input.noted}", got: "\${heard.output.events}"}
+        prompt:
+          - \${noted}
+          - \${got}
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !Optional(str)
+    output:
+      noted: \${input.noted + heard.output.events if chat.output == null else []}
+      said: \${chat.output}
+output: \${loop.output.said}
+`;
 
 test("a quiet note is an action signed by the label, and an action-only turn is skipped", async () => {
   const build = slowTool({ wait: 0 });
@@ -537,17 +567,34 @@ test("a quiet note is an action signed by the label, and an action-only turn is 
   expect(model.requests).toHaveLength(2);
 });
 
-test("a loud note moves the agent's other calls still in their window", async () => {
-  // `a` moves at once and sends a note just after; `b`, beside it, is still in its 30 s window.
+test.each([
+  ["a loud note moves", false, "steer"],
+  ["a quiet note never moves", true, "window"],
+] as const)("%s the agent's other calls still in their window", async (_name, quiet, moved) => {
+  // `a` moves at once and sends a note just after; `b`, beside it, is still in its 1 s window.
   const noteOnMove = (ctx: ToolContext) =>
-    ctx.background!.moved.addEventListener("abort", () => queueMicrotask(() => void ctx.background!.note("half way")), { once: true });
+    ctx.background!.moved.addEventListener("abort", () => queueMicrotask(() => void ctx.background!.note("half way", { quiet })), { once: true });
   const a = slowTool({ wait: 0 }, {}, { name: "a", safe: true, onStart: noteOnMove });
-  const b = slowTool({ wait: 30 }, {}, { name: "b", safe: true });
+  const b = slowTool({ wait: 1 }, {}, { name: "b", safe: true });
   const model = new ScriptedModel([callReply(["a", {}, "c1"], ["b", {}, "c2"]), textReply("started")], CONFIG);
   const { log } = await chat(chatLoop({ times: 2, tools: ["a", "b"] }), { tools: { a: a.tool, b: b.tool }, models: serving(model) }, "go");
   expect(sendsOf(log).at(-1)).toMatchObject({ key: `background:${handleOf(log, "c1")}:1` });
-  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c2")).toMatchObject({ label: "b 1", moved: "steer" });
-  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")).toContain("A new message came, so it moved early.");
+  // An action is no steer: `b` runs out its window.
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c2")).toMatchObject({ label: "b 1", moved });
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")!.includes("A new message came, so it moved early.")).toBe(!quiet);
+});
+
+test("a quiet note a skipped turn read is kept, and the next turn's request holds it", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("nothing new")], CONFIG);
+  const { log, env, drive } = await chat(SKIPS_ACTION_ONLY_TURNS, { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(await build.calls[0]!.ctx.background!.note("checkpoint saved", { quiet: true })).toEqual({ sent: true });
+  expect((await advance(drive)).status).toBe("waiting"); // the take reads it; the turn is skipped
+  await send(log, "m", userText("anything new?"), { env });
+  await advance(drive);
+  expect(model.requests).toHaveLength(3);
+  const request = JSON.stringify(model.requests[2]);
+  expect([request.includes("checkpoint saved"), request.includes("anything new?")]).toEqual([true, true]);
 });
 
 /**
