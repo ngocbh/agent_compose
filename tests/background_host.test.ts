@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
+import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { advance, type NoteEvent, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
@@ -27,6 +28,7 @@ import {
   settled,
   slowTool,
   stepsOf,
+  toolResultText,
   until,
   yieldOf,
 } from "./helpers/background_flows.ts";
@@ -234,4 +236,27 @@ test("a waiting run lists its open background calls, and onNote fires once the n
   const next = await advance(drive);
   expect([next.status, next.background]).toEqual(["succeeded", []]);
   expect(model.requests[2]!.messages.at(-1)!.text()).toContain("build 1 (handle `");
+});
+
+test("a note's turn is held to the agent's tool-iteration cap, and counts toward the loop's times", async () => {
+  const flowText = chatLoop({ times: 2, tools: ["build", "lookup"] }).replace(
+    "        background_tools: true\n",
+    "        background_tools: true\n        env: {max_tool_iterations: 2}\n",
+  );
+  const build = slowTool({ wait: 0 });
+  const lookup = slowTool(null, {}, { endsAtOnce: true, name: "lookup" });
+  const model = new ScriptedModel(
+    [
+      callReply(["build", {}, "c1"]), textReply("started"), // turn 1
+      callReply(["lookup", {}, "l1"]), callReply(["lookup", {}, "l2"]), textReply("it built"), // the note's turn
+    ],
+    CONFIG,
+  );
+  const { log, drive } = await chat(flowText, { tools: { build: build.tool, lookup: lookup.tool }, models: serving(model) }, "go");
+  build.finish("exit 0");
+  await until(() => settled(log, handleOf(log, "c1")));
+  const result = await advance(drive);
+  expect(lookup.calls).toHaveLength(1); // the second call met the cap
+  expect(toolResultText(model.requests[4]!, "l2")).toBe(toolLimitText(2));
+  expect(result.status).toBe("succeeded"); // the note's turn was the loop's second, and last
 });
