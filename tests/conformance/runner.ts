@@ -100,6 +100,7 @@ import {
   type AdvanceOptions,
   advance,
   type BackgroundRunOptions,
+  type NoteEvent,
   close,
   complete,
   interrupt,
@@ -1533,6 +1534,7 @@ export async function main(
   let passed = 0;
   let failed = 0;
   let pending = 0;
+  Object.assign(SWEEP_COUNTS, { open: 0, lost: 0 });
   const fixturesDir = join(dirname(casesDir), "fixtures");
   for (const entry of selected) {
     let failure: string | undefined;
@@ -2314,13 +2316,13 @@ interface Host {
   background: BackgroundRunOptions;
   /**
    * End each call of a stub entry with `ends: waiting` whose yield the log holds, as its tool's work
-   * finishes while the run waits; return how many it ended.
+   * finishes while the run waits; return their handles.
    */
-  endWaiting: () => number;
+  endWaiting: () => readonly string[];
   /** Forget the `ends: waiting` calls still pending, as a cut run's are: none of them ends. */
   abandon: () => void;
-  /** Resolve once `count` more notes landed than had when it was called; a `CaseFailure` after 10 s. */
-  notes: (count: number) => Promise<void>;
+  /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s. */
+  notes: (handles: readonly string[]) => Promise<void>;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
   resumeGate: BeforeToolCall | null;
   /** Each call the hook was asked about, in order, as `{tool, call_id, node, source, arguments, attempt, scopes}`. */
@@ -2374,7 +2376,7 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   const crashed: Host["crashed"] = new Map();
   // The pending calls of `ends: waiting` entries, and the notes that landed.
   const ended = new Set<{ readonly callId: string; readonly end: () => void }>();
-  let landed = 0;
+  const landed = new Set<string>();
   const heard: (() => void)[] = [];
   const stopper = new AbortController();
   const stopError = new ConformanceStop();
@@ -2623,25 +2625,25 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   const releaseLocks = () => {
     for (const lock of locks.splice(0)) lock.release();
   };
-  const onNote = () => {
-    landed += 1;
+  const onNote = (note: NoteEvent) => {
+    landed.add(note.handle);
     for (const wake of heard.splice(0)) wake();
   };
   const background: BackgroundRunOptions = { ...(get(spec, "background", {}) as BackgroundRunOptions), onNote };
   const endWaiting = () => {
+    if (ended.size === 0) return [];
     const yields = new Set(readRunLog(log).flatMap(({ record }) => {
       const handle = record instanceof NodeStepRecord ? (record.step["background"] as Case | undefined)?.["handle"] : undefined;
       return handle === undefined ? [] : [handle as string];
     }));
     const ending = [...ended].filter(({ callId }) => yields.has(callId));
     for (const call of ending) call.end();
-    return ending.length;
+    return ending.map(({ callId }) => callId);
   };
-  const notes = async (count: number) => {
-    const until = landed + count;
+  const notes = async (handles: readonly string[]) => {
     const timeout = Date.now() + 10_000;
-    while (landed < until) {
-      if (Date.now() > timeout) throw new CaseFailure(`${until - landed} of ${count} background notes never landed`);
+    for (let missing = handles; missing.length > 0; missing = handles.filter((handle) => !landed.has(handle))) {
+      if (Date.now() > timeout) throw new CaseFailure(`the end notes of ${missing.join(", ")} never landed`);
       await new Promise<void>((wake) => {
         heard.push(wake);
         setTimeout(wake, 100);
@@ -3127,8 +3129,8 @@ async function moveOn(
   host: Pick<Host, "endWaiting" | "notes">,
 ): Promise<RunResult | null> {
   while (result === null || result.status === "waiting") {
-    const ending = result === null ? 0 : host.endWaiting();
-    if (ending > 0) {
+    const ending = result === null ? [] : host.endWaiting();
+    if (ending.length > 0) {
       await host.notes(ending);
       result = await step();
       continue;
