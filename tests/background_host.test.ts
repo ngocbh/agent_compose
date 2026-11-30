@@ -14,8 +14,9 @@ import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, cancel, interrupt, type NoteEvent, runFlow, send } from "../src/run.ts";
+import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { pending } from "../src/tools/context.ts";
 import {
   type BackgroundCancelled,
   DEFAULT_PEOPLE,
@@ -357,4 +358,20 @@ test("a call a standing interrupt moved still starts a turn when its note lands"
   const next = await advance(drive);
   expect([next.status, next.output]).toEqual(["succeeded", "it built"]);
   expect(model.requests[1]!.messages.at(-1)!.text()).toContain("build 1 (handle `");
+});
+
+test("a released call gets the window and moves like any call, an interrupt included", async () => {
+  const build = slowTool({ wait: 30 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), beforeToolCall: () => pending() };
+  const { log, env: runEnv, drive } = await chat(chatLoop({ times: 2 }), options, "go");
+  const [held] = pendingCalls(log);
+  await release(log, held!.callId, { env: runEnv });
+  const running = advance(drive);
+  await until(() => build.calls.length === 1);
+  await interrupt(log, "m", { env: runEnv, standing: false });
+  expect((await running).status).toBe("waiting");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ handle: held!.callId, moved: "interrupt" });
+  // Moved, never cut: the release keeps an interrupt from cutting a call it ran.
+  expect([build.calls[0]!.ctx.signal.aborted, build.calls[0]!.ctx.interrupted.aborted]).toEqual([false, false]);
 });
