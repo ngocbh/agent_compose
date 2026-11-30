@@ -26,6 +26,7 @@ import {
 } from "../src/tools/background.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
 import {
+  backgroundOfLog,
   callOf,
   chat,
   chatLoop,
@@ -36,6 +37,7 @@ import {
   settleTicks,
   slowTool,
   stepsOf,
+  resultText,
   toolResultText,
   until,
   yieldOf,
@@ -374,4 +376,46 @@ test("a released call gets the window and moves like any call, an interrupt incl
   expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ handle: held!.callId, moved: "interrupt" });
   // Moved, never cut: the release keeps an interrupt from cutting a call it ran.
   expect([build.calls[0]!.ctx.signal.aborted, build.calls[0]!.ctx.interrupted.aborted]).toEqual([false, false]);
+});
+
+/** Agents `a`, then `b`, both reading `m` as their steer inbox with `background_tools`; then the run waits at a take. */
+const TWO_AGENTS_ONE_INBOX = `
+id: two
+name: two
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+nodes:
+  heard: {kind: call, call: take, input: {from: "\${input.m}", take: all}}
+  a:
+    kind: agent
+    input: {got: "\${heard.output.events}"}
+    prompt: "heard \${got}"
+    tools: [build]
+    steer_inbox: \${input.m}
+    background_tools: true
+    output: !Optional(str)
+  b:
+    kind: agent
+    depends_on: [a]
+    prompt: go on
+    tools: [build]
+    steer_inbox: \${input.m}
+    background_tools: true
+    output: !Optional(str)
+  rest: {kind: call, call: take, depends_on: [b], input: {from: "\${input.m}", take: all}}
+output: \${b.output}
+`;
+
+test("two agents on one steer inbox share its calls and its cap", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"]), textReply("a started"), callReply(["build", {}, "c1"]), textReply("b waits")],
+    CONFIG,
+  );
+  const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_OPEN: "1" }) };
+  const { log } = await chat(TWO_AGENTS_ONE_INBOX, options, "go");
+  expect(resultText(stepsOf(log, "b"), "c1")).toBe("1 background call is open; wait for a note saying one ended before you start another.");
+  expect(backgroundOfLog(log).map((call) => [call.node, call.inbox, call.state])).toEqual([["a", "m", "open"]]);
+  expect(build.calls).toHaveLength(1);
 });
