@@ -19,9 +19,10 @@ import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
-import { backgroundEnd } from "../../src/tools/background.ts";
+import { backgroundEnd, type YieldInfo } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
 import type { GatedCall } from "../../src/tools/gate.ts";
+import type { JsonObject } from "../../src/typesys/json.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
@@ -334,7 +335,7 @@ test("a steer that lands just after the call ended in its window moves nothing: 
   const steer = new AbortController();
   const writes: string[] = [];
   let done: Promise<unknown> = Promise.resolve();
-  const call = { plan: { stem: "build", waitMs: 5_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal };
+  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal };
   const ports = {
     background: fakeBackground(),
     scheduler: virtualScheduler(0),
@@ -408,4 +409,34 @@ test("a call's wait sets its window, clamped to the tool's maxWait", async () =>
   const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool }, background: fakeBackground(), scheduler }));
   expect(resultText(steps, "c1")).toContain("30 s so far");
   expect(build.calls[0]!.args).toEqual({});
+});
+
+/** A model whose first reply calls each of `names` once, as `c1`, `c2`, ..., then answers `done`. */
+const callsTo = (names: readonly string[]) =>
+  new ScriptedModel([callReply(...names.map((name, i) => [name, {}, `c${i + 1}`] as [string, JsonObject, string])), textReply("done")], CONFIG);
+
+test("onYield names the label and adds its text; a late, throwing or ill-shaped hook falls back with a warning", async () => {
+  const scheduler = virtualScheduler(0);
+  const hooks = [
+    () => ({ label: "shell 3", text: "$ make\nbuilding..." }),
+    () => new Promise<YieldInfo>(() => {}), // past YIAN_BACKGROUND_YIELD_GRACE_SECONDS
+    () => {
+      throw new Error("no shell");
+    },
+    () => ({ label: 3 }) as unknown as YieldInfo,
+    async () => ({ text: "half way" }), // no label: the declared one, else the tool's name
+  ];
+  const tools = Object.fromEntries(hooks.map((onYield, i) => [`t${i}`, slowTool({ wait: 0, onYield }, {}, { name: `t${i}` }).tool]));
+  const warnings: string[] = [];
+  const test0 = agentContext({ model: callsTo(Object.keys(tools)), tools, background: fakeBackground(), scheduler });
+  const { steps } = await withWarnings((message) => void warnings.push(message), () => runAgentWith(test0));
+  expect(["c1", "c2", "c3", "c4", "c5"].map((id) => yieldOf(steps, id)!["label"])).toEqual(["shell 3", "t1 1", "t2 1", "t3 1", "t4 1"]);
+  expect(resultText(steps, "c1")).toEndWith("don't poll it.\n\n$ make\nbuilding...");
+  expect(resultText(steps, "c5")).toEndWith("\n\nhalf way");
+  expect(resultText(steps, "c2")).toContain("2 s so far"); // the grace, on the run's clock
+  expect(warnings).toEqual([
+    "tool `t1`'s onYield gave no answer within 2 s, so its call is signed `t1 1`",
+    "tool `t2`'s onYield failed (no shell), so its call is signed `t2 1`",
+    "tool `t3`'s onYield must give {label?, text?}, each a string, so its call is signed `t3 1`",
+  ]);
 });

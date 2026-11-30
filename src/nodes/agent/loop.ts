@@ -1333,9 +1333,12 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null);
   // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
-  const signals = { interrupted: interrupted.signal, steered: window === null ? steered.signal : new AbortController().signal };
+  let signals = { interrupted: interrupted.signal, steered: steered.signal };
+  const ask = (signal: AbortSignal, background: BackgroundContext) =>
+    toolset.askYield(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
+  const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null, ask);
+  if (window !== null) signals = { ...signals, steered: new AbortController().signal };
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
     toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,

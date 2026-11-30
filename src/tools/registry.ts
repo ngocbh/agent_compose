@@ -1203,6 +1203,21 @@ export class ToolSet {
   }
 
   /**
+   * @internal Return what checked call `call`'s tool's `onYield` hook gives for the argument
+   * `execute` gets and the context `invoke` gives it with `options`, unchecked; `undefined` for a
+   * tool without one.
+   *
+   * @throws TypeError for a value that isn't a `CheckedCall`; whatever `onYield` throws.
+   */
+  askYield(call: CheckedCall, options?: InvokeOptions): unknown {
+    const entry = CALLS.get(call);
+    if (entry === undefined) throw new YianTypeError("askYield takes a CheckedCall from validate");
+    // `?.`: a tool built by an older copy of yian has no `background` field.
+    const onYield = entry.tool.background?.onYield ?? null;
+    return onYield === null ? undefined : onYield(entry.args(), this.contextOf(call.toolId, options));
+  }
+
+  /**
    * Check one call as `validate` describes, against the trusted schema when `trusted` is set, and
    * return the call recorded with its tool and argument.
    */

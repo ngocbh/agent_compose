@@ -219,7 +219,7 @@ export class LogOwner {
       while (taken.some((other) => (apart ? labelsAlike(`${base} ${k}`, other) !== null : other === `${base} ${k}`))) k++;
       return `${base} ${k}`;
     };
-    let label = numbered(stem, false);
+    let label = labelStem(stem) === stem ? numbered(stem, false) : stem;
     const alike = taken.find((other) => labelsAlike(label, other) !== null);
     if (alike !== undefined) {
       const fallback = numbered(tool, true);

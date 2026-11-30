@@ -19,7 +19,8 @@ import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import type { Author } from "../../src/memory/base.ts";
-import type { BackgroundCall } from "../../src/runtime/background.ts";
+import { type BackgroundCall, BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
   decodeRecord,
@@ -31,7 +32,7 @@ import {
 } from "../../src/runtime/log.ts";
 import { backgroundOf, emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import { replayRecords, RunState } from "../../src/runtime/state.ts";
-import { type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
+import { type BackgroundLabels, type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import { type ToolEntry, ToolSet } from "../../src/tools/registry.ts";
@@ -278,30 +279,57 @@ export function replayLog(log: string, flow: ComposedFlow, options: { through?: 
   return replayRecords(new RunState(copyGraph(flow.compiled)), records, { growBuilder: buildGrow });
 }
 
-/** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted. */
+/** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted and the labels it holds claimed. */
 export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
+  /** The labels claimed and neither committed nor dropped. */
+  claims(): readonly string[];
 }
 
 /**
- * A stand-in `NodeBackground`: owner `options.owner` (`o1`), no open calls, labels numbered per
- * stem (a dropped claim gives its number back), and an inbox that holds messages unless
- * `options.holds` is false. It keeps each call it adopts.
+ * A stand-in `NodeBackground`: owner `options.owner` (`o1`), no open calls, an inbox that holds
+ * messages unless `options.holds` is false, and labels claimed by a real owner over a run whose
+ * calls signed `options.used` (none by default), checked against `options.labels`. A committed
+ * claim joins those calls, as its yield joins a run's. It keeps each call it adopts.
  */
-export function fakeBackground(options: { owner?: string; holds?: boolean } = {}): FakeBackground {
+export function fakeBackground(
+  options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[] } = {},
+): FakeBackground {
   const adopted: AdoptedCall[] = [];
-  const claims = new Map<string, number>();
+  const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
+  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
+  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
+  const owner = owners.forLog("/fake/run.jsonl", segment);
+  const run = new BackgroundState();
+  const sign = (label: string) => {
+    const handle = `r/used/${run.calls.size}/0`;
+    run.calls.set(handle, { handle, inbox: "m", tool: "build", label, node: "used", owner: "o0", startedAt: 0, yieldSeq: 1, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 2 });
+  };
+  for (const label of options.used ?? []) sign(label);
+  const claimed = new Set<string>();
   return {
     adopted,
+    claims: () => [...claimed],
     owner: () => options.owner ?? "o1",
     open: () => [],
-    labels: { people: DEFAULT_PEOPLE, reserved: {} },
+    labels,
     holdsMessages: () => options.holds ?? true,
     adopt: (call) => void adopted.push(call),
-    claimLabel: (stem) => {
-      const k = (claims.get(stem) ?? 0) + 1;
-      claims.set(stem, k);
-      return { label: `${stem} ${k}`, committed: () => {}, drop: () => void claims.set(stem, k - 1) };
+    claimLabel: (label, tool) => {
+      const claim = owner.claimLabel(label, run, tool);
+      claimed.add(claim.label);
+      return {
+        label: claim.label,
+        committed: () => {
+          claimed.delete(claim.label);
+          claim.committed();
+          sign(claim.label);
+        },
+        drop: () => {
+          claimed.delete(claim.label);
+          claim.drop();
+        },
+      };
     },
   };
 }
