@@ -128,7 +128,7 @@ import {
   runRecordAt,
   type RunStartedRecord,
 } from "../../src/runtime/log.ts";
-import { unfinishedStatus } from "../../src/runtime/run_index.ts";
+import { emptyRunScan, foldRunScan, unfinishedStatus } from "../../src/runtime/run_index.ts";
 import { addCrashedAttempts } from "../../src/runtime/state.ts";
 import { waitInfos, wakeableNodes, wakeAt, withdrawableEvents } from "../../src/runtime/waits.ts";
 import { ASK, pending, type ToolContext } from "../../src/tools/context.ts";
@@ -1579,6 +1579,9 @@ export async function main(
   }
   const cases = selected.length === 1 ? "case" : "cases";
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
+  const { open, lost } = SWEEP_COUNTS;
+  const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
+  if (open + lost > 0) write(`crash sweep: skipped ${cuts(open)} with an open background call, read ${cuts(lost)} as a lost move`);
   return failed > 0 ? 1 : 0;
 }
 
@@ -3842,6 +3845,23 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
 }
 
 /**
+ * @internal Return each `k` whose records `0..k` of `records` hold an open background call, by the
+ * run scan's own fold (never `backgroundOf`, which reads the run's end through `scanStatus`).
+ */
+export function openBackgroundCuts(records: readonly RecordEnvelope[]): Set<number> {
+  const scan = emptyRunScan();
+  const open = new Set<number>();
+  for (const envelope of records) {
+    foldRunScan(scan, envelope);
+    if ([...scan.background.calls.values()].some((call) => call.state === "open")) open.add(envelope.seq);
+  }
+  return open;
+}
+
+/** How many cuts the crash sweeps skipped for an open background call, and read as a lost move. */
+export const SWEEP_COUNTS = { open: 0, lost: 0 };
+
+/**
  * Run a `run` case's crash sweep. An uncut run writes N records; then, for each k in 0..N-2, a run
  * on a fresh host is cut after record k, the script entries it took after the cut are put back (a
  * cut right after a node's commit puts back from the node's last record before it, since the node
@@ -3868,7 +3888,9 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
  * trace, in order, with each record a success names given by its kind and node rather than its seq.
  * A closed call the uncut run waited on after the cut changes the course: then the resume is held to
  * neither the oracle, the memory contents nor the items, may end failed past an allowed model
- * script, and keeps only stub script entries of calls it skipped.
+ * script, and keeps only stub script entries of calls it skipped. So does a lost move: a closed call
+ * whose first result in the uncut run is a yield, which never moves in the resume, so the resume may
+ * end `waiting`. A cut whose prefix holds an open background call is skipped (`openBackgroundCuts`).
  */
 export async function crashSweep(
   case_: Case,
@@ -4021,7 +4043,14 @@ export async function crashSweep(
     const { nodeId, key } = record as { nodeId?: string; key?: string };
     return kind === "pool_commit" && key === nodeId;
   });
+  // A cut while a background call runs would leave it to a restart; the calls that moved in the uncut run.
+  const openCuts = openBackgroundCuts(uncutRecords);
+  const moved = new Set([...uncutResults].flatMap(([callId, result]) => (Object.hasOwn(result, "background") ? [callId] : [])));
   for (let k = 0; k <= count - 2; k += 1) {
+    if (openCuts.has(k)) {
+      SWEEP_COUNTS.open += 1;
+      continue;
+    }
     const at = ` (crash sweep, cut after record ${k})`;
     const log = join(ctx.dir, `sweep-${k}.jsonl`);
     const memories = await caseMemories(spec, join(ctx.dir, `sweep-${k}-memory`), env, flow);
@@ -4083,7 +4112,9 @@ export async function crashSweep(
     const closing = new Set([...open.values()].flatMap((calls) => [...calls.values()].map(({ callId }) => callId)));
     // A call the uncut run waited on after the cut, closed `crashed`, lets the resumed agent go on
     // at once with the closer, so the course may change. A released call isn't waited on.
-    const changed = [...closing].some((callId) => awaited(callId, k));
+    const lostMove = [...closing].some((callId) => moved.has(callId));
+    if (lostMove) SWEEP_COUNTS.lost += 1;
+    const changed = lostMove || [...closing].some((callId) => awaited(callId, k));
     // The stub, hook and module calls before the resume: the resume's are the ones after.
     const stubsBefore = new Map([...scripted.calls].map(([name, list]) => [name, list.length]));
     const [checksBefore, modulesBefore] = [scripted.gateCalls.length, moduleCalls.length];
@@ -4205,7 +4236,7 @@ export async function crashSweep(
     if (strong && !changed) {
       compare(`output${at}`, output(resumed, flow), output(uncut, flow), { byValue: true });
       compare(`node outcomes${at}`, outcomes(log), expected);
-    } else if (resumed.status !== uncut.status && !(changed && overran)) {
+    } else if (resumed.status !== uncut.status && !(changed && overran) && !(lostMove && resumed.status === "waiting")) {
       // Without the strong oracle, a resume still ends as the uncut run did.
       throw new CaseFailure(`the resume ${resumed.status}, the uncut run ${uncut.status}${at}`);
     }

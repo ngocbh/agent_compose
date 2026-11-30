@@ -37,6 +37,7 @@ import {
   runCli,
   same,
   masked,
+  openBackgroundCuts,
   pooled,
   scriptLabel,
   setUp,
@@ -2993,5 +2994,25 @@ describe("background calls in golden logs and the trace", () => {
     const owners = entries.slice(0, 3).map((entry) => (((entry[2] as Case)["step"] as Case)["background"] as Case)["owner"]);
     expect(owners).toEqual(["o1", "o2", "o1"]);
     expect(entries[3]).toMatchObject(["pool_commit", "__start__", { background: { handle: "r/chat/1/0", outcome: "done", result: "built" } }]);
+  });
+});
+
+describe("the crash sweep and background calls", () => {
+  test("the cuts the sweep skips are exactly those whose prefix holds an open background call", async () => {
+    const id = "run-agent/background__wait_0_moves_at_once_and_the_note_starts_a_turn";
+    const here = dirname(fileURLToPath(import.meta.url));
+    const case_ = prepare(checkCase(readCase(readFileSync(join(here, "cases", `${id}.yaml`), "utf8"))));
+    const ctx = setUp(case_, join(tmpdir(), "none"));
+    try {
+      await RUNNERS.run!(case_, ctx);
+      const records = readRunLog(join(ctx.dir, "run.jsonl"));
+      const seqOf = (found: (record: RunRecord) => boolean) => records.find(({ record }) => found(record))!.seq;
+      const y = seqOf((record) => record instanceof NodeStepRecord && Object.hasOwn(record.step, "background"));
+      const n = seqOf((record) => record instanceof PoolCommitRecord && record.background !== null);
+      expect([y, n]).toEqual([22, 38]);
+      expect([...openBackgroundCuts(records)]).toEqual(Array.from({ length: n - y }, (_, k) => y + k));
+    } finally {
+      rmSync(ctx.dir, { recursive: true, force: true });
+    }
   });
 });

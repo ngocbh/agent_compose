@@ -728,6 +728,14 @@ may make a model call more; and the agent's later scripted requests are compared
 result read as the closer (`content` the closer text, `is_error: true`). A filled secret in the
 uncut run's log or in a resumed log fails the sweep too, as does a memory's folder.
 
+A cut whose prefix of the uncut log holds an open background call (a yield not yet settled, by the
+run scan's fold) is skipped: until a cut can let go of a call that moved, a restart there would
+leave it to the next process. A cut that cuts off a call whose first result in the uncut run is a
+yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
+Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
+for a closed call the uncut run waited on, the course changes, and the resume may also end
+`waiting`. The runner prints how many cuts it skipped and how many it read as a lost move.
+
 Every run of a sweep delivers the case's `host.sends` items as the run waits. The uncut run's
 record count after each delivery says which items a cut log holds: the cut run delivers those, and
 the resume the rest, in order, those of a wait the cut log already waits on (the rest of a
