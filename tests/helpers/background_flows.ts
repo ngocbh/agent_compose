@@ -82,6 +82,8 @@ export interface SlowToolHow {
   readonly scheduler?: Scheduler;
   /** End each call with `value` as it starts. */
   readonly endsAtOnce?: boolean;
+  /** End each call with `value` once its `ctx.interrupted` aborts. */
+  readonly endsOnInterrupt?: boolean;
   /** What a call that ends on its own returns; `"built"` by default. */
   readonly value?: unknown;
   readonly resumable?: boolean;
@@ -123,6 +125,9 @@ export function slowTool(
     execute: (args, ctx) => {
       calls.push({ args, ctx });
       if (how.endsAtOnce === true) return value;
+      if (how.endsOnInterrupt === true) {
+        return new Promise((resolve) => ctx.interrupted.addEventListener("abort", () => resolve(value), { once: true }));
+      }
       if (how.endsAfterMs !== undefined) {
         if (how.scheduler === undefined) throw new Error("endsAfterMs needs a scheduler");
         return how.scheduler.sleep(how.endsAfterMs).then(() => value);
@@ -406,18 +411,34 @@ export async function runAgentWith(test: AgentTest) {
   }
 }
 
-/** A steer event a stand-in inbox (`steerInbox`) gets `at` milliseconds in: a text, or a person's action. */
-export type SteerAt = { readonly at: number; readonly text: string } | { readonly at: number; readonly action: true };
+/**
+ * A steer event a stand-in inbox (`steerInbox`) gets `at` milliseconds in: a text, a person's
+ * action, or a host interrupt.
+ */
+export type SteerAt =
+  | { readonly at: number; readonly text: string }
+  | { readonly at: number; readonly action: true }
+  | { readonly at: number; readonly interrupt: true };
+
+/** The seq a stand-in inbox's interrupt (`steerInbox`) reads as recorded at. */
+export const INTERRUPTED_AT = 99;
 
 /**
  * A stand-in steer inbox `m`: each of `events` lands `at` milliseconds in on `scheduler` (at once,
  * queued from the start, when `at` is 0), and `land(text)` lands a text now. An action never counts
- * as a steer.
+ * as a steer. An interrupt aborts the inbox's `interrupt`, recorded at `INTERRUPTED_AT`.
  */
 export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = virtualScheduler(0)): SteerInbox & { land(text: string): void } {
   const queue: { value: string; action: boolean }[] = [];
   const listeners = new Set<() => void>();
+  const interrupt = new AbortController();
+  let by: number | null = null;
   const land = (event: SteerAt) => {
+    if ("interrupt" in event) {
+      by = INTERRUPTED_AT;
+      interrupt.abort();
+      return;
+    }
     queue.push("text" in event ? { value: event.text, action: false } : { value: "(an action)", action: true });
     for (const listener of [...listeners]) listener();
   };
@@ -428,9 +449,9 @@ export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = vi
   return {
     land: (text) => land({ at: 0, text }),
     inbox: "m",
-    interrupt: new AbortController().signal,
-    interruptedBy: () => null,
-    interruptedSince: () => null,
+    interrupt: interrupt.signal,
+    interruptedBy: () => by,
+    interruptedSince: () => by,
     onSend: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
     queuedBesidesActions: () => queue.some((event) => !event.action),
     read: () => (queue.length === 0 ? null : { n: 0, from: queue.map((_, index) => 100 + index), values: queue.splice(0).map(({ value }) => value) }),

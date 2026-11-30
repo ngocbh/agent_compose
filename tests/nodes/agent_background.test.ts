@@ -14,6 +14,7 @@ import { loadFlow } from "../../src/compose/loader.ts";
 import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { windowed } from "../../src/nodes/agent/background.ts";
+import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
 import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
@@ -30,6 +31,7 @@ import {
   chatLoop,
   fakeBackground,
   freshLog,
+  INTERRUPTED_AT,
   oneCall,
   resultText,
   runAgentWith,
@@ -336,7 +338,7 @@ test("a steer that lands just after the call ended in its window moves nothing: 
   const steer = new AbortController();
   const writes: string[] = [];
   let done: Promise<unknown> = Promise.resolve();
-  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal };
+  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
   const ports = {
     background: fakeBackground(),
     scheduler: virtualScheduler(0),
@@ -482,4 +484,51 @@ test("a hook's label is checked: one that reads as a person, takes a reserved st
     "a background call's label `build 1` is already used, so it is signed `c 1`",
     "a background call's label `buiӏd 1` reads as `build 1`, another call's, so it is signed `d 1`",
   ]);
+});
+
+test("an interrupt moves a call in its window, never aborts its ctx.interrupted, and the agent ends interrupted", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = slowTool({ wait: 5 }, {}, { safe: true });
+  const lookup = slowTool(null, {}, { endsOnInterrupt: true, name: "lookup", safe: true }); // no background: the interrupt cuts it
+  const inbox = steerInbox([{ at: 1_000, interrupt: true }], scheduler);
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["lookup", {}, "c2"])], CONFIG);
+  const tools = { build: build.tool, lookup: lookup.tool };
+  const { output, steps } = await runAgentWith(agentContext({ model, tools, background: fakeBackground(), steerInbox: inbox, scheduler }));
+  expect(output).toEqual(new Interrupted(INTERRUPTED_AT));
+  expect(yieldOf(steps, "c1")).toMatchObject({ moved: "interrupt" });
+  expect(resultText(steps, "c1")).toEndWith("1 s so far). You'll be told when it ends; don't poll it. The interrupt moved it to the background.");
+  expect([build.calls[0]!.ctx.interrupted.aborted, build.calls[0]!.ctx.signal.aborted]).toEqual([false, false]);
+  expect(lookup.calls[0]!.ctx.interrupted.aborted).toBe(true);
+  // The yield, the other call's result, then the honor.
+  expect(steps.map((step) => [step["kind"], step["call_id"] ?? null])).toEqual([
+    ["model_call", null], ["tool_result", "c1"], ["tool_result", "c2"], ["interrupted", null],
+  ]);
+});
+
+test("an interrupt during the grace of a call the window is moving keeps its reason, and its yield comes before the honor", async () => {
+  const scheduler = virtualScheduler(0);
+  const onYield = () => scheduler.sleep(1_000).then(() => ({ text: "half way" }));
+  const build = slowTool({ wait: 1, onYield });
+  const inbox = steerInbox([{ at: 1_500, interrupt: true }], scheduler);
+  const { output, steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground(), steerInbox: inbox, scheduler }));
+  expect(output).toEqual(new Interrupted(INTERRUPTED_AT));
+  expect(yieldOf(steps, "c1")).toMatchObject({ moved: "window" });
+  expect(steps.map((step) => step["kind"])).toEqual(["model_call", "tool_result", "interrupted"]);
+});
+
+test("a call in background mode that rejects with an abort as it moves fails: no interrupt reached its tool", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = tool({
+    name: "build",
+    description: "Build.",
+    parameters: { type: "object" },
+    background: { wait: 5, onYield: () => new Promise<YieldInfo>(() => {}) },
+    execute: (_args, ctx) =>
+      new Promise((_resolve, reject) => {
+        ctx.background!.moved.addEventListener("abort", () => reject(new DOMException("stream stopped", "AbortError")), { once: true });
+      }),
+  });
+  const inbox = steerInbox([{ at: 1_000, interrupt: true }], scheduler);
+  const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background: fakeBackground(), steerInbox: inbox, scheduler }));
+  expect([run.failed, (run.error as Error).name, yieldOf(run.steps, "c1")]).toEqual([true, "AbortError", undefined]);
 });

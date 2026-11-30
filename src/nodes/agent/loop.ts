@@ -46,9 +46,10 @@
  * closers, and the loop writes `interrupted {by}` and returns `Interrupted`. An interrupt never
  * aborts a running tool call's signal: it aborts the call's own `ToolContext.interrupted`, and the
  * loop honors it once the call returns, its result recorded as usual. A steer queued while a call
- * runs, or before it started, aborts the call's own `ToolContext.steered`; a call in background
- * mode moves to the background instead (`background.ts`), and its `ToolContext.steered` never
- * aborts. In the chat loop, a steer queued when the model gives its final answer gets one more
+ * runs, or before it started, aborts the call's own `ToolContext.steered`. A call in background
+ * mode moves to the background on either instead (`background.ts`), so the loop honors an
+ * interrupt once its yield is written, and its `ToolContext.interrupted` and `steered` never
+ * abort. In the chat loop, a steer queued when the model gives its final answer gets one more
  * model call, within `maxToolIterations`; a structured agent without tools or skills reads its
  * steers once, before its single call.
  *
@@ -649,9 +650,9 @@ interface PlannedCall {
   /** 1, or more for a call a crash or a stop cut off after its reply, which a resume sends again. */
   readonly attempt: number;
   /**
-   * The call's own interrupt, which its tool reads as `ToolContext.interrupted`: made when the call
-   * is planned, and aborted by the agent's interrupt from before the host is asked about it until
-   * it settles.
+   * The call's own interrupt, which its tool reads as `ToolContext.interrupted`, but for a call in
+   * background mode, whose move it starts instead: made when the call is planned, and aborted by
+   * the agent's interrupt from before the host is asked about it until it settles.
    */
   readonly interrupted: AbortController;
   /**
@@ -1333,12 +1334,13 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
+  // A steer or an interrupt moves a call in background mode instead of stopping it, so its tool's
+  // signals for them never abort.
   let signals = { interrupted: interrupted.signal, steered: steered.signal };
   const ask = (signal: AbortSignal, background: BackgroundContext) =>
     toolset.askYield(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null, ask);
-  if (window !== null) signals = { ...signals, steered: new AbortController().signal };
+  if (window !== null) signals = { interrupted: new AbortController().signal, steered: new AbortController().signal };
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
     toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
@@ -1609,10 +1611,12 @@ async function runGroup(
           if (started && isReportedToolError(error)) return settle(planned, startedAt, error, true);
           // A tool that passed its interrupt or its steer signal on (to a timer, `fetch`, `spawn`)
           // rejects with its abort: the user's act, which the model reads, not the tool's failure.
-          if (started && abortOf(planned.interrupted.signal, error)) {
+          // A call in background mode never gets either signal.
+          const foreground = started && planned.window === null;
+          if (foreground && abortOf(planned.interrupted.signal, error)) {
             return settle(planned, startedAt, new ReportedToolError(TOOL_INTERRUPTED_OUTCOME), true);
           }
-          if (started && abortOf(planned.steered.signal, error)) {
+          if (foreground && abortOf(planned.steered.signal, error)) {
             return settle(planned, startedAt, new ReportedToolError(TOOL_STEERED_OUTCOME), true);
           }
           fail(error);
@@ -1922,12 +1926,13 @@ async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
 /** Run `planned`, a call in background mode that started at `startedAt`, in its window under `group` (`windowed`). */
 function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, group: AbortSignal): Promise<unknown> {
   const { ctx } = turn;
-  const { window: plan, callId: handle, call, steered, invoke } = planned;
+  const { window: plan, callId: handle, call, steered, interrupted, invoke } = planned;
   const write = (output: string, background: YieldFields) => {
     turn.steps.toolResult({ callId: call.id, startedAt, output, isError: false, background }, { settled: true });
   };
   const inbox = ctx.steerInbox!.inbox;
-  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, steered: steered.signal };
+  const signals = { steered: steered.signal, interrupted: interrupted.signal };
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, ...signals };
   return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 

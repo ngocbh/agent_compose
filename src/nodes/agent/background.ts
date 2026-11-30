@@ -110,6 +110,8 @@ export interface WindowedCall {
   readonly startedAt: number;
   /** Aborted once its agent's steer inbox holds a steer, which moves it. */
   readonly steered: AbortSignal;
+  /** Aborted once its agent takes a host interrupt, which moves it too. */
+  readonly interrupted: AbortSignal;
 }
 
 /** What a call in background mode runs through. */
@@ -136,19 +138,23 @@ export class Moved {
 const NO_NOTES = "a background call can't send notes in this version of yian";
 
 /** What the model reads after "still running" for a call that moved early, by what moved it. */
-const EARLY: Partial<Record<BackgroundMove, string>> = { steer: "A new message came, so it moved early." };
+const EARLY: Partial<Record<BackgroundMove, string>> = {
+  steer: "A new message came, so it moved early.",
+  interrupt: "The interrupt moved it to the background.",
+};
 
 /**
  * Run `call` in its window: under a signal of its own, which follows `group`'s, with its
  * `ToolContext.background`. Resolve with its value when it ends in the window (a `backgroundEnd`'s
  * `reply`), or reject with what it throws.
  *
- * When the window ends first (at once for a wait of 0), or a steer lands, the call moves: `moved`
+ * When the window ends first (at once for a wait of 0), or a steer or an interrupt lands, the call
+ * moves, never stopped: `moved`
  * aborts, its tool's `onYield` hook is asked for its label and text, for up to the plan's grace,
  * then a label is claimed and the yield is written, with nothing awaited between. The call either
  * ends in its window or moves, once: one that ends before its yield is written, the grace
- * included, ends in the foreground. A steer lands inside its sender's `send`, so its move runs a
- * microtask later, in the window's own async context. Only once the yield is written does the
+ * included, ends in the foreground. A steer or an interrupt lands inside its host's call, so its
+ * move runs a microtask later, in the window's own async context. Only once the yield is written does the
  * call's signal stop following `group`'s, so a call that didn't move dies with its group. Then the
  * process adopts it, its end rendered by `callEnd`, and this resolves with `Moved`. A call whose
  * signal aborted (a stop, or a sibling's failure) before its yield doesn't move. A label claim, an
@@ -248,11 +254,14 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         else if (state !== "over") over(() => reject(error));
       },
     );
-    // A wait of 0, or a steer queued as the call starts, moves it before the tool's first await.
+    // A wait of 0, or an interrupt or a steer pending as the call starts, moves it before the tool's first await.
     if (call.plan.waitMs === 0) move("at_once");
+    else if (call.interrupted.aborted) move("interrupt");
     else if (call.steered.aborted) move("steer");
     else {
-      call.steered.addEventListener("abort", () => queueMicrotask(() => inWindow(() => move("steer"))), { once: true });
+      for (const [signal, how] of [[call.interrupted, "interrupt"], [call.steered, "steer"]] as const) {
+        signal.addEventListener("abort", () => queueMicrotask(() => inWindow(() => move(how))), { once: true });
+      }
       ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
     }
   });
