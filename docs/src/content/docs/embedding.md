@@ -897,7 +897,8 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   to move, say to stop streaming), `progress(text)` (its latest output, which the model's
   "still running" shows) and `note()`, which sends nothing yet. Its `ctx.steered` never aborts:
   a steer moves it. Once moved, its `ctx.signal` is its own, aborted with a
-  `BackgroundCancelled` (`why: "run_end"`) when the run's end cancels it. Its value, or what it
+  `BackgroundCancelled` (`why: "run_end"`) when its run ends in this process or is cancelled
+  from it; a run another process ends doesn't stop it. Its value, or what it
   throws, becomes the end note. Return `backgroundEnd({reply, note})` for two texts: `reply` is
   the result when the call ends in its window, `note` the end note's text once it moved. A
   `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the abort reasons

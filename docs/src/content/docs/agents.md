@@ -582,16 +582,22 @@ besides a person's action), **moves to the background**:
   `<tool> <k>` instead, with a warning.
 - When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
   label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
-  `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running; else the loop's
-  take reads it, which starts a turn. That turn is an ordinary one, held to the agent's caps.
-- The run's end (success, failure or cancel) cancels the calls still running, and no note follows.
-  So a flow whose answer ends the run gains nothing from `background_tools`.
+  `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running. Else it waits in
+  the inbox until the host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls
+  `advance` does; then the loop's take reads it and starts a turn, an ordinary one, held to the
+  agent's caps.
+- The run's end (success, failure or cancel) settles the calls still running `cancelled`, and no
+  note follows. So a flow whose answer ends the run gains nothing from `background_tools`. A call
+  this process runs is stopped when its run ends here, or by a `cancel` made here. One whose run
+  another process ended runs to its own end, and its note is dropped.
 - A moved call runs beside the model's later calls, even for a tool whose calls never run together:
   such a tool must order its own work.
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
   `Inbox(str)`) runs its calls to their end, with one warning.
-- A call still running when its process exits is lost: nothing settles it yet, and the run keeps
-  listing it as open.
+- A call still running when its process exits is lost, as is a note still being sent again while
+  another writer holds the log: nothing settles the call yet, and the run keeps listing it as open.
+  So does a note the run refuses for a reason other than its end (a closed inbox, say), or a send
+  that fails, which is only warned of.
 
 ## Skills
 
