@@ -318,7 +318,9 @@ output: \${chat.output}
   const build = slowTool({ wait: 0 });
   const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
   const env = hostEnv(dirname(log), { YIAN_BACKGROUND_NOTE_CHARS: "3" });
-  const result = await runFlow(flow, {}, { env, log, runId: "r", tools: { build: build.tool }, models: serving(model) });
+  // The run's clock, so the note's "ended after 0 s" holds however slowly the test runs.
+  const scheduler = virtualScheduler(0);
+  const result = await runFlow(flow, {}, { env, log, runId: "r", tools: { build: build.tool }, models: serving(model), scheduler });
   expect(result.status).toBe("waiting");
   build.finish("exit 0");
   await until(() => settled(log, "r/chat/1/0"));
