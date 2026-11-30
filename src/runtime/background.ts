@@ -32,7 +32,11 @@ export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdr
 const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
-/** One background call, opened by its yield. Its last four fields change once, when it settles. */
+/**
+ * One background call, opened by its yield. `state`, `outcome`, `delivered` and `settledAt` change
+ * when it settles (and `delivered` again when a host takes its end); `notes`, `sent`, `owed` and
+ * `endSent` as its notes go.
+ */
 export interface BackgroundCall {
   /** The call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
@@ -270,8 +274,9 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
     else if ("again" in send) {
       call.owed = call.owed.filter((owed) => owed !== send.again);
-      // An end note, or a held end, is owed under the seq that settled the call.
-      if (send.again === call.settledAt) call.endSent = seq;
+      // The end goes again under the seq of the send that last carried it, or, never sent (held),
+      // of the record that settled the call.
+      if (send.again === (call.endSent ?? call.settledAt)) call.endSent = seq;
     }
     return;
   }

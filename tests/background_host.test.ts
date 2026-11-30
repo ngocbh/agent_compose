@@ -35,6 +35,7 @@ import {
   chatLoop,
   freshLog,
   handleOf,
+  replayLog,
   resultOf,
   sendsOf,
   settled,
@@ -768,4 +769,21 @@ test("onNote runs in the owner's process for each note; an advance that omits it
     await until(() => seen.length > 0);
   });
   expect(warned).toEqual(["a host's onNote for background call build 1 threw: host bug"]);
+});
+
+test("an end withheld twice, whose second resend a host takes, reads withdrawn", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  build.finish("done");
+  await until(() => settled(log, H) && notes.length === 1);
+  await (await holdNotes(log)).release();
+  const first = sendsOf(log).at(-1)!;
+  await (await holdNotes(log)).release();
+  const second = sendsOf(log).at(-1)!;
+  expect(second.key).toBe(`background:${H}:end:again:${first.seq}`);
+  const taken = await withdraw(log, "m", { env });
+  expect(taken.map((event) => event.seq)).toEqual([second.seq]);
+  expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", endSent: second.seq });
+  // The run's own fold, on replay, reads the same.
+  expect(replayLog(log, await loadFlow(chatLoop({ times: 3 }))).background.calls.get(H)).toEqual(callOf(log, H));
+  expect(notes.at(-1)).toMatchObject({ kind: "taken", seq: second.seq });
 });
