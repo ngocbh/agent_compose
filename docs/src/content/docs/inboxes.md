@@ -180,9 +180,10 @@ returned, or an entry of `inspectRun(log).unread`. To end the chat, close both i
 is open, the take waits on it.
 
 A take wakes for an action too: a person's, or a [background call](/agents/#background-calls)'s
-quiet note. A chat loop skips a turn whose messages are all actions, as `yian chat`'s does, with a
-`case` on the condition [Agents](/agents/#steering-and-interrupts) gives; otherwise each starts a
-turn.
+quiet note. A chat loop skips a turn whose messages are all actions, with a `case` on the
+condition [Agents](/agents/#steering-and-interrupts) gives, and keeps its actions for the next
+turn, as `yian chat`'s `noted` does; otherwise each starts a turn, or, skipped and not kept, is
+lost.
 
 ## Sleep
 

@@ -901,10 +901,11 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   any other: `handle` (its call id), `moved` (an `AbortSignal` that aborts when the call starts
   to move, say to stop streaming), `progress(text)` (its latest output, which the model's
   "still running" shows; text that isn't well-formed is left out, with a warning) and
-  `note(text, {quiet?})`, which sends the agent a note once the call moved and says whether it
-  went, `{sent, reason?}`: it is refused before the move, after the call ended, and past
-  `YIAN_BACKGROUND_MAX_NOTES`. A loud note reads as the end note does; a quiet one is an action of
-  the tool `background`, signed by the call's label. Its `ctx.steered` and
+  `note(text, {quiet?})`, which sends the agent a note once the call moved. It resolves with
+  `{sent, reason?}` once the note lands, which may wait while another writer holds the log. It is
+  refused before the move, after the call ended, past `YIAN_BACKGROUND_MAX_NOTES`, and when the run
+  refuses the send (a closed inbox, say, or a key a host took). A loud note reads as the end note
+  does; a quiet one is an action of the tool `background`, signed by the call's label. Its `ctx.steered` and
   `ctx.interrupted` never abort: a steer or an interrupt moves it. As it moves, `onYield(args,
   ctx)` is asked, with the call's arguments and context, for `{label?, text?}` or a promise of it:
   the label it signs with and the text the model reads after "still running", such as the output so

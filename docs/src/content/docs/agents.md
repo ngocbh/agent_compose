@@ -614,8 +614,10 @@ background**:
   A loud one, `build 1 (handle …) is still running.` and then the text, reaches the agent as the
   end note does, and as a steer it moves the agent's other calls still in their window. A quiet
   one is an action signed by the label: it joins the agent's next model call and starts none. A
-  loop that takes the steer inbox must skip a turn whose messages are all actions (see
-  [Steering and interrupts](#steering-and-interrupts)), or a quiet note left unread starts one.
+  loop that takes the steer inbox must skip a turn whose messages are all actions and keep them
+  for the next one, as `yian chat`'s `noted` does (see
+  [Steering and interrupts](#steering-and-interrupts)); otherwise a quiet note left unread starts a
+  turn, or, skipped and not kept, never reaches the agent.
 - When the run refuses an end note, as it does once the steer inbox is closed, the call settles
   `refused`: a `background_settled` record keeps its result, and `onNote` hears of it. Any reason
   but a closed inbox is warned of too. (A note refused because the run ended, or the call settled

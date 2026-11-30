@@ -306,8 +306,7 @@ Its `pool_commit` also holds `background: {handle, outcome, result}`: `outcome` 
 send settles the call. A second one for a settled call is refused `settled`. A note the call sends
 while it runs is keyed `background:<handle>:<n>` and holds `background: {handle, note: n}`; it
 settles nothing. When the run refuses the end note, `background_settled` (`handle`, `outcome`,
-`delivered: refused`, `result`) settles the call instead. Its `delivered` may also be `held` or
-`none`.
+`delivered: refused`, `result`) settles the call instead.
 
 `yian status` reads these records to say where a run stands. See [How yian works](/how-it-works/)
 for how yian replays a log to recover a run.

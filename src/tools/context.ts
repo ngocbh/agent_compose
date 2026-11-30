@@ -62,8 +62,9 @@ export interface BackgroundContext {
    * Send `text` to the agent while the call runs in the background, signed by its label and keyed
    * by its number; say whether it was sent, and why not. A loud note steers the agent or starts a
    * turn, as the end note does; a quiet one (`quiet: true`) is an action, which the agent reads with
-   * its next turn. It is refused before the call moved, after it ended, and past
-   * `YIAN_BACKGROUND_MAX_NOTES` notes.
+   * its next turn. It resolves once the note lands, which waits while another writer holds the
+   * log. It is refused before the call moved, after it ended, past `YIAN_BACKGROUND_MAX_NOTES`
+   * notes, and when the run refuses the send (a closed inbox, a key a host took).
    */
   note(text: string, options?: { quiet?: boolean }): Promise<{ sent: boolean; reason?: string }>;
 }
