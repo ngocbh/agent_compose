@@ -58,7 +58,14 @@ export interface BackgroundContext {
   readonly moved: AbortSignal;
   /** Report the call's latest output, which "still running" and `background_list` show. */
   progress(text: string): void;
-  /** Send a note to the agent while the call runs in the background; it says whether it was sent. */
+  /**
+   * Send `text` to the agent while the call runs in the background, signed by its label and keyed
+   * by its number; say whether it was sent, and why not. A loud note steers the agent or starts a
+   * turn, as the end note does; a quiet one (`quiet: true`) is an action, which the agent reads with
+   * its next turn. It resolves once the note lands, which waits while another writer holds the
+   * log. It is refused before the call moved, after it ended, past `YIAN_BACKGROUND_MAX_NOTES`
+   * notes, and when the run refuses the send (a closed inbox, a key a host took).
+   */
   note(text: string, options?: { quiet?: boolean }): Promise<{ sent: boolean; reason?: string }>;
 }
 

@@ -1018,6 +1018,44 @@ function validatedBackgroundSend(value: unknown): BackgroundSend | null {
   return Object.freeze({ handle, outcome: outcome as BackgroundEndOutcome, result });
 }
 
+/** Why no note went out for a call a `background_settled` settles. */
+export type BackgroundSettledDelivery = "held" | "refused" | "none";
+
+const SETTLED_DELIVERIES: readonly BackgroundSettledDelivery[] = ["held", "refused", "none"];
+
+/**
+ * A background call's end, settled with no note sent for it: it ended while the host held notes
+ * (`held`), or the run refused its end note (`refused`); `none` is kept for an end no note is
+ * meant for. Frozen.
+ */
+export class BackgroundSettledRecord {
+  /** The call's handle; non-empty. */
+  readonly handle: string;
+  readonly outcome: BackgroundEndOutcome;
+  readonly delivered: BackgroundSettledDelivery;
+  /** The call's whole result, well-formed text; `null` for none. */
+  readonly result: string | null;
+
+  /**
+   * @throws TypeError when the result isn't a string or null.
+   * @throws RangeError when the handle is empty, the outcome or `delivered` is unknown, or the
+   *   result holds a lone surrogate.
+   */
+  constructor(fields: { handle: string; outcome: BackgroundEndOutcome; delivered: BackgroundSettledDelivery; result: string | null }) {
+    this.handle = requireName(fields.handle, "handle");
+    if (!BACKGROUND_END_OUTCOMES.includes(fields.outcome)) {
+      throw new YianRangeError(`background outcome must be one of ${BACKGROUND_END_OUTCOMES.join(", ")}`);
+    }
+    if (!SETTLED_DELIVERIES.includes(fields.delivered)) throw new YianRangeError(`delivered must be one of ${SETTLED_DELIVERIES.join(", ")}`);
+    if (fields.result !== null && typeof fields.result !== "string") throw new YianTypeError("background result must be a string or null");
+    if (fields.result?.isWellFormed() === false) throw new YianRangeError("background result must be well-formed text, with no lone surrogate");
+    this.outcome = fields.outcome;
+    this.delivered = fields.delivered;
+    this.result = fields.result;
+    Object.freeze(this);
+  }
+}
+
 /**
  * Write one value to the variable pool under `key`. Frozen.
  *
@@ -1346,6 +1384,7 @@ export type RunRecord =
   | InboxClosedRecord
   | InboxWithdrawnRecord
   | InterruptedRecord
+  | BackgroundSettledRecord
   | RunCancelledRecord
   | RunFailedRecord
   | NodeStartedRecord
@@ -3517,6 +3556,16 @@ const RECORD_CODECS: readonly RecordCodec[] = [
         by: byFromPayload(payload, label),
         standing,
       });
+    },
+  }),
+  recordCodec({
+    cls: BackgroundSettledRecord,
+    kind: "background_settled",
+    encode: (record) => ({ handle: record.handle, outcome: record.outcome, delivered: record.delivered, result: record.result }),
+    decode: (payload, label) => {
+      requireFields(payload, ["handle", "outcome", "delivered", "result"], label);
+      const fields = payload as unknown as ConstructorParameters<typeof BackgroundSettledRecord>[0];
+      return new BackgroundSettledRecord({ handle: fields.handle, outcome: fields.outcome, delivered: fields.delivered, result: fields.result });
     },
   }),
   recordCodec({

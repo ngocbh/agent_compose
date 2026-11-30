@@ -14,8 +14,18 @@ import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, openOnInboxAt, settleAtEnd } from "../../src/runtime/background.ts";
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
-import { prepareDelivery } from "../../src/runtime/engine.ts";
-import { type BackgroundSend, NodeStepRecord, PoolCommitRecord, readRunLog, type RecordEnvelope } from "../../src/runtime/log.ts";
+import { type DeliveryOp, prepareDelivery } from "../../src/runtime/engine.ts";
+import {
+  type BackgroundSend,
+  BackgroundSettledRecord,
+  decodeRecord,
+  encodeRecord,
+  NodeStepRecord,
+  PoolCommitRecord,
+  readRunLog,
+  RecordEnvelope,
+  SCHEMA_VERSION,
+} from "../../src/runtime/log.ts";
 import { emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import {
   commitPrepared,
@@ -289,6 +299,36 @@ test("an end-note send settles its handle, its result kept in the send, and a se
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(scan.background)))).toEqual(scan.background);
 });
 
+/** The delivery of a `background_settled` for `handle`: it ended `done` with `result`, which went out as `delivered` says. */
+const settleOp = (handle: string, delivered: "held" | "refused" | "none", result: string | null = "ok"): DeliveryOp =>
+  ({ kind: "background_settled", handle, outcome: "done", delivered, result });
+
+test("background_settled settles an open call as it says, keeps its result, and is refused for a settled or unknown one", () => {
+  const record = new BackgroundSettledRecord({ handle: H, outcome: "done", delivered: "refused", result: "ok" });
+  const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 14, record);
+  expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
+  expect(() => new BackgroundSettledRecord({ handle: H, outcome: "done", delivered: "note" as never, result: null })).toThrow(RangeError);
+  expect(() => new BackgroundSettledRecord({ handle: H, outcome: "lost" as never, delivered: "held", result: null })).toThrow(RangeError);
+  const { log, state } = withOpenHandle();
+  const settle = prepareDelivery(state, settleOp(H, "held")) as PreparedTransition;
+  commitPrepared(log, state, settle);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "held", settledAt: settle.expectedSequence });
+  expect((readRunLog(log.path).at(-1)!.record as BackgroundSettledRecord).result).toBe("ok");
+  expect((thrown(() => prepareDelivery(state, settleOp(H, "refused"))) as DeliveryRefused).reason).toBe("settled");
+  expect((thrown(() => prepareDelivery(state, settleOp(OTHER, "refused"))) as DeliveryRefused).reason).toBe("unknown_call");
+  // A replay settles it the same way, and refuses a second settle as a damaged log; a scan folds it too.
+  const records = readRunLog(log.path);
+  const replayed = replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow });
+  expect(replayed.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  expect(() => prepareRecord(replayed, record)).toThrow(`background call '${H}' already settled`);
+  const scan = emptyRunScan();
+  for (const each of records) foldRunScan(scan, each);
+  expect(scan.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  // A result past the run's limit is refused, as an end note's is.
+  const big = withOpenHandle();
+  expect((thrown(() => prepareDelivery(big.state, settleOp(H, "refused", "x".repeat(2 * 1024 * 1024)))) as DeliveryRefused).reason).toBe("too_large");
+});
+
 test("a send settles only an open call of its own inbox, within the run's limits, and the run's end still wins", () => {
   const { log, state } = withOpenHandle();
   const end: BackgroundSend = { handle: H, outcome: "done", result: "ok" };
@@ -317,9 +357,9 @@ test("an owner's end note, cut to fit the run's recorded limit, settles its call
     commitPrepared(log, state, prepared);
     return { seq: prepared.expectedSequence };
   };
-  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const { backgroundNoteChars: noteChars, maxEventBytes, backgroundMaxNotes: maxNotes } = state.runDefaults;
   const startedAt = state.background.calls.get(H)!.startedAt;
-  const segment = { runId: RUN_ID, log: log.path, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes } };
+  const segment = { runId: RUN_ID, log: log.path, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes, maxNotes } };
   const owner = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) }).forLog(log.path, segment);
   const ended = Promise.resolve({ outcome: "done" as const, text: "é".repeat(5000), result: "é".repeat(5000) });
   owner.adopt({ handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} });

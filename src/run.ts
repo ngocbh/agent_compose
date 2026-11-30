@@ -605,9 +605,9 @@ function segmentBackground(
   segment: { log: string; delivery: DeliveryOptions; scheduler: Scheduler; options: BackgroundRunOptions | null },
 ): SegmentBackground | null {
   if (!staticNodes(state.flow).some(([, node]) => node.allowsBackgroundTools())) return null;
-  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const { backgroundNoteChars: noteChars, maxEventBytes, backgroundMaxNotes: maxNotes } = state.runDefaults;
   const { log, delivery, scheduler, options } = segment;
-  const limits = { noteChars, maxEventBytes };
+  const limits = { noteChars, maxEventBytes, maxNotes };
   const runId = requiredStateRunId(state);
   const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, onNote: options?.onNote });
   const labels = backgroundLabels(options);
@@ -624,6 +624,7 @@ function segmentBackground(
     },
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
+    note: (handle, text, quiet) => owner.note(handle, text, quiet),
   };
   return { capability, owner };
 }

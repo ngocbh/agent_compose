@@ -1,0 +1,206 @@
+# One reply calls `a` and `b`, both safe beside each other. `a` declares `background: {wait: 0}`,
+# so it moves at once, and sends a loud note right after. The note is a steer: `b`, still in its
+# 30 s window, moves at once (`moved: steer`, O3), and the agent reads the note before its next
+# model call. Both calls end while the run waits, and the second turn reads both end notes.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    loop:
+      kind: loop
+      input:
+        m: ${input.m}
+        said: !Optional(str) null
+      times: 2
+      nodes:
+        heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}
+        chat:
+          kind: agent
+          input: {got: "${heard.output.events}"}
+          prompt: "heard ${got}"
+          tools: [a, b]
+          steer_inbox: ${input.m}
+          background_tools: true
+          output: !Optional(str)
+      output:
+        said: ${chat.output}
+  output: ${loop.output.said}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    a:
+      description: Build a.
+      concurrency_safe: true
+      background: {wait: 0}
+      parameters: {type: object}
+      results:
+      - {return: a built, ends: waiting, notes: [{text: half way}]}
+    b:
+      description: Build b.
+      concurrency_safe: true
+      background: {wait: 30}
+      parameters: {type: object}
+      results:
+      - {return: b built, ends: waiting}
+  sends:
+  - inbox: m
+    event: {role: user, parts: [{type: text, text: go}]}
+  models:
+    "loop#0/chat":
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: a, arguments: {}}
+          - {type: tool_call, id: c2, name: b, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: a is half way}
+    "loop#1/chat":
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: both built}
+expect:
+  output: {status: succeeded, output: both built}
+  trace:
+    [
+      [run_started, null, {effective_llm_by_static_path: {loop/chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}],
+      [pool_commit, __start__, {key: system.now}],
+      [pool_commit, __start__, {key: system.run_id, value: r1}],
+      [pool_commit, __start__, {key: system.today}],
+      [pool_commit, __start__, {value: {}}],
+      [node_started, __start__],
+      [pool_commit, __start__, {value: {m: {inbox: m}}}],
+      [node_succeeded, __start__, {commit: 6}],
+      [node_started, loop],
+      [pool_commit, loop, {from: {__start__: 6}, key: loop#0/__start__}],
+      [node_expanded, loop, {prune_ids: []}],
+      [node_started, loop#0/__start__],
+      [node_succeeded, loop#0/__start__, {commit: 9}],
+      [node_started, loop#0/heard],
+      [node_waiting, loop#0/heard, {call_ids: [r1/loop#0/heard], waits: [{call_id: r1/loop#0/heard, inbox: m, mode: all, tool: take}]}],
+      [run_waiting, null, {node_ids: [loop#0/heard]}],
+      [pool_commit, __start__, {key: __start__.m, value: {parts: [{text: go, type: text}], role: user}}],
+      [node_woken, loop#0/heard],
+      [pool_commit, loop#0/heard, {closed: false, events: [16], inbox: m}],
+      [node_succeeded, loop#0/heard, {commit: 18}],
+      [node_started, loop#0/chat],
+      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: a, type: tool_call}, {arguments: {}, id: c2, name: b, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 8e5f43025b34602c0e65ee2c368e8320c703ea75e9dcb249893fffc1a8654579, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: a 1, moved: at_once, owner: o1, tool: a}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `a 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [
+          pool_commit,
+          __start__,
+          {
+              background: {handle: r1/loop#0/chat/1/0, note: 1},
+              by: {kind: tool, name: a, node: loop#0/chat, run: r1},
+              key: __start__.m,
+              value:
+                {
+                  author: a 1,
+                  parts:
+                    [
+                      {
+                          text: a 1 (handle `r1/loop#0/chat/1/0`) is still running.
+
+
+                            half way,
+                          type: text
+                        }
+                    ],
+                  role: user
+                }
+            }
+        ],
+      [node_step, loop#0/chat, {n: 3, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/1, inbox: m, label: b 1, moved: steer, owner: o1, tool: b}, call_id: c2, is_error: false, kind: tool_result, output: "Still running in the background as `b 1` (handle `r1/loop#0/chat/1/1`, 0 s so far). You'll be told when it ends; don't poll it. A new message came, so it moved early."}}],
+      [node_step, loop#0/chat, {n: 4, step: {from: [23], inbox: m, kind: steer}}],
+      [node_step, loop#0/chat, {n: 5, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: a is half way, type: text}], role: assistant}, purpose: chat, request_sha256: 05703b8cc2f7d0de81d5d8a3b9eb14f3e0fb2ee6a59d15a32a62ff9bf7c77081, response_id: null, usage: null}}],
+      [pool_commit, loop#0/chat, {value: a is half way}],
+      [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [21, 22, 24, 25, 26]}],
+      [node_succeeded, loop#0/chat, {commit: 27, messages: 28}],
+      [node_started, loop#0/__end__],
+      [pool_commit, loop#0/__end__, {from: {loop#0/chat: 27}}],
+      [node_succeeded, loop#0/__end__, {commit: 31}],
+      [node_started, loop~1],
+      [pool_commit, loop~1, {from: {loop#0/__end__: 31}, key: loop#1/__start__}],
+      [node_expanded, loop~1, {prune_ids: [loop#0/__end__, loop#0/__start__, loop#0/chat, loop#0/heard, loop~1]}],
+      [node_started, loop#1/__start__],
+      [node_succeeded, loop#1/__start__, {commit: 34}],
+      [node_started, loop#1/heard],
+      [node_waiting, loop#1/heard, {call_ids: [r1/loop#1/heard], waits: [{call_id: r1/loop#1/heard, inbox: m, mode: all, tool: take}]}],
+      [run_waiting, null, {node_ids: [loop#1/heard]}],
+      [
+          pool_commit,
+          __start__,
+          {
+              background: {handle: r1/loop#0/chat/1/0, outcome: done, result: a built},
+              by: {kind: tool, name: a, node: loop#0/chat, run: r1},
+              key: __start__.m,
+              value:
+                {
+                  author: a 1,
+                  parts:
+                    [
+                      {
+                          text: 'a 1 (handle `r1/loop#0/chat/1/0`) ended after 0 s: done.
+
+
+                            a built',
+                          type: text
+                        }
+                    ],
+                  role: user
+                }
+            }
+        ],
+      [
+          pool_commit,
+          __start__,
+          {
+              background: {handle: r1/loop#0/chat/1/1, outcome: done, result: b built},
+              by: {kind: tool, name: b, node: loop#0/chat, run: r1},
+              key: __start__.m,
+              value:
+                {
+                  author: b 1,
+                  parts:
+                    [
+                      {
+                          text: 'b 1 (handle `r1/loop#0/chat/1/1`) ended after 0 s: done.
+
+
+                            b built',
+                          type: text
+                        }
+                    ],
+                  role: user
+                }
+            }
+        ],
+      [node_woken, loop#1/heard],
+      [pool_commit, loop#1/heard, {closed: false, events: [41, 42], inbox: m}],
+      [node_succeeded, loop#1/heard, {commit: 44}],
+      [node_started, loop#1/chat],
+      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: both built, type: text}], role: assistant}, purpose: chat, request_sha256: c4f38bdb6cb89f75dd9a98f789f9c239cca1eb4b0f217f9d9bc40f28285e9e17, response_id: null, usage: null}}],
+      [pool_commit, loop#1/chat, {value: both built}],
+      [pool_commit, loop#1/chat, {key: loop#1/chat.new_messages, steps: [47]}],
+      [node_succeeded, loop#1/chat, {commit: 48, messages: 49}],
+      [node_started, loop#1/__end__],
+      [pool_commit, loop#1/__end__, {from: {loop#1/chat: 48}}],
+      [node_succeeded, loop#1/__end__, {commit: 52}],
+      [node_started, loop~2],
+      [pool_commit, loop~2, {from: {loop#1/__end__: 52}, key: loop}],
+      [node_succeeded, loop~2, {commit: 55}],
+      [node_started, __end__],
+      [pool_commit, __end__, {value: both built}],
+      [node_succeeded, __end__, {commit: 58}]
+    ]

@@ -23,6 +23,7 @@ import { type BackgroundCall, BackgroundState, openOnInbox, openOnInboxAt } from
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
+  BackgroundSettledRecord,
   decodeRecord,
   encodeRecord,
   NodeStepRecord,
@@ -92,6 +93,8 @@ export interface SlowToolHow {
   readonly name?: string;
   /** Whether its calls may run beside others' (`isConcurrencySafe`). */
   readonly safe?: boolean;
+  /** Called with each call's context as it starts, before the call can move. */
+  readonly onStart?: (ctx: ToolContext) => unknown;
 }
 
 /**
@@ -125,6 +128,7 @@ export function slowTool(
     isConcurrencySafe: how.safe === true ? () => true : null,
     execute: (args, ctx) => {
       calls.push({ args, ctx });
+      how.onStart?.(ctx);
       if (how.endsAtOnce === true) return value;
       if (how.endsOnInterrupt === true) {
         return new Promise((resolve) => ctx.interrupted.addEventListener("abort", () => resolve(value), { once: true }));
@@ -305,12 +309,12 @@ export function fakeBackground(
   const adopted: AdoptedCall[] = [];
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
   const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
-  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
+  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
   // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
   const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`, yieldSeq = 0) => {
-    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const };
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const, notes: 0 };
     const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 0 } as const;
     run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
   };
@@ -329,6 +333,7 @@ export function fakeBackground(
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
     },
+    note: async () => ({ sent: false, reason: "a stand-in sends no notes" }),
     claimLabel: (label, tool, stem, failed) => {
       const claim = owner.claimLabel(label, run, tool, stem, labels, failed);
       claimed.add(claim.label);
@@ -532,6 +537,17 @@ export function backgroundOfLog(log: string): readonly BackgroundCall[] {
 
 /** The call `handle` of the log at `log`, as `backgroundOfLog` reads it. */
 export const callOf = (log: string, handle: string) => backgroundOfLog(log).find((call) => call.handle === handle);
+
+/**
+ * The result the record that settled call `handle` of the log at `log` holds: its end note's send's,
+ * or its `background_settled`'s; `undefined` while it is open.
+ */
+export function resultOf(log: string, handle: string): string | null | undefined {
+  const settledAt = callOf(log, handle)?.settledAt;
+  const record = readRunLog(log).find(({ seq }) => seq === settledAt)?.record;
+  if (record instanceof BackgroundSettledRecord) return record.result;
+  return record instanceof PoolCommitRecord && record.background !== null && "result" in record.background ? record.background.result : undefined;
+}
 
 /** Whether the call `handle` of the log at `log` settled. */
 export const settled = (log: string, handle: string) => callOf(log, handle)?.state === "settled";

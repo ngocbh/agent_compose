@@ -458,5 +458,5 @@ test("the withdraw delivery op prepares the withdraw, of chosen sends with event
   expect(chosen.record).toEqual(new InboxWithdrawnRecord("msgs", [y], { by: ADA, chosen: true }));
   const prepared = prepareDelivery(run.state, { kind: "withdraw", inbox: "msgs" }) as PreparedTransition;
   expect(prepared.record).toEqual(new InboxWithdrawnRecord("msgs", [x, y]));
-  expect(() => prepareDelivery(run.state, { kind: "nope" } as never)).toThrow(/send, withdraw, complete, release, close, interrupt or cancel/);
+  expect(() => prepareDelivery(run.state, { kind: "nope" } as never)).toThrow(/send, withdraw, complete, release, close, interrupt, cancel or background_settled/);
 });

@@ -553,6 +553,7 @@ describe("the background capability", () => {
       holdsMessages: () => true,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
       adopt: (call) => void (calls.push(`adopt ${call.handle}`), refuse()),
+      note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),
     };
     return { given, calls };
   }
@@ -578,6 +579,9 @@ describe("the background capability", () => {
     }
     expect(calls).toHaveLength(2);
     expect(kept.owner()).toBe("o1");
+    // A moved call sends notes after its node settled.
+    expect(await kept.note(CALL.handle, "50%", false)).toEqual({ sent: true });
+    expect(calls.at(-1)).toBe("note r/chat/1/0");
   });
 
   test("a fault of claimLabel or adopt reaches onFault and rejects the evaluation, even when the node catches it", async () => {

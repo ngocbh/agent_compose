@@ -14,9 +14,10 @@ import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
-import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
-import { pending } from "../src/tools/context.ts";
+import { isActionMessage } from "../src/nodes/base.ts";
+import { advance, cancel, close, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
+import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { pending, type ToolContext } from "../src/tools/context.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
   type BackgroundCancelled,
@@ -33,6 +34,7 @@ import {
   chatLoop,
   freshLog,
   handleOf,
+  resultOf,
   sendsOf,
   settled,
   settleTicks,
@@ -474,4 +476,173 @@ test("the cap counts another reply's calls as they stood at the reply, so a resu
   await advance({ env: runEnv, log: copy, tools: { build: again.tool }, models: serving(new ScriptedModel([textReply("one more")], CONFIG)) });
   expect(resultText(stepsOf(copy, "loop#1/chat"), "c2")).toBe(refusal);
   expect(again.calls).toEqual([]);
+});
+
+// --- notes ---------------------------------------------------------------------- //
+
+test("a loud note is numbered, keyed and signed, and refused before the move, after the end and past the cap", async () => {
+  const replies: unknown[] = [];
+  const build = slowTool({ wait: 0 }, {}, { onStart: async (ctx) => void replies.push(await ctx.background!.note("early")) });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_NOTES: "2" }) };
+  const { log } = await chat(chatLoop({ times: 3 }), options, "go");
+  const ctx = build.calls[0]!.ctx;
+  const handle = ctx.background!.handle;
+  expect(replies).toEqual([{ sent: false, reason: "the call hasn't moved to the background yet" }]);
+  expect(await ctx.background!.note("50%")).toEqual({ sent: true });
+  expect(await ctx.background!.note("90%")).toEqual({ sent: true });
+  expect(await ctx.background!.note("95%")).toEqual({ sent: false, reason: "a call sends at most 2 notes" });
+  const notes = sendsOf(log).filter((sent) => sent.key !== null);
+  expect(notes.map((sent) => [sent.key, sent.background])).toEqual([
+    [`background:${handle}:1`, { handle, note: 1 }],
+    [`background:${handle}:2`, { handle, note: 2 }],
+  ]);
+  expect(notes[0]).toMatchObject({
+    value: { author: "build 1", parts: [{ type: "text", text: `build 1 (handle \`${handle}\`) is still running.\n\n50%` }] },
+    by: { kind: "tool", name: "build", node: "loop#0/chat" },
+  });
+  expect(callOf(log, handle)).toMatchObject({ state: "open", notes: 2 });
+  build.finish("done");
+  await until(() => settled(log, handle));
+  expect(await ctx.background!.note("late")).toEqual({ sent: false, reason: "the call has ended" });
+});
+
+/**
+ * A chat loop of three turns that skips a turn whose messages are all actions and keeps them for
+ * the next one, as `yian chat`'s `noted` does: `chat` reads the kept actions, then the new messages.
+ */
+const SKIPS_ACTION_ONLY_TURNS = `
+id: bg
+name: bg
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+nodes:
+  loop:
+    kind: loop
+    input:
+      m: \${input.m}
+      noted: !list(Message) []
+      said: !Optional(str) null
+    times: 3
+    nodes:
+      heard: {kind: call, call: take, input: {from: "\${input.m}", take: all}}
+      route:
+        kind: case
+        cases:
+          - when: \${not all([len(e.parts) > 0 and all([p.type == "action" for p in e.parts]) for e in heard.output.events])}
+            then: chat
+      chat:
+        kind: agent
+        input: {noted: "\${input.noted}", got: "\${heard.output.events}"}
+        prompt:
+          - \${noted}
+          - \${got}
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !Optional(str)
+    output:
+      noted: \${input.noted + heard.output.events if chat.output == null else []}
+      said: \${chat.output}
+output: \${loop.output.said}
+`;
+
+test("a quiet note is an action signed by the label, and an action-only turn is skipped", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, drive } = await chat(SKIPS_ACTION_ONLY_TURNS, { tools: { build: build.tool }, models: serving(model) }, "go");
+  const ctx = build.calls[0]!.ctx;
+  const handle = ctx.background!.handle;
+  expect(await ctx.background!.note("checkpoint saved", { quiet: true })).toEqual({ sent: true });
+  const value = sendsOf(log).at(-1)!.value;
+  expect(value).toMatchObject({
+    role: "user",
+    author: "build 1",
+    parts: [{ type: "action", tool: "background", summary: "checkpoint saved", arguments: { handle, tool: "build" } }],
+  });
+  expect(isActionMessage(value)).toBe(true);
+  // The loop's take reads it, and the turn skips the agent: no model call.
+  expect((await advance(drive)).status).toBe("waiting");
+  expect(model.requests).toHaveLength(2);
+});
+
+test.each([
+  ["a loud note moves", false, "steer"],
+  ["a quiet note never moves", true, "window"],
+] as const)("%s the agent's other calls still in their window", async (_name, quiet, moved) => {
+  // `a` moves at once and sends a note just after; `b`, beside it, is still in its 1 s window.
+  const noteOnMove = (ctx: ToolContext) =>
+    ctx.background!.moved.addEventListener("abort", () => queueMicrotask(() => void ctx.background!.note("half way", { quiet })), { once: true });
+  const a = slowTool({ wait: 0 }, {}, { name: "a", safe: true, onStart: noteOnMove });
+  const b = slowTool({ wait: 1 }, {}, { name: "b", safe: true });
+  const model = new ScriptedModel([callReply(["a", {}, "c1"], ["b", {}, "c2"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2, tools: ["a", "b"] }), { tools: { a: a.tool, b: b.tool }, models: serving(model) }, "go");
+  expect(sendsOf(log).at(-1)).toMatchObject({ key: `background:${handleOf(log, "c1")}:1` });
+  // An action is no steer: `b` runs out its window.
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c2")).toMatchObject({ label: "b 1", moved });
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")!.includes("A new message came, so it moved early.")).toBe(!quiet);
+});
+
+test("a quiet note a skipped turn read is kept, and the next turn's request holds it", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("nothing new")], CONFIG);
+  const { log, env, drive } = await chat(SKIPS_ACTION_ONLY_TURNS, { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(await build.calls[0]!.ctx.background!.note("checkpoint saved", { quiet: true })).toEqual({ sent: true });
+  expect((await advance(drive)).status).toBe("waiting"); // the take reads it; the turn is skipped
+  await send(log, "m", userText("anything new?"), { env });
+  await advance(drive);
+  expect(model.requests).toHaveLength(3);
+  const request = JSON.stringify(model.requests[2]);
+  expect([request.includes("checkpoint saved"), request.includes("anything new?")]).toEqual([true, true]);
+});
+
+/**
+ * A chat whose `build` call moved at once and still runs, while the run waits at its take; `notes`
+ * hears each note's `onNote`, and the model answers each later turn.
+ */
+async function movedCallWithNotes() {
+  const build = slowTool({ wait: 0 });
+  const notes: NoteEvent[] = [];
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("heard"), textReply("heard")], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
+  const { log, env, drive } = await chat(chatLoop({ times: 3 }), options, "go");
+  const ctx = build.calls[0]!.ctx;
+  return { log, env, drive, build, notes, model, ctx, H: ctx.background!.handle };
+}
+
+/** Run `body`, collecting the process's warnings, which the owner of background calls raises. */
+async function processWarnings(body: (warned: string[]) => Promise<void>): Promise<string[]> {
+  const warned: string[] = [];
+  const listen = (warning: Error) => void warned.push(warning.message);
+  process.on("warning", listen);
+  try {
+    await body(warned);
+  } finally {
+    process.off("warning", listen);
+  }
+  return warned;
+}
+
+test("a closed inbox settles the call refused, with its result, and the host hears of it", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  await close(log, "m", { env });
+  build.finish("late");
+  await until(() => settled(log, H));
+  expect(readRunLog(log).at(-1)!.record).toBeInstanceOf(BackgroundSettledRecord);
+  expect(callOf(log, H)).toMatchObject({ outcome: "done", delivered: "refused" });
+  expect(resultOf(log, H)).toBe("late");
+  await until(() => notes.length > 0);
+  expect(notes).toEqual([{ log, handle: H, kind: "refused", quiet: false, seq: readRunLog(log).at(-1)!.seq, outcome: "done" }]);
+});
+
+test("an end note refused key_reused settles refused, so the handle never stays open, with a warning", async () => {
+  const { log, env, build, H } = await movedCallWithNotes();
+  await send(log, "m", userText("mine"), { env, key: `background:${H}:end` }); // a host took the key first
+  const warned = await processWarnings(async (seen) => {
+    build.finish("done");
+    await until(() => settled(log, H) && seen.length > 0);
+  });
+  expect(callOf(log, H)).toMatchObject({ state: "settled", delivered: "refused" });
+  expect(warned).toEqual([expect.stringContaining("was refused (key_reused), so it settles refused")]);
 });

@@ -698,12 +698,26 @@ function checkStub(where: string, entry: Value | undefined): void {
     const label = node === null ? `${where}.results` : `${where}.results.${node}`;
     script.forEach((item, index) => {
       const at = `${label}[${index}]`;
-      const step = keys(at, item, new Set(["return", "raise", "ends"]));
+      const step = keys(at, item, new Set(["return", "raise", "ends", "notes"]));
       if (Object.hasOwn(step, "return") === Object.hasOwn(step, "raise")) {
         throw new Error(`\`${at}\` takes \`return\` or \`raise\``);
       }
       if (Object.hasOwn(step, "ends") && (step["ends"] !== "waiting" || !Object.hasOwn(tool, "background"))) {
         throw new Error(`\`${at}.ends\` is \`waiting\`, for a stub that declares \`background\``);
+      }
+      if (Object.hasOwn(step, "notes")) {
+        const notes = step["notes"];
+        const fits = (note: Value) => {
+          const given = keys(`${at}.notes`, note, new Set(["text", "quiet"]), { required: ["text"] });
+          return typeof given["text"] === "string" && (!Object.hasOwn(given, "quiet") || typeof given["quiet"] === "boolean");
+        };
+        if (step["ends"] !== "waiting" || !Array.isArray(notes) || !notes.every(fits)) {
+          throw new Error(`\`${at}.notes\` is a list of \`{text, quiet?}\`, for an entry that \`ends: waiting\``);
+        }
+        // Sent a microtask after the move, they would come before the hook's answer, so before the yield.
+        if (isMapping(tool["background"]) && Object.hasOwn(tool["background"], "on_yield")) {
+          throw new Error(`\`${at}.notes\` is for a stub without \`background.on_yield\`, whose call moves at once`);
+        }
       }
       if (Object.hasOwn(step, "raise")) {
         const raiseKeys = new Set(["class", "message", "retry_after"]);
@@ -2500,9 +2514,18 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
         throw scriptedError(step["raise"] as Case, TOOL_ERRORS);
       };
       if (step["ends"] !== "waiting") return end();
+      // Its notes go one after another once it moved, its yield written; its end waits for them.
+      const notes = (step["notes"] ?? []) as Case[];
+      const moved = ctx.background?.moved;
+      const sending =
+        notes.length === 0 || moved === undefined
+          ? Promise.resolve()
+          : new Promise<void>((go) => moved.addEventListener("abort", () => go(), { once: true })).then(async () => {
+              for (const note of notes) await ctx.background!.note(note["text"] as string, { quiet: note["quiet"] === true });
+            });
       // A tool whose work goes on: it ends while the run next waits, or when its signal aborts.
       return new Promise((resolve, reject) => {
-        const call = { callId: ctx.callId, end: () => (ended.delete(call), resolve(Promise.resolve().then(end))) };
+        const call = { callId: ctx.callId, end: () => (ended.delete(call), resolve(sending.then(end))) };
         ended.add(call);
         ctx.signal.addEventListener("abort", () => (ended.delete(call), reject(ctx.signal.reason)), { once: true });
       });
@@ -2637,6 +2660,8 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
     for (const lock of locks.splice(0)) lock.release();
   };
   const onNote = (note: NoteEvent) => {
+    // A note a call sends while it runs isn't its end.
+    if (note.kind === "note") return;
     landed.add(note.handle);
     for (const wake of heard.splice(0)) wake();
   };
@@ -2742,6 +2767,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["inbox_closed", [null, ["inbox", "by"]]],
   ["inbox_withdrawn", [null, ["inbox", "events", "by", "chosen"]]],
   ["interrupted", [null, ["inbox", "nodes", "by", "standing"]]],
+  ["background_settled", [null, ["handle", "outcome", "delivered", "result"]]],
   ["run_cancelled", [null, ["by"]]],
   ["run_failed", [null, ["failure"]]],
   ["node_started", ["node_id", []]],

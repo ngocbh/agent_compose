@@ -538,10 +538,11 @@ export class RefusalPart {
 }
 
 /**
- * Something a person did with one of an agent's tools, which a user message records in the
- * agent's conversation without asking for a reply. The host ran the tool and chose what to show:
- * it may leave out or replace the arguments and the result, with `summary` in their place.
- * Adapters send it as text inside the message's author label (`actionText` in `body.ts`).
+ * An action with one of an agent's tools that a user message records in the agent's conversation
+ * without asking for a reply: what a person did, as the host that ran the tool chose to show it,
+ * or a background call's quiet note, as the tool `background`. The host may leave out or replace
+ * the arguments and the result, with `summary` in their place. Adapters send it as text inside
+ * the message's author label (`actionText` in `body.ts`).
  */
 export class ActionPart {
   readonly type = "action" as const;

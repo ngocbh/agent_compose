@@ -143,7 +143,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
-| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process once each call's end note lands, as `{log, handle, kind: "end", quiet, seq, outcome}`, so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
+| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process as `{log, handle, kind, quiet, seq, outcome}` once a call's end note lands (`end`), a note it sent while it ran lands (`note`, with `quiet` and no `outcome`), or the run refused its end note and settled it (`refused`, the seq of its `background_settled`), so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -355,6 +355,8 @@ await send(log, "notes", {
   you send it.
 - Give each action a `key`, and a new one when you send it again after `withdraw`.
 - For a [child flow](#child-flows)'s tools, `owner.press` does all this.
+- A [background call](/agents/#background-calls)'s quiet note is an action too, of the tool
+  `background`, signed by the call's label.
 
 ### Pending host calls
 
@@ -898,8 +900,12 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   `background:` differs is refused. A call in background mode gets `ctx.background`, `null` for
   any other: `handle` (its call id), `moved` (an `AbortSignal` that aborts when the call starts
   to move, say to stop streaming), `progress(text)` (its latest output, which the model's
-  "still running" shows; text that isn't well-formed is left out, with a warning) and `note()`,
-  which sends nothing yet. Its `ctx.steered` and
+  "still running" shows; text that isn't well-formed is left out, with a warning) and
+  `note(text, {quiet?})`, which sends the agent a note once the call moved. It resolves with
+  `{sent, reason?}` once the note lands, which may wait while another writer holds the log. It is
+  refused before the move, after the call ended, past `YIAN_BACKGROUND_MAX_NOTES`, and when the run
+  refuses the send (a closed inbox, say, or a key a host took). A loud note reads as the end note
+  does; a quiet one is an action of the tool `background`, signed by the call's label. Its `ctx.steered` and
   `ctx.interrupted` never abort: a steer or an interrupt moves it. As it moves, `onYield(args,
   ctx)` is asked, with the call's arguments and context, for `{label?, text?}` or a promise of it:
   the label it signs with and the text the model reads after "still running", such as the output so

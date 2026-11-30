@@ -179,6 +179,12 @@ the next one. To move a queued message into the running turn, it takes it back f
 returned, or an entry of `inspectRun(log).unread`. To end the chat, close both inboxes: while one
 is open, the take waits on it.
 
+A take wakes for an action too: a person's, or a [background call](/agents/#background-calls)'s
+quiet note. A chat loop skips a turn whose messages are all actions, with a `case` on the
+condition [Agents](/agents/#steering-and-interrupts) gives, and keeps its actions for the next
+turn, as `yian chat`'s `noted` does; otherwise each starts a turn, or, skipped and not kept, is
+lost.
+
 ## Sleep
 
 A `sleep` waits until a time. Give exactly one of `until:` and `for:`:

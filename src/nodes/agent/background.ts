@@ -147,8 +147,8 @@ export class Moved {
   }
 }
 
-/** What `note` answers until a call can send notes. */
-const NO_NOTES = "a background call can't send notes in this version of yian";
+/** What `note` answers for a call that hasn't moved. */
+const NOT_MOVED = "the call hasn't moved to the background yet";
 
 /** What the model reads after "still running" for a call that moved early, by what moved it. */
 const EARLY: Partial<Record<BackgroundMove, string>> = {
@@ -194,7 +194,11 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         warn(`tool \`${call.tool}\`'s progress isn't well-formed text, so it is left out`);
       }
     },
-    note: async () => ({ sent: false, reason: NO_NOTES }),
+    // A note before the yield is written is refused; once moved, the process sends it.
+    note: async (text, options) => {
+      if (state !== "moved") return { sent: false, reason: state === "over" ? "the call has ended" : NOT_MOVED };
+      return ports.background.note(call.handle, String(text), options?.quiet === true);
+    },
   };
   let state: "window" | "moving" | "moved" | "over" = "window";
   /** Settles the adopted call's end, once it moved. */
