@@ -13,7 +13,7 @@ import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
-import { type BackgroundSend, NodeStepRecord, PoolCommitRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import { type BackgroundSend, BackgroundSettledRecord, NodeStepRecord, PoolCommitRecord, type RunRecord, recordTimeMs } from "./log.ts";
 import { intOrNull } from "./waits.ts";
 
 /** How a background call ended. */
@@ -224,7 +224,8 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
 /**
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
  * `cancelled` when it was cancelled as it moved; an end note's send settles its open call `note`
- * (its result stays in the send, at `settledAt`), and a note it sends while it runs counts. A
+ * (its result stays in the send, at `settledAt`), as a `background_settled` settles it as that
+ * says (its result stays there), and a note it sends while it runs counts. A
  * handle already in the map is never opened again, and a send the run would refuse
  * (`backgroundSendRefusal`) changes nothing.
  */
@@ -237,6 +238,12 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     const call = b.calls.get(send.handle)!;
     if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq });
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
+    return;
+  }
+  if (record instanceof BackgroundSettledRecord) {
+    const call = b.calls.get(record.handle);
+    // The run refuses one for a call that isn't open.
+    if (call?.state === "open") Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     return;
   }
   const call = openedBy(seq, record);

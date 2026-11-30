@@ -66,6 +66,7 @@ import {
 import type { LiveChannel } from "./live.ts";
 import {
   type BackgroundSend,
+  type BackgroundSettledRecord,
   InterruptedRecord,
   isRunLog,
   type NodeStepRecord,
@@ -91,6 +92,7 @@ import {
   prepareFlowCallFailed,
   prepareFlowExpanded,
   prepareAppliedStop,
+  prepareBackgroundSettled,
   prepareComplete,
   prepareInboxClosed,
   prepareInterrupt,
@@ -288,6 +290,7 @@ export type DeliveryOp = (
   | { readonly kind: "close"; readonly inbox: string }
   | { readonly kind: "interrupt"; readonly inbox: string; readonly running?: readonly string[]; readonly standing?: boolean }
   | { readonly kind: "cancel" }
+  | ({ readonly kind: "background_settled" } & ConstructorParameters<typeof BackgroundSettledRecord>[0])
 ) & { readonly by?: Author | null };
 
 /**
@@ -317,11 +320,15 @@ export function prepareDelivery(state: RunState, op: DeliveryOp): PreparedTransi
       return prepareInterrupt(state, op.inbox, op.running ?? null, by, op.standing ?? true);
     case "cancel":
       return prepareRunCancelled(state, by);
+    case "background_settled": {
+      const { handle, outcome, delivered, result } = op;
+      return prepareBackgroundSettled(state, { handle, outcome, delivered, result });
+    }
     default: {
       const unknown: never = op;
       const kind = (unknown as { readonly kind: unknown }).kind;
       throw new YianTypeError(
-        `a delivery's kind must be send, withdraw, complete, release, close, interrupt or cancel, got ${reprText(String(kind))}`,
+        `a delivery's kind must be send, withdraw, complete, release, close, interrupt, cancel or background_settled, got ${reprText(String(kind))}`,
       );
     }
   }

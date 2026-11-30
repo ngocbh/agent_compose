@@ -93,6 +93,7 @@ import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
   type BackgroundSend,
+  BackgroundSettledRecord,
   canonicalSeed,
   canonicalTyped,
   decodeRecord,
@@ -859,6 +860,12 @@ interface InboxWithdrawnDelta {
   readonly events: readonly number[];
 }
 
+/** Settling a background call no note goes out for; the background fold applies it. */
+interface BackgroundSettledDelta {
+  readonly kind: "backgroundSettled";
+  readonly handle: string;
+}
+
 /** Interrupting steer-inbox readers; the waits fold applies it. `closedCalls` are the host calls it closes. */
 interface InterruptedDelta {
   readonly kind: "interrupted";
@@ -903,7 +910,8 @@ interface FrontierPlan extends PlanAnchors {
     | RunWaitingDelta
     | InboxClosedDelta
     | InboxWithdrawnDelta
-    | InterruptedDelta;
+    | InterruptedDelta
+    | BackgroundSettledDelta;
 }
 
 /** The touched coordinates of one successful output commit. */
@@ -1474,6 +1482,38 @@ export function prepareInboxClosed(state: RunState, inbox: string, by: Author | 
   requireDeclaredInbox(state, inbox);
   if (state.waits.inboxes.get(inbox)?.closed === true) return null;
   return prepareRecord(state, new InboxClosedRecord(inbox, { by }));
+}
+
+/**
+ * Prepare the settle of a background call its owner sends no note for: it ended while notes were
+ * held, or the run refused its end note.
+ *
+ * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result; `not_started`
+ *   before its run start is complete; `unknown_call` when the run has no call of the handle,
+ *   `settled` once it settled, `too_large` for a result over the run's `MAX_EVENT_BYTES`.
+ * @throws RangeError when `settle` is no `BackgroundSettledRecord`'s fields.
+ */
+export function prepareBackgroundSettled(
+  state: RunState,
+  settle: ConstructorParameters<typeof BackgroundSettledRecord>[0],
+): PreparedTransition {
+  if (!isExactly(state, RunState)) throw new YianTypeError("prepareBackgroundSettled expects a RunState");
+  requireDeliverable(state);
+  const record = new BackgroundSettledRecord(settle);
+  const refused = settleRefusal(state, record);
+  if (refused !== null) throw new DeliveryRefused(refused.reason, refused.message);
+  return prepareRecord(state, record);
+}
+
+/** Why the run refuses `record`: no call has its handle, it settled, or its result is over the run's limit; `null` when it doesn't. */
+function settleRefusal(state: RunState, record: BackgroundSettledRecord): { reason: DeliveryRefusal; message: string } | null {
+  const call = state.background.calls.get(record.handle);
+  const handle = reprText(record.handle);
+  if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
+  if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
+  const size = record.result === null ? 0 : eventBytes(record.result);
+  if (size <= state.runDefaults.maxEventBytes) return null;
+  return { reason: "too_large", message: eventTooLarge(`the result of background call ${handle}`, size, state) };
 }
 
 /**
@@ -2410,6 +2450,7 @@ const FRONTIER_RECORDS = [
   InboxClosedRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  BackgroundSettledRecord,
 ] as const;
 
 /**
@@ -2537,6 +2578,10 @@ export function prepareRecord(
       closedCalls: hostCalls(state, [...closing.map((call) => call.callId), ...ended]),
       scopes,
     };
+  } else if (isExactly(canonical, BackgroundSettledRecord)) {
+    const refused = settleRefusal(state, canonical);
+    if (refused !== null) throw new YianRangeError(refused.message);
+    delta = { kind: "backgroundSettled", handle: canonical.handle };
   } else if (isExactly(canonical, InboxClosedRecord)) {
     validateInboxClosed(state, canonical);
     delta = { kind: "inboxClosed", inbox: canonical.inbox };
@@ -2590,6 +2635,7 @@ function frontierObservers(record: RunRecord, delta: FrontierPlan["delta"]): Run
     case "stopped":
     case "inboxClosed":
     case "withdrawn":
+    case "backgroundSettled":
       return [];
   }
 }
@@ -3533,6 +3579,8 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     }
   } else if (isExactly(record, InterruptedRecord) && delta.kind === "interrupted") {
     if (!sameItems(delta.nodeIds, record.nodes)) throw new YianRangeError("frontier interrupt delta disagrees with its record");
+  } else if (isExactly(record, BackgroundSettledRecord) && delta.kind === "backgroundSettled") {
+    if (delta.handle !== record.handle) throw new YianRangeError("frontier settle delta disagrees with its record");
   } else {
     throw new YianTypeError("frontier record and prevalidated delta disagree");
   }
@@ -3606,6 +3654,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
       break;
     case "runWaiting":
     case "inboxClosed":
+    case "backgroundSettled":
       break;
   }
   state.nextSequence = prepared.expectedSequence + 1;
