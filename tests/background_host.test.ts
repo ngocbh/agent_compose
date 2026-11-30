@@ -15,7 +15,7 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { advance, cancel, close, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
+import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
 import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -645,4 +645,17 @@ test("an end note refused key_reused settles refused, so the handle never stays 
   });
   expect(callOf(log, H)).toMatchObject({ state: "settled", delivered: "refused" });
   expect(warned).toEqual([expect.stringContaining("was refused (key_reused), so it settles refused")]);
+});
+
+test("while notes are held, an end settles held with its result, and no note goes out", async () => {
+  const { log, build, notes, H } = await movedCallWithNotes();
+  const hold = await holdNotes(log);
+  build.finish("done");
+  await until(() => settled(log, H));
+  expect(callOf(log, H)).toMatchObject({ outcome: "done", delivered: "held" });
+  expect(resultOf(log, H)).toBe("done");
+  expect(sendsOf(log).filter((send) => send.key === `background:${H}:end`)).toEqual([]);
+  await until(() => notes.length > 0);
+  expect(notes).toEqual([{ log, handle: H, kind: "held", quiet: false, seq: readRunLog(log).at(-1)!.seq, outcome: "done" }]);
+  await hold.release();
 });

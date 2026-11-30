@@ -63,16 +63,17 @@ const ENDED = "the call has ended";
 
 /**
  * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
- * note it sent while it ran landed (`note`), or the run refused its end note (`refused`).
+ * note it sent while it ran landed (`note`), it ended while notes were held (`held`), or the run
+ * refused its end note (`refused`).
  */
 export interface NoteEvent {
   /** The run's log, as the host named it. */
   readonly log: string;
   readonly handle: string;
-  readonly kind: "end" | "note" | "refused";
+  readonly kind: "end" | "note" | "held" | "refused";
   /** Whether the agent reads it only with its next turn: only a quiet `note`. */
   readonly quiet: boolean;
-  /** The seq of its send, or of the `background_settled` that settled a `refused` call. */
+  /** The seq of its send, or of the `background_settled` that settled a `held` or `refused` call. */
   readonly seq: number;
   /** How the call ended; `null` for a `note`. */
   readonly outcome: CallEnd["outcome"] | null;
@@ -107,12 +108,19 @@ export interface BackgroundOwnersOptions {
   readonly warn?: (message: string) => void;
 }
 
-/** The parts of `BackgroundOwnersOptions` each `LogOwner` shares, with the defaults filled in. */
+/** The parts of `BackgroundOwnersOptions` each `LogOwner` shares, with the defaults filled in, and whether a log's notes are held. */
 interface OwnerPorts {
   readonly deliver: BackgroundDeliver;
   readonly newOwnerId: () => string;
   readonly timers: Scheduler;
   readonly warn: (message: string) => void;
+  readonly held: (key: string) => boolean;
+}
+
+/** A hold of a log's notes (`BackgroundOwners.hold`). */
+export interface NoteHold {
+  /** Let the notes go again once no other hold stands: owed notes are sent. A second call does nothing. */
+  release(): Promise<void>;
 }
 
 /** A process's owner of background calls: one `LogOwner` per run log. */
@@ -121,11 +129,32 @@ export class BackgroundOwners {
   readonly timers: Scheduler;
   readonly #ports: OwnerPorts;
   readonly #logs = new Map<string, LogOwner>();
+  /** The holds standing on each log, by its real path. */
+  readonly #holds = new Map<string, number>();
 
   constructor(options: BackgroundOwnersOptions) {
     const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn } = options;
-    this.#ports = { deliver, newOwnerId, timers, warn };
+    this.#ports = { deliver, newOwnerId, timers, warn, held: (key) => this.#holds.has(key) };
     this.timers = timers;
+  }
+
+  /**
+   * Hold the notes of this process's calls of the log at `key` (its real path), whether or not it
+   * has an owner yet, until the returned hold is released: a call that ends meanwhile settles
+   * `held`. Holds nest.
+   */
+  async hold(key: string): Promise<NoteHold> {
+    this.#holds.set(key, (this.#holds.get(key) ?? 0) + 1);
+    let released = false;
+    return {
+      release: async () => {
+        if (released) return;
+        released = true;
+        const left = this.#holds.get(key)! - 1;
+        if (left > 0) this.#holds.set(key, left);
+        else this.#holds.delete(key);
+      },
+    };
   }
 
   /** The owner of the log at `key` (its real path), when it has been made. */
@@ -350,9 +379,10 @@ export class LogOwner {
 
   /**
    * Wait for `call` to end, then send its end note; never rejects. A call the run's end cancelled
-   * sends none. A note the run refuses as `ended` or `settled` is dropped, since no one waits for
-   * it. Any other refusal settles the call `refused` with its result, warned of unless the inbox
-   * closed, so its handle never stays open; any other failure leaves it open, with a warning.
+   * sends none, and one that ends while notes are held settles `held`. A note the run refuses as
+   * `ended` or `settled` is dropped, since no one waits for it. Any other refusal settles the call
+   * `refused` with its result, warned of unless the inbox closed, so its handle never stays open;
+   * any other failure leaves it open, with a warning.
    */
   async #end(live: LiveCall): Promise<void> {
     const { call } = live;
@@ -367,6 +397,7 @@ export class LogOwner {
       // The run would refuse it as ended, after a pointless open of its log.
       if (this.#cancelled.has(call.handle)) return;
       note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
+      if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background));
     } catch (error) {
@@ -383,7 +414,7 @@ export class LogOwner {
    * the record; tell the host. A settle the run refuses as `ended` or `settled` is dropped; any
    * other failure leaves the call open, with a warning.
    */
-  async #settle(call: AdoptedCall, end: CallEnd, note: EndNote, delivered: "refused"): Promise<void> {
+  async #settle(call: AdoptedCall, end: CallEnd, note: EndNote, delivered: "held" | "refused"): Promise<void> {
     const op: DeliveryOp = { kind: "background_settled", handle: call.handle, outcome: end.outcome, delivered, result: note.result };
     let seq: number;
     try {

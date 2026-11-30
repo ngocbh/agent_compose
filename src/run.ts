@@ -146,6 +146,7 @@ import {
   type DeliverResult,
   type LogOwner,
   type NoteEvent,
+  type NoteHold,
   type NoteListener,
 } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
@@ -334,7 +335,7 @@ export type { WaitInfo } from "./runtime/waits.ts";
 export type { MemoryDrift } from "./runtime/memories.ts";
 export type { CompleteResult } from "./nodes/base.ts";
 export type { DeliveryOp } from "./runtime/engine.ts";
-export type { NoteEvent } from "./runtime/background_owner.ts";
+export type { NoteEvent, NoteHold } from "./runtime/background_owner.ts";
 export type {
   BeforeToolCall,
   FlowCallScope,
@@ -585,6 +586,17 @@ async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Prom
     if (error instanceof RunBusyError) return { busy: true };
     throw error;
   }
+}
+
+/**
+ * Hold the notes of this process's background calls of the run at `log` for the host's own
+ * policy, such as a cost cap, until the returned hold is released: a call that ends meanwhile
+ * settles `held`, with no note. Holds nest. A call whose process is another isn't held.
+ *
+ * @throws Error (code `ENOENT`) when `log` doesn't exist.
+ */
+export async function holdNotes(log: string): Promise<NoteHold> {
+  return BACKGROUND.hold(realpathSync(resolve(log)));
 }
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
