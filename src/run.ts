@@ -581,7 +581,8 @@ const BACKGROUND = new BackgroundOwners({ deliver: deliverNote, warn: processWar
 /** Deliver a background call's note `op` with `delivery`, keeping the note's own `by`; a busy log reads as busy. */
 async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Promise<DeliverResult> {
   try {
-    return { seq: (await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null })).seq };
+    const { seq, record } = await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null });
+    return { seq, record };
   } catch (error) {
     if (error instanceof RunBusyError) return { busy: true };
     throw error;
@@ -5217,7 +5218,7 @@ async function driveSegment(
     events.push(...(await running));
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
-    parts.background?.owner.sawState(state.background);
+    parts.background?.owner.sawState(state.background, state.waits);
   }
   return events;
 }

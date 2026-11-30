@@ -659,3 +659,19 @@ test("while notes are held, an end settles held with its result, and no note goe
   expect(notes).toEqual([{ log, handle: H, kind: "held", quiet: false, seq: readRunLog(log).at(-1)!.seq, outcome: "done" }]);
   await hold.release();
 });
+
+test("a hold withholds each unread note by its seq and its own by, and one that lands while held; the call owes them", async () => {
+  const { log, drive, ctx, H } = await movedCallWithNotes();
+  await ctx.background!.note("40%");
+  await advance(drive); // the next turn reads it
+  await ctx.background!.note("50%"); // sent, unread: the run waits at its take
+  const noteSeq = sendsOf(log).at(-1)!.seq;
+  const hold = await holdNotes(log);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ inbox: "m", events: [noteSeq], by: { kind: "tool", name: "build", node: "loop#0/chat" } });
+  expect(callOf(log, H)).toMatchObject({ state: "open", owed: [noteSeq] });
+  expect(await ctx.background!.note("60%")).toEqual({ sent: true });
+  const later = sendsOf(log).at(-1)!.seq;
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ events: [later] });
+  expect(callOf(log, H)!.owed).toEqual([noteSeq, later]);
+  await hold.release();
+});

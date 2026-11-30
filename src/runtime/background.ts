@@ -13,7 +13,15 @@ import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
-import { type BackgroundSend, BackgroundSettledRecord, NodeStepRecord, PoolCommitRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import {
+  type BackgroundSend,
+  BackgroundSettledRecord,
+  InboxWithdrawnRecord,
+  NodeStepRecord,
+  PoolCommitRecord,
+  type RunRecord,
+  recordTimeMs,
+} from "./log.ts";
 import { intOrNull } from "./waits.ts";
 
 /** How a background call ended. */
@@ -52,12 +60,19 @@ export interface BackgroundCall {
   settledAt: number | null;
   /** The number of the last note it sent while it ran (`background:<handle>:<n>`); 0 for none. */
   notes: number;
+  /** The seqs of the sends that carried its notes, its end note and owed notes sent again included. */
+  sent: number[];
+  /**
+   * The seqs its notes are owed under, ascending: each of its sends a hold withdrew by the call's own
+   * `by`, and the settle of an end the hold held; each is sent again, then dropped.
+   */
+  owed: number[];
 }
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
 const CALL_KEYS = [
   "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
-  "settledAt", "notes",
+  "settledAt", "notes", "sent", "owed",
 ] as const;
 
 /** The background calls a run's records build, by handle, in yield order. */
@@ -103,9 +118,11 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
   const yieldSeq = intOrNull(json["yieldSeq"]);
   const settledAt = intOrNull(json["settledAt"]);
   const notes = intOrNull(json["notes"]);
+  const [sent, owed] = [json["sent"], json["owed"]].map((seqs) => (Array.isArray(seqs) ? seqs.map(intOrNull) : [null]));
   if (startedAt === null || yieldSeq === null || notes === null || (settledAt === null && json["settledAt"] !== null)) {
     throw bad("startedAt, yieldSeq, settledAt and notes must be ints");
   }
+  if ([...sent!, ...owed!].includes(null)) throw bad("sent and owed must be lists of ints");
   const { moved, state, outcome, delivered } = json;
   if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) throw bad(`moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   if (state === "open") {
@@ -131,6 +148,8 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
     notes,
+    sent: sent as number[],
+    owed: owed as number[],
   };
 }
 
@@ -218,6 +237,8 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     delivered: settled ? "none" : null,
     settledAt: settled ? seq : null,
     notes: 0,
+    sent: [],
+    owed: [],
   };
 }
 
@@ -225,7 +246,8 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
  * `cancelled` when it was cancelled as it moved; an end note's send settles its open call `note`
  * (its result stays in the send, at `settledAt`), as a `background_settled` settles it as that
- * says (its result stays there), and a note it sends while it runs counts. A
+ * says (its result stays there), and a note it sends while it runs counts. A withdraw by a call's
+ * own `by` makes the note it takes owed, as a held end's settle is. A
  * handle already in the map is never opened again, and a send the run would refuse
  * (`backgroundSendRefusal`) changes nothing.
  */
@@ -236,6 +258,7 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     // A send's key is `<START>.<inbox>`, and the START writes it.
     if (backgroundSendRefusal(b, record.key.slice(record.nodeId.length + 1), send) !== null) return;
     const call = b.calls.get(send.handle)!;
+    call.sent.push(seq);
     if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq });
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
     return;
@@ -243,7 +266,17 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
   if (record instanceof BackgroundSettledRecord) {
     const call = b.calls.get(record.handle);
     // The run refuses one for a call that isn't open.
-    if (call?.state === "open") Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
+    if (call?.state !== "open") return;
+    Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
+    if (record.delivered === "held") call.owed.push(seq);
+    return;
+  }
+  if (record instanceof InboxWithdrawnRecord && record.by?.kind === "tool") {
+    // A withdraw by a call's own `by` is a hold's: the note is owed.
+    for (const event of record.events) {
+      const call = [...b.calls.values()].find((each) => each.sent.includes(event));
+      if (call !== undefined) call.owed = [...call.owed, event].sort((x, y) => x - y);
+    }
     return;
   }
   const call = openedBy(seq, record);

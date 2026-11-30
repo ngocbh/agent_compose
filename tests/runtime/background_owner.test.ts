@@ -23,6 +23,7 @@ import {
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
 import { canonicalTyped } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
+import { WaitsState } from "../../src/runtime/waits.ts";
 import { eventBytes } from "../../src/typesys/json.ts";
 import { builtinType } from "../../src/typesys/types.ts";
 import { fromHost } from "../../src/typesys/values.ts";
@@ -298,7 +299,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0 });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [] });
   });
   return map;
 }
@@ -406,10 +407,10 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   const reasons: unknown[] = [];
   log.adopt({ ...buildCall(ended.promise), abort: (reason) => void reasons.push(reason) });
   const map = mapWith(["build 1"]);
-  log.sawState(map); // still open: nothing is aborted
+  log.sawState(map, new WaitsState()); // still open: nothing is aborted
   map.calls.get(H)!.state = "settled";
   map.calls.get(H)!.outcome = "cancelled";
-  log.sawState(map);
+  log.sawState(map, new WaitsState());
   expect(reasons).toEqual([new BackgroundCancelled("run_end")]);
   // A note from its abort's cleanup: the run would refuse it as ended.
   expect(await log.note(H, "cleaning up", false)).toEqual({ sent: false, reason: "the call has ended" });
