@@ -73,7 +73,8 @@ a group's tools show as `<group>_<tool>`; a `defs:` entry or `uses:` alias is a 
 needs a `description:`; a library alias grants its defs, `billing` or `{billing: [quote]}`, shown
 as `billing_<def>`; a tool module alias grants its tools, `crm` or `{crm: [lookup]}`, shown as
 `crm_<tool>`), `skills` (names or `all`), `steer_inbox`, `background_tools` (`true` lets granted
-tools that declare `background:` run in the background; needs a `steer_inbox` of `Message`s),
+tools that declare `background:` run in the background, their ends coming back as messages in the
+steer inbox; needs a `steer_inbox` of `Message`s),
 `llm_config`, `env` (`max_tool_iterations`).
 
 **code** ([Code and tools](https://yian.readthedocs.io/code-and-tools/)): `code` (an inline body
