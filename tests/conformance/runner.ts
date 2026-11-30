@@ -3858,6 +3858,14 @@ export function openBackgroundCuts(records: readonly RecordEnvelope[]): Set<numb
   return open;
 }
 
+/**
+ * Whether `result` waits as a lost move leaves a run: only at takes, the turns a lost note would have
+ * started, with no background call still open.
+ */
+function waitsForNotes(result: RunResult): boolean {
+  return result.status === "waiting" && result.waits.every((wait) => wait.tool === "take") && result.background.length === 0;
+}
+
 /** How many cuts the crash sweeps skipped for an open background call, and read as a lost move. */
 export const SWEEP_COUNTS = { open: 0, lost: 0 };
 
@@ -3889,8 +3897,10 @@ export const SWEEP_COUNTS = { open: 0, lost: 0 };
  * A closed call the uncut run waited on after the cut changes the course: then the resume is held to
  * neither the oracle, the memory contents nor the items, may end failed past an allowed model
  * script, and keeps only stub script entries of calls it skipped. So does a lost move: a closed call
- * whose first result in the uncut run is a yield, which never moves in the resume, so the resume may
- * end `waiting`. A cut whose prefix holds an open background call is skipped (`openBackgroundCuts`).
+ * whose first result in the uncut run is a yield, which never moves in the resume. Then the cut
+ * agents' model entries the uncut run took before its note still count, and the resume may end
+ * `waiting` only at takes, with no background call open. A cut whose prefix holds an open
+ * background call is skipped (`openBackgroundCuts`).
  */
 export async function crashSweep(
   case_: Case,
@@ -4046,6 +4056,12 @@ export async function crashSweep(
   // A cut while a background call runs would leave it to a restart; the calls that moved in the uncut run.
   const openCuts = openBackgroundCuts(uncutRecords);
   const moved = new Set([...uncutResults].flatMap(([callId, result]) => (Object.hasOwn(result, "background") ? [callId] : [])));
+  // The seq of each moved call's end note in the uncut run.
+  const noteSeqs = new Map(
+    uncutRecords.flatMap(({ record, seq }) =>
+      record instanceof PoolCommitRecord && record.background !== null && "outcome" in record.background ? [[record.background.handle, seq] as const] : [],
+    ),
+  );
   for (let k = 0; k <= count - 2; k += 1) {
     if (openCuts.has(k)) {
       SWEEP_COUNTS.open += 1;
@@ -4216,9 +4232,23 @@ export async function crashSweep(
         }
       }
     }
+    // A lost move changes only what its note started: the cut nodes' model entries the uncut run
+    // took before that note must still be taken.
+    const lostModels = new Set<string>();
+    if (lostMove) {
+      const noteAt = Math.min(...[...closing].filter((callId) => moved.has(callId)).map((callId) => noteSeqs.get(callId) ?? Infinity));
+      for (const node of open.keys()) {
+        const label = `host.models.${node}.agent`;
+        const total = (get(get(get(spec, "models", {}) as Case, node, {}) as Case, "agent", []) as Value[]).length;
+        const before = uncutHost.taken.filter((item) => item.label === label && item.sequence < noteAt).length;
+        lostModels.add(label);
+        allowance.set(label, Math.max(allowance.get(label) ?? 0, total - before));
+      }
+    }
+    const kept = (label: string) => label.startsWith("host.tools.") || lostModels.has(label);
     let left: string[];
     try {
-      left = scripted.check({ overruns, left: allowance, ...(changed ? { kept: (label) => label.startsWith("host.tools.") } : {}) });
+      left = scripted.check({ overruns, left: allowance, ...(changed ? { kept } : {}) });
     } catch (error) {
       throw new CaseFailure(`the resume's host calls differ from the script${at}\n${(error as Error).message}`);
     }
@@ -4236,7 +4266,7 @@ export async function crashSweep(
     if (strong && !changed) {
       compare(`output${at}`, output(resumed, flow), output(uncut, flow), { byValue: true });
       compare(`node outcomes${at}`, outcomes(log), expected);
-    } else if (resumed.status !== uncut.status && !(changed && overran) && !(lostMove && resumed.status === "waiting")) {
+    } else if (resumed.status !== uncut.status && !(changed && overran) && !(lostMove && waitsForNotes(resumed))) {
       // Without the strong oracle, a resume still ends as the uncut run did.
       throw new CaseFailure(`the resume ${resumed.status}, the uncut run ${uncut.status}${at}`);
     }

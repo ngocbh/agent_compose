@@ -733,8 +733,10 @@ run scan's fold) is skipped: until a cut can let go of a call that moved, a rest
 leave it to the next process. A cut that cuts off a call whose first result in the uncut run is a
 yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
 Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
-for a closed call the uncut run waited on, the course changes, and the resume may also end
-`waiting`. The runner prints how many cuts it skipped and how many it read as a lost move.
+for a closed call the uncut run waited on, the course changes. Still, the cut agents' model entries
+the uncut run took before that note must be taken, and the resume may end `waiting` only at takes,
+with no background call open. The runner prints how many cuts it skipped and how many it read as a
+lost move.
 
 Every run of a sweep delivers the case's `host.sends` items as the run waits. The uncut run's
 record count after each delivery says which items a cut log holds: the cut run delivers those, and
