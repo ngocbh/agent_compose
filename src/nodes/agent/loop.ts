@@ -1415,16 +1415,14 @@ async function planCall(
 }
 
 /**
- * Return how many background calls are open for call `index` of the turn's reply at its check,
- * counted so that a check made again after a crash counts as the first did: the calls of other
- * replies open on the agent's steer inbox when the reply's `model_call` step was written, whatever
- * became of them since, and the reply's earlier calls of tools it may move that moved, or that are
- * in the call's own group, which hasn't run yet. Those refused at the cap, and those of an earlier
- * group that ended without moving, don't count. A first check (`fresh`) reads which calls ended
- * off their results. A check made again reads an earlier start's results, and a call with none
- * counts when no call from it to this one ran alone (`ToolTurn.unsafe`): its group hadn't run when
- * this call was first checked, since a cut before this call's refusal is before its group's start.
- * One of an earlier group whose result the crash lost counts only once it moves again.
+ * Return how many background calls are open for call `index` of the turn's reply at its check, so
+ * that a check made again after a crash counts as the first did: other replies' calls open on the
+ * agent's steer inbox at the reply's `model_call` step, and the reply's earlier calls of tools it
+ * may move that moved or are in the call's own group, which hasn't run. A first check (`fresh`)
+ * reads this start's results. One made again reads an earlier start's, and counts a call without
+ * one unless a call from it to this one ran alone (`ToolTurn.unsafe`), so ran before the first
+ * check: a cut before a refusal comes before its group starts. A call of an earlier group whose
+ * result the crash lost counts only once it moves again.
  */
 function openAtCheck(turn: ToolTurn, index: number, fresh: boolean): number {
   const { background, steerInbox, steps } = turn.ctx;
