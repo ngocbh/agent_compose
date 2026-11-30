@@ -5,11 +5,11 @@
  *
  * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
- * only on its own timers.
+ * only on its own timers. It aborts a call the run's end cancelled.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`),
- * runtime/state (`DeliveryRefused`), tools/background (label stems), typesys.
+ * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
+ * runtime/state (`DeliveryRefused`), tools/background (label stems, abort reasons), typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -17,14 +17,14 @@ import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
-import { labelStem } from "../tools/background.ts";
+import { BackgroundCancelled, labelStem } from "../tools/background.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import { codePointCount } from "../typesys/values.ts";
 import type { BackgroundState } from "./background.ts";
 import type { DeliveryOp } from "./engine.ts";
-import type { BackgroundSend } from "./log.ts";
+import { type BackgroundSend, RunCancelledRecord, type RunRecord } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 
 /** The owner's first wait before it sends a note to a busy log again; each later wait doubles. */
@@ -222,6 +222,19 @@ export class LogOwner {
     if (this.#warned.has(topic)) return;
     this.#warned.add(topic);
     yianWarn(message);
+  }
+
+  /** Abort each call this owner still runs that `background` (the run's calls) settled `cancelled`, as the run's end does. */
+  sawState(background: BackgroundState): void {
+    for (const call of this.#live.values()) {
+      if (background.calls.get(call.handle)?.outcome === "cancelled") call.abort(new BackgroundCancelled("run_end"));
+    }
+  }
+
+  /** Abort every call this owner still runs when `record`, appended outside a segment, ends the run. */
+  sawRecord(record: RunRecord): void {
+    if (!(record instanceof RunCancelledRecord)) return;
+    for (const call of this.#live.values()) call.abort(new BackgroundCancelled("run_end"));
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */

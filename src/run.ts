@@ -2370,7 +2370,8 @@ interface Delivered {
 
 /**
  * Deliver `op` to the run at `log`: through this process's engine when it is moving the run,
- * else under the log's lock, which is taken without blocking and released before this returns.
+ * else under the log's lock, which is taken without blocking and released before this returns,
+ * telling this process's owner of the run's background calls what it appended.
  * Offline, a waiting run's registry entry is reused while the log is the file it left; otherwise
  * `fromRecords`, when given, delivers from the opened log alone, else the recorded flow is
  * compiled and the log replayed, as `advance` does. A refused delivery keeps the entry. `before`
@@ -2424,6 +2425,7 @@ async function deliverTo(
       if (kept === null && fromRecords !== null) {
         const delivered = fromRecords(opened, by);
         appended = delivered.record !== null;
+        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record);
         return delivered;
       }
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
@@ -2437,6 +2439,7 @@ async function deliverTo(
       if (!(prepared instanceof PreparedTransition)) return { seq: prepared.repeatOf, events: [], record: null };
       const events = commitPrepared(authority, state, prepared);
       appended = true;
+      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record);
       return { seq: prepared.expectedSequence, events, record: prepared.record };
     } catch (error) {
       primary = { error };
@@ -5180,7 +5183,12 @@ async function driveSegment(
   const running = engine.run();
   // Deliveries waiting on the hold reach the engine from here on.
   parts.hold?.live(engine);
-  events.push(...(await running));
+  try {
+    events.push(...(await running));
+  } finally {
+    // The run's end, made in this segment, stops the calls it cancelled.
+    parts.background?.owner.sawState(state.background);
+  }
   return events;
 }
 

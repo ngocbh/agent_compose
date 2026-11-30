@@ -14,9 +14,15 @@ import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, type NoteEvent, runFlow, send } from "../src/run.ts";
+import { advance, cancel, type NoteEvent, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
-import { DEFAULT_PEOPLE, labelStem, toolLabelRefusal } from "../src/tools/background.ts";
+import {
+  type BackgroundCancelled,
+  DEFAULT_PEOPLE,
+  isBackgroundCancelled,
+  labelStem,
+  toolLabelRefusal,
+} from "../src/tools/background.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
 import {
   callOf,
@@ -26,6 +32,7 @@ import {
   handleOf,
   sendsOf,
   settled,
+  settleTicks,
   slowTool,
   stepsOf,
   toolResultText,
@@ -259,4 +266,27 @@ test("a note's turn is held to the agent's tool-iteration cap, and counts toward
   expect(lookup.calls).toHaveLength(1); // the second call met the cap
   expect(toolResultText(model.requests[4]!, "l2")).toBe(toolLimitText(2));
   expect(result.status).toBe("succeeded"); // the note's turn was the loop's second, and last
+});
+
+test("the run's end cancels a background call still running, and aborts it", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("done")], CONFIG);
+  const { log, result } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(result.status).toBe("succeeded");
+  expect(callOf(log, handleOf(log, "c1"))).toMatchObject({ state: "settled", outcome: "cancelled", delivered: "none" });
+  const reason = build.calls[0]!.ctx.signal.reason;
+  expect([isBackgroundCancelled(reason), (reason as BackgroundCancelled).why]).toEqual([true, "run_end"]);
+  build.finish("late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]); // refused ended, dropped
+});
+
+test("cancel(log) from this process ends the run and aborts its calls", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, env, result } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(result.status).toBe("waiting");
+  expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
+  await cancel(log, { env });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
 });
