@@ -20,6 +20,7 @@ import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
   chat,
+  chatLoop,
   fakeBackground,
   oneCall,
   resultText,
@@ -229,4 +230,22 @@ test("a steer moves a call in its window without aborting ctx.steered; an action
   const { steps: first } = await runAgentWith(atStart);
   expect(yieldOf(first, "c1")).toMatchObject({ moved: "steer" });
   expect(resultText(first, "c1")).toContain("0 s so far");
+});
+
+test("in a run, a background-mode call runs to its end until the run hands its agents a background owner", async () => {
+  const build = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("built it")], CONFIG);
+  const { log, result } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(result.output).toBe("built it");
+  expect(build.calls[0]!.ctx.background).toBeNull();
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c1")).toBe("built");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined();
+});
+
+test("a yield whose write throws gives its label back", async () => {
+  const background = fakeBackground();
+  const build = slowTool({ wait: 0 });
+  const cut = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background, refuseYields: true }));
+  expect(cut.failed).toBe(true);
+  expect(background.claimLabel("build", "build").label).toBe("build 1");
 });

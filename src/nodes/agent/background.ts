@@ -34,25 +34,18 @@ export interface WindowPlan {
  * set `background_tools`, or the run gives it no `NodeBackground`, steer inbox, steps or call id,
  * or a steer inbox that can't hold a call's notes.
  */
-export function windowPlan(ctx: AgentRunContext, tool: FunctionTool, visible: string, callId: string | undefined): WindowPlan | null {
+export function windowPlan(
+  ctx: AgentRunContext,
+  tool: FunctionTool,
+  visible: string,
+  callId: string | undefined,
+): WindowPlan | null {
   // A tool built by an older copy of yian has no `background` field.
   const declared = tool.background ?? null;
   const { background, steerInbox, steps } = ctx;
   if (declared === null || ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
   return { stem: declared.label ?? visible, waitMs: recordedBackground(tool, current())!.wait_s * 1000 };
-}
-
-/**
- * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
- * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
- */
-export function link(from: AbortSignal | undefined, to: AbortController): () => void {
-  if (from === undefined) return () => {};
-  const relay = () => to.abort(from.reason);
-  if (from.aborted) relay();
-  else from.addEventListener("abort", relay, { once: true });
-  return () => from.removeEventListener("abort", relay);
 }
 
 /** A call in background mode, starting. */
@@ -110,7 +103,10 @@ const NO_NOTES = "a background call can't send notes in this version of yian";
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
-  const unlink = link(group, own);
+  const relay = () => own.abort(group.reason);
+  if (group.aborted) relay();
+  else group.addEventListener("abort", relay, { once: true });
+  const unlink = () => group.removeEventListener("abort", relay);
   const moved = new AbortController();
   const timer = new AbortController();
   let progress: string | null = null;
@@ -138,7 +134,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       const { background } = ports;
       const claim = background.claimLabel(call.plan.stem, call.tool);
       const { handle, inbox, tool } = call;
-      const fields: YieldFields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
+      const owner = background.owner();
+      const fields: YieldFields = { handle, inbox, tool, label: claim.label, owner, moved: how, cancelled: false };
       const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
       const text = yieldText(fields, seconds, progress, how === "steer" ? "A new message came, so it moved early." : null);
       try {

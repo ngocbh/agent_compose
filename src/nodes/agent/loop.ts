@@ -111,7 +111,7 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import { Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -1582,7 +1582,7 @@ async function runGroup(
           if (!planned.refused) startedAt = turn.steps.now();
           try {
             if (planned.window === null) return await planned.invoke(controller.signal);
-            return await windowed(windowCall(turn, planned, startedAt!), controller.signal, windowPorts(turn, planned, startedAt!));
+            return await runInWindow(turn, planned, startedAt!, controller.signal);
           } finally {
             // A call that returned never learns of a later interrupt or steer.
             unlinks.get(planned)!();
@@ -1908,19 +1908,28 @@ async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
   await runGroup(turn, [planned], { interruptible: false });
 }
 
-/** The facts of `planned`, a call in background mode that started at `startedAt`. */
-function windowCall(turn: ToolTurn, planned: PlannedCall, startedAt: number) {
-  const inbox = turn.ctx.steerInbox!.inbox;
-  const { window: plan, callId: handle, call, steered } = planned;
-  return { plan: plan!, handle: handle!, tool: call.name, inbox, node: turn.ctx.nodeId, startedAt, steered: steered.signal };
+/**
+ * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
+ * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
+ */
+function link(from: AbortSignal | undefined, to: AbortController): () => void {
+  if (from === undefined) return () => {};
+  const relay = () => to.abort(from.reason);
+  if (from.aborted) relay();
+  else from.addEventListener("abort", relay, { once: true });
+  return () => from.removeEventListener("abort", relay);
 }
 
-/** What `planned`, a call in background mode that started at `startedAt`, runs through: its yield is its `tool_result` step. */
-function windowPorts(turn: ToolTurn, planned: PlannedCall, startedAt: number) {
+/** Run `planned`, a call in background mode that started at `startedAt`, in its window under `group` (`windowed`). */
+function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, group: AbortSignal): Promise<unknown> {
+  const { ctx } = turn;
+  const { window: plan, callId: handle, call, steered, invoke } = planned;
   const write = (output: string, background: YieldFields) => {
-    turn.steps.toolResult({ callId: planned.call.id, startedAt, output, isError: false, background }, { settled: true });
+    turn.steps.toolResult({ callId: call.id, startedAt, output, isError: false, background }, { settled: true });
   };
-  return { background: turn.ctx.background!, scheduler: turn.ctx.scheduler ?? realScheduler, invoke: planned.invoke, write };
+  const inbox = ctx.steerInbox!.inbox;
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, steered: steered.signal };
+  return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 
 /**
