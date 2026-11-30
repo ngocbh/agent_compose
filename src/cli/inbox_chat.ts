@@ -73,6 +73,7 @@ import {
 } from "./memory_bind.ts";
 import { printStyled, renderDiagnostic, writeEngineTrace } from "./render.ts";
 import {
+  CHAT_PERSON,
   checkSuppliedInputs,
   gatherMissingInputs,
   indexRun,
@@ -1471,14 +1472,17 @@ export async function runOrChat(
   if (options.resume !== undefined) {
     if (!(await chatsOnResume(flowPath, options, io))) return run(flowPath, options, io);
     const { inbox, numWorkers, engineTrace, resume, memory } = options;
-    return inboxChat(undefined, { inbox, inputValues: [], numWorkers, engineTrace, resume, memory }, io, deps);
+    return inboxChat(undefined, { inbox, inputValues: [], numWorkers, engineTrace, resume, memory }, io, deps, { by: TYPIST });
   }
   const flow = await chatFlow(flowPath, options, io);
   if (flow === null) return run(flowPath, options, io);
   const { inbox, inputValues, inputs, log, numWorkers, provider, model, engineTrace, memory, embedding } = options;
   const chatOptions = { inbox, inputValues, inputs, log, numWorkers, provider, model, engineTrace, memory, embedding };
-  return inboxChat(flowPath!, chatOptions, io, deps, { flow });
+  return inboxChat(flowPath!, chatOptions, io, deps, { flow, by: TYPIST });
 }
+
+/** Who types `yian run`'s chat lines: Esc takes back only their sends, never a tool's note. */
+const TYPIST: Author = Object.freeze({ kind: "user", name: CHAT_PERSON });
 
 /**
  * Whether `runOrChat` goes on with the chat recorded at `options.resume`: on a TTY, not under
