@@ -1,5 +1,5 @@
-# `build` declares `background:` and the agent sets `background_tools: true`. Calls don't move to
-# the background yet, so the call runs to its end and its value is the result. `run_started`
+# `build` declares `background:` and the agent sets `background_tools: true`. The stub's call ends
+# at once, inside its 1 s window, so its value is the result. `run_started`
 # records the tool's background with the settings resolved: the declared waits, the default time
 # limit and the label (the golden log holds it). A serial run expecting `output`, so
 # `--crash-sweep` cuts it after every record: a cut call isn't resumable, so the resume closes it
