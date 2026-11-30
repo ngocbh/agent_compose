@@ -123,6 +123,8 @@ export class LogOwner {
   readonly #ending = new Set<Promise<void>>();
   /** The labels claimed for calls whose yields aren't written yet. */
   readonly #claims = new Set<string>();
+  /** What this owner warned of once. */
+  readonly #warned = new Set<string>();
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -187,6 +189,13 @@ export class LogOwner {
     this.#claims.add(label);
     const release = () => void this.#claims.delete(label);
     return { label, committed: release, drop: release };
+  }
+
+  /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */
+  warnOnce(topic: string, message: string): void {
+    if (this.#warned.has(topic)) return;
+    this.#warned.add(topic);
+    yianWarn(message);
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */

@@ -1447,6 +1447,12 @@ export function inboxElementType(state: RunState, name: string): Type | null {
   return type !== undefined && isInboxType(type) ? type.element : null;
 }
 
+/** Whether the START's inbox `name` can hold a `Message`, as a background call's notes are. */
+export function inboxHoldsMessages(state: RunState, name: string): boolean {
+  const element = inboxElementType(state, name);
+  return element !== null && typeRelation(builtinType("Message")!, element) !== "disjoint";
+}
+
 /**
  * Prepare a host's close of the top-level inbox `inbox`: later sends are refused, takes still read
  * what is queued, and a take already waiting on it with nothing assigned is answered.
@@ -4615,12 +4621,11 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
   if (tool !== named) {
     throw new YianRangeError(`a yield's tool ${reprText(tool)} isn't the tool its call names, ${reprText(String(named))}`);
   }
-  const element = inboxElementType(state, inbox);
-  if (element === null) throw new YianRangeError(`a yield's inbox ${reprText(inbox)} is no inbox the START declares`);
-  // The top-level inbox, which the end note is sent to, whatever a def's input declared it as.
-  if (typeRelation(builtinType("Message")!, element) === "disjoint") {
-    throw new YianRangeError(`a yield's inbox ${reprText(inbox)} can't hold a Message`);
+  if (inboxElementType(state, inbox) === null) {
+    throw new YianRangeError(`a yield's inbox ${reprText(inbox)} is no inbox the START declares`);
   }
+  // The top-level inbox, which the end note is sent to, whatever a def's input declared it as.
+  if (!inboxHoldsMessages(state, inbox)) throw new YianRangeError(`a yield's inbox ${reprText(inbox)} can't hold a Message`);
   const calls = [...state.background.calls.values()];
   // What the state knows of the node's steer inbox: its steer steps' and its earlier yields' inbox.
   const steer = (state.nodeSteps.get(nodeId) ?? []).find((prior) => prior["kind"] === "steer");

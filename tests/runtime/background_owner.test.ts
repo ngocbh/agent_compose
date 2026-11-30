@@ -290,3 +290,16 @@ test("a label that reads as another call's falls back to the tool's name, number
     "a background call's label `ｂｕｉｌｄ 1` reads as `build 1`, another call's, so it is signed `build 3`",
   ]);
 });
+
+test("warnOnce warns of each topic once per log, in the caller's context", () => {
+  const { owners: background } = owners({ warn: () => { throw new Error("not the owner's sink"); } });
+  const log = background.forLog(LOG, SEGMENT);
+  const warned: string[] = [];
+  withWarnings((message) => void warned.push(message), () => {
+    log.warnOnce("inbox m", "first");
+    log.warnOnce("inbox m", "again");
+    log.warnOnce("inbox n", "other");
+    background.forLog(LOG, SEGMENT).warnOnce("inbox m", "a later segment");
+  });
+  expect(warned).toEqual(["first", "other"]);
+});

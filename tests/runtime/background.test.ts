@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 
 import { buildGrow } from "../../src/compile/expand.ts";
+import { copyGraph } from "../../src/compile/model.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
 import { virtualScheduler } from "../../src/platform.ts";
@@ -19,6 +20,7 @@ import { emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import {
   commitPrepared,
   DeliveryRefused,
+  inboxHoldsMessages,
   prepareNodeStarted,
   prepareNodeStep,
   prepareRecord,
@@ -428,6 +430,16 @@ output: \${step.output}
 test("a yield is checked against the run's own inbox, whatever type a def's input gives it", async () => {
   const { flow, log, result } = await ranToEnd(THROUGH_A_DEF);
   expect(result.status).toBe("succeeded");
+  expect(inboxHoldsMessages(replayLog(log, flow), "m")).toBe(false);
   yieldIntoLog(log, "r/step/chat/1/0", { inbox: "m", label: "build 1" });
   expect(() => replayLog(log, flow)).toThrow("a yield's inbox 'm' can't hold a Message");
+});
+
+test("an Inbox(Message) or Inbox(Any) holds a background call's notes; an Inbox(str) or a missing one doesn't", async () => {
+  for (const [type, holds] of [["Message", true], ["Any", true], ["str", false]] as const) {
+    const take = 'heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}';
+    const flow = await loadFlow(`id: h\nname: h\ninput:\n  m: !Inbox(${type})\nnodes:\n  ${take}\noutput: \${heard.output}\n`);
+    const state = new RunState(copyGraph(flow.compiled));
+    expect([inboxHoldsMessages(state, "m"), inboxHoldsMessages(state, "other")]).toEqual([holds, false]);
+  }
 });
