@@ -506,11 +506,9 @@ export class LogOwner {
       // Another release may have sent it meanwhile.
       if (!this.#owed.delete(seq)) continue;
       const { call } = sent;
-      const background: BackgroundSend = { handle: call.handle, again: seq };
-      const op: DeliveryOp = { kind: "send", inbox: call.inbox, event: sent.event, key: `background:${call.handle}:end:again:${seq}`, by: this.#by(call), background };
       let again: number;
       try {
-        again = (await this.#send(op)).seq!;
+        again = (await this.#send(this.#sendOp(call, sent.event, `background:${call.handle}:end:again:${seq}`, { handle: call.handle, again: seq }))).seq!;
       } catch (error) {
         const dropped = error instanceof DeliveryRefused && ["ended", "settled", "inbox_closed"].includes(error.reason);
         if (!dropped) this.#warn(`background call ${call.label} (handle ${reprText(call.handle)})'s owed note wasn't sent`, error);
