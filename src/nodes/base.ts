@@ -425,12 +425,13 @@ export interface RebuildCaps {
    * the name the model saw, then `loadSkill` when given; `null` when a grant can't be resolved.
    * A grant resolves first in `own`, the node scope as specs (its memories' groups, the flows it
    * grants, its tool modules' tools), then in the tools the run recorded, as the live loop resolves
-   * it.
+   * it. With `backgroundTools`, a recorded tool that declares `background:` shows yian's `wait`.
    */
   readonly toolSpecs: (
     grants: readonly ToolGrant[],
     loadSkill: ToolSpec | null,
     own?: NodeScope<LocalToolSpec>,
+    backgroundTools?: boolean,
   ) => readonly ToolSpec[] | null;
   /**
    * The node scope the tool modules `refs` reach, as specs of the tools the run recorded of them,

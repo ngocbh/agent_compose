@@ -112,7 +112,7 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import { link, Moved, shownParameters, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -265,7 +265,7 @@ export async function runAgent(ctx: AgentRunContext): Promise<Output | Pending |
   const specOf = (each: GrantedTool) => {
     const tool = toolset.resolve([{ group: each.group, name: each.tool }])[0]!;
     const { name, description } = tool;
-    return new ToolSpec({ name, description, parameters: tool.parametersJsonSchema });
+    return new ToolSpec({ name, description, parameters: shownParameters(ctx, tool) });
   };
   const bound = requestToolSpecs(granted, specOf, skills.size > 0 ? loadSkillTool() : null)!;
   // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.

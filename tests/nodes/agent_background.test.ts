@@ -16,7 +16,7 @@ import { ScriptedModel } from "../../src/llm/testing.ts";
 import { windowed } from "../../src/nodes/agent/background.ts";
 import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
-import { runFlow } from "../../src/run.ts";
+import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { backgroundEnd } from "../../src/tools/background.ts";
@@ -25,6 +25,7 @@ import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
   chat,
+  chatLoop,
   fakeBackground,
   freshLog,
   oneCall,
@@ -356,4 +357,26 @@ test("a yield whose write throws stops the window's timer", async () => {
   const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground(), scheduler, steerInbox: inbox, refuseYields: true }));
   expect(run.failed).toBe(true);
   expect(sleeps.map((signal) => signal.aborted)).toEqual([true]);
+});
+
+test("under background_tools a declared tool shows yian's wait, replacing its own, and a resume rebuilds it", async () => {
+  const build = slowTool({ wait: 3, maxWait: 60 }, { target: { type: "string" }, wait: { type: "integer" } });
+  const model = new ScriptedModel([textReply("done")], CONFIG);
+  const { log, env } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  expect(model.requests[0]!.tools[0]!.parameters).toEqual({
+    type: "object",
+    properties: {
+      target: { type: "string" },
+      wait: {
+        type: "number",
+        minimum: 0,
+        maximum: 60,
+        description: "Seconds to wait before moving to the background (default 3, at most 60); 0 runs it in the background at once.",
+      },
+    },
+  });
+  expect((await agentCall(log, { nodeId: "loop#0/chat", n: 1 }, { env })).digestMismatch).toBe(false);
+  const off = new ScriptedModel([textReply("done")], CONFIG);
+  await chat(chatLoop({ times: 1, background: false }), { tools: { build: build.tool }, models: serving(off) }, "go");
+  expect((off.requests[0]!.tools[0]!.parameters["properties"] as Record<string, unknown>)["wait"]).toEqual({ type: "integer" });
 });

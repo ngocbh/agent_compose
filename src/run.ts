@@ -217,7 +217,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
-import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal } from "./tools/background.ts";
+import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -4083,8 +4083,9 @@ function typeLabel(type: Type | null): string {
  * Return what the run recorded of its grants, as a `RebuildCaps` reads them: the skills by name;
  * a request's tool list for some grants, expanded as the live loop expands them but over the node
  * scope's specs (its memories' recorded tools, the flows it grants and its tool modules' recorded
- * tools) and the groups and tools the run recorded (`null` when a grant names no recorded tool);
- * and the node scope of some tool modules, their recorded tools found by their key relative to
+ * tools) and the groups and tools the run recorded (`null` when a grant names no recorded tool),
+ * a recorded tool that declares `background:` with yian's `wait` for a background agent; and the
+ * node scope of some tool modules, their recorded tools found by their key relative to
  * `dir`, the root flow's folder (`null` for none).
  */
 function recordedGrants(
@@ -4102,6 +4103,7 @@ function recordedGrants(
     grants: readonly ToolGrant[],
     loadSkill: ToolSpec | null,
     own: NodeScope<LocalToolSpec> = { groups: new Map(), tools: [] },
+    backgroundTools = false,
   ) => {
     // The node scope comes first, as `ToolSet.withNodeScope` puts it live.
     const scopes = own.groups.size === 0 && own.tools.length === 0 ? [scope] : [nodeScope(own), scope];
@@ -4119,8 +4121,9 @@ function recordedGrants(
         return new ToolSpec({ name, description, parameters });
       }
       if (!Object.hasOwn(state.recordedTools, tool.key)) return null;
-      const { name, description, parameters } = state.recordedTools[tool.key]!;
-      return new ToolSpec({ name, description, parameters });
+      const { name, description, parameters, background } = state.recordedTools[tool.key]!;
+      const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
+      return new ToolSpec({ name, description, parameters: shown });
     };
     return requestToolSpecs(granted, specOf, loadSkill);
   };

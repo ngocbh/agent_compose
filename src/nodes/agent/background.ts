@@ -14,14 +14,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
 import type { Scheduler } from "../../platform.ts";
-import { isBackgroundEnd, recordedBackground } from "../../tools/background.ts";
+import { isBackgroundEnd, recordedBackground, waitSpec } from "../../tools/background.ts";
 import { type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
+import type { JsonObject } from "../../typesys/json.ts";
 import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
 import { reportedText, toolText } from "./results.ts";
+
+/**
+ * Return the parameters the model sees for `tool`: its own, or, under `background_tools: true` for
+ * a tool that declares `background:`, its own with yian's `wait` (`waitSpec`).
+ */
+export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
+  const recorded = ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
+  return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
+}
 
 /** A call in background mode, as its check plans it. */
 export interface WindowPlan {

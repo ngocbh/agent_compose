@@ -1,7 +1,7 @@
 /**
  * Background tool calls: what a tool declares to let an agent's call to it keep running after
- * the model's turn moves on, the form a run records, the two texts a tool may end with, and the
- * reasons a moved call's signal aborts with.
+ * the model's turn moves on, the form a run records, the `wait` argument yian gives the model, the
+ * two texts a tool may end with, and the reasons a moved call's signal aborts with.
  *
  * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
  * and diagnostics.
@@ -11,6 +11,7 @@ import type { Defaults } from "../defaults.ts";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
 import { labelRefusal, labelsAlike } from "../labels.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
+import type { JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
 import type { ToolContext } from "./context.ts";
 import type { FunctionTool } from "./function_tools.ts";
@@ -163,6 +164,31 @@ export function recordedBackground(tool: FunctionTool, defaults: Defaults): Reco
     time_limit_s: limit,
     label: background.label,
     on_yield: background.onYield !== null,
+  };
+}
+
+/** The argument yian gives each background tool under `background_tools: true`: how long a call waits before it moves. */
+export const WAIT_ARGUMENT = "wait";
+
+/**
+ * Return a copy of `parameters`, a tool's JSON Schema, that holds yian's `wait`, described by the
+ * tool's `recorded` background, in place of a `wait` the tool declares, and doesn't require it:
+ * the schema the model sees under `background_tools: true`.
+ */
+export function waitSpec(parameters: Readonly<JsonObject>, recorded: RecordedBackground): JsonObject {
+  const { wait_s: wait, max_wait_s: most } = recorded;
+  const spec = {
+    type: "number",
+    minimum: 0,
+    maximum: most,
+    description: `Seconds to wait before moving to the background (default ${wait}, at most ${most}); 0 runs it in the background at once.`,
+  };
+  const properties = isRecord(parameters["properties"]) ? parameters["properties"] : {};
+  const required = parameters["required"];
+  return {
+    ...parameters,
+    properties: { ...properties, [WAIT_ARGUMENT]: spec },
+    ...(Array.isArray(required) ? { required: required.filter((name) => name !== WAIT_ARGUMENT) } : {}),
   };
 }
 
