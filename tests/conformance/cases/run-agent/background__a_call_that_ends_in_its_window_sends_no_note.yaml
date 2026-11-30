@@ -1,0 +1,49 @@
+# `build` declares `background: {wait: 5}` and the agent sets `background_tools: true`, but the
+# stub's call ends at once, inside its 5 s window: its value is the call's result, as for any call,
+# and no yield or note follows. A serial run expecting `output`, so `--crash-sweep` cuts it after
+# every record: a cut call isn't resumable, so the resume closes it `crashed`.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      steer_inbox: ${input.m}
+      background_tools: true
+      tools: [build]
+      prompt: Build it.
+      output: !Optional(str)
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 5}
+      parameters:
+        type: object
+        properties: {}
+      results:
+      - return: built
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: done}
+expect:
+  output: {status: succeeded, output: done}
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 02e7278c95f4d71926d2a4a4467b720b8c036404f8bb4056b8fad8f63bd5368d, response_id: null, usage: null}}], [node_step, chat, {n: 2, step: {call_id: c1, is_error: false, kind: tool_result, output: built}}], [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: done, type: text}], role: assistant}, purpose: chat, request_sha256: a8fe162fa83413e178abacd083d69ea748ac1d83877a27f15b570c0ed7eeeabb, response_id: null, usage: null}}], [pool_commit, chat, {value: done}], [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11]}], [node_succeeded, chat, {commit: 12, messages: 13}], [node_started, __end__], [pool_commit, __end__, {value: done}], [node_succeeded, __end__, {commit: 16}]]
+  events: [[RunStarted], [NodeStarted, {node_id: __start__}], [NodeSucceeded, {node_id: __start__, output: {m: {inbox: m}}, interrupted: false}], [NodeStarted, {node_id: chat}], [ModelCallStarted, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ToolCallStarted, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, arguments: {}}], [ToolCallFinished, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, result: built}], [ModelCallStarted, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}], [NodeSucceeded, {node_id: chat, output: done, interrupted: false}], [NodeStarted, {node_id: __end__}], [NodeSucceeded, {node_id: __end__, output: done, interrupted: false}], [RunSucceeded, {output: done}]]
+  tool_calls: {build: [{args: {}, call_id: r1/chat/1/0, attempt: 1, node: chat}]}
