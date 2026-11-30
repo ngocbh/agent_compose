@@ -575,11 +575,13 @@ output: ${turns.output.said}
   `maxWait`. The tool never gets it; the host's
   [`beforeToolCall`](/embedding/#gate-tool-calls) sees it among the model's arguments.
 - At most `YIAN_BACKGROUND_MAX_OPEN` calls (8) are open per run and steer inbox, so per agent
-  across turns, and agents sharing the inbox share them. A call counts from its check until it
-  settles, and a reply's earlier calls of such tools count however they ended. Past the cap a call
-  is refused before the hook is asked, and the model reads `8 background calls are open; wait for a
-  note saying one ended before you start another.` A call the host released after a hold passed the
-  cap at its check, so it isn't refused again.
+  across turns. A reply's call counts the calls that had moved and were still open when the reply
+  came, and the reply's earlier calls that moved or are still in their window. So agents sharing
+  an inbox see each other's calls only once they move, and a held call doesn't count until its
+  release. Past the cap a call is refused before
+  [`beforeToolCall`](/embedding/#gate-tool-calls) is asked, and the model reads `At most 8
+  background calls may be open at once; wait for a note saying one ended before you start
+  another.` A call the host released after a hold isn't refused again.
 
 A call of such a tool, a released one included, runs in a **window** of its `wait` (5 s unless
 the tool or `YIAN_BACKGROUND_WAIT_SECONDS` says otherwise). A call that ends in it is an ordinary
@@ -598,7 +600,9 @@ background**:
   tools is signed `<tool> <k>` instead, with a warning. So is the call of a hook that throws,
   answers past `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) or gives anything but `{label?,
   text?}`. Nothing fails.
-- A call that ends while its hook is asked ends in its window after all: its value is its result.
+- A call that ends while its hook is asked ends in its window after all: its value is its result,
+  and what it throws fails the node, as in the foreground. Without a hook the same throw comes
+  after the move, and the end note says the call `failed`.
 - When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
   label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
   `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running. Else it waits in

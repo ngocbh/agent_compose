@@ -891,18 +891,21 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   optional, lets an agent with [`background_tools: true`](/agents/#background-calls) move the
   tool's calls to the background. The numbers are seconds: `wait` 0 or more, `maxWait` above 0
   and at least `wait`, and `timeLimit` above 0 and at least both, or `null` for none. `label` is
-  non-empty text and `onYield` a function. `tool()` throws for any other option or value. A
+  non-empty text and `onYield` a function. `tool()` throws for any other option or value, and
+  for parameters that require `wait`, since the model sees yian's `wait` in its place. A
   number left out takes its `YIAN_BACKGROUND_*` setting (see [Reference](/reference/#all-defaults-and-limits)),
   and `run_started` records each granted tool's resolved values, so a resume whose tool's
   `background:` differs is refused. A call in background mode gets `ctx.background`, `null` for
   any other: `handle` (its call id), `moved` (an `AbortSignal` that aborts when the call starts
   to move, say to stop streaming), `progress(text)` (its latest output, which the model's
-  "still running" shows) and `note()`, which sends nothing yet. Its `ctx.steered` and
+  "still running" shows; text that isn't well-formed is left out, with a warning) and `note()`,
+  which sends nothing yet. Its `ctx.steered` and
   `ctx.interrupted` never abort: a steer or an interrupt moves it. As it moves, `onYield(args,
   ctx)` is asked, with the call's arguments and context, for `{label?, text?}` or a promise of it:
   the label it signs with and the text the model reads after "still running", such as the output so
   far. The move waits for the answer up to `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) on the run's
-  clock; a hook that throws or answers late costs the label, never the call. Once moved, its
+  clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
+  never the call. Once moved, its
   `ctx.signal` is its own, aborted with a `BackgroundCancelled` (`why: "run_end"`) when its run
   ends in this process or is cancelled from it; a run another process ends doesn't stop it. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
