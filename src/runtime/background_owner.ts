@@ -150,6 +150,18 @@ export class BackgroundOwners {
   }
 }
 
+/** A call an owner adopted: the notes it numbered, and whether its function returned. */
+interface LiveCall {
+  readonly call: AdoptedCall;
+  notes: number;
+  over: boolean;
+}
+
+/** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
+function moot(error: unknown): boolean {
+  return error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled");
+}
+
 /** One run log's owner in this process: the calls that moved here, and their ends. */
 export class LogOwner {
   /** The log's real path, which `deliver` is given. */
@@ -162,7 +174,7 @@ export class LogOwner {
    * The calls this owner still runs or still sends the end of, by handle, in adoption order, each
    * with the notes it numbered and whether its function returned.
    */
-  readonly #live = new Map<string, { readonly call: AdoptedCall; notes: number; over: boolean }>();
+  readonly #live = new Map<string, LiveCall>();
   /** Each call's end, from when it is adopted until its note lands or is dropped. */
   readonly #ending = new Set<Promise<void>>();
   /** The labels claimed for calls whose yields aren't written yet. */
@@ -204,7 +216,7 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live = { call, notes: 0, over: false };
+    const live: LiveCall = { call, notes: 0, over: false };
     this.#live.set(call.handle, live);
     const ending: Promise<void> = this.#end(live).finally(() => {
       this.#live.delete(call.handle);
@@ -219,26 +231,26 @@ export class LogOwner {
   /**
    * Send `text` to the agent as the next note of the adopted call `handle`, keyed
    * `background:<handle>:<n>` and signed as its end note is (`runningNote`); a quiet one is an
-   * action. Refused, saying why, once the call's function returned or the run settled it, past the
-   * run's `maxNotes`, or when the run refuses the send. Never rejects.
+   * action. It resolves once the note lands, after any wait while another writer holds the log.
+   * Refused, saying why, once the call's function returned or the run's end cancelled it, past the
+   * run's `maxNotes`, or when the run refuses the send (it ended, the call settled, the inbox
+   * closed, a host took the key). Never rejects.
    */
   async note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }> {
     const live = this.#live.get(handle);
-    if (live === undefined || live.over) return { sent: false, reason: ENDED };
+    if (live === undefined || live.over || this.#cancelled.has(handle)) return { sent: false, reason: ENDED };
     const { limits } = this.#segment;
     if (live.notes >= limits.maxNotes) {
       return { sent: false, reason: `a call sends at most ${limits.maxNotes} note${limits.maxNotes === 1 ? "" : "s"}` };
     }
     const { call } = live;
     const n = ++live.notes;
-    const event = runningNote(call, text, quiet, limits);
-    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event, key: `background:${handle}:${n}`, by: this.#by(call), background: { handle, note: n } };
     let seq: number;
     try {
-      seq = await this.#send(op);
+      const event = runningNote(call, text, quiet, limits);
+      seq = await this.#send(this.#sendOp(call, event, `background:${handle}:${n}`, { handle, note: n }));
     } catch (error) {
-      const ended = error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled");
-      return { sent: false, reason: ended ? ENDED : error instanceof Error ? error.message : String(error) };
+      return { sent: false, reason: moot(error) ? ENDED : error instanceof Error ? error.message : String(error) };
     }
     this.#tell(call, { kind: "note", quiet, seq, outcome: null });
     return { sent: true };
@@ -342,31 +354,28 @@ export class LogOwner {
    * it. Any other refusal settles the call `refused` with its result, warned of unless the inbox
    * closed, so its handle never stays open; any other failure leaves it open, with a warning.
    */
-  async #end(live: { readonly call: AdoptedCall; over: boolean }): Promise<void> {
+  async #end(live: LiveCall): Promise<void> {
     const { call } = live;
     const named = `background call ${call.label} (handle ${reprText(call.handle)})`;
-    let end: CallEnd;
+    // Set before the send, which alone throws a refusal.
+    let end!: CallEnd;
+    let note!: EndNote;
+    let seq: number;
     try {
       end = await call.ended;
+      live.over = true;
+      // The run would refuse it as ended, after a pointless open of its log.
+      if (this.#cancelled.has(call.handle)) return;
+      note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
+      const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
+      seq = await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background));
     } catch (error) {
-      return this.#warn(`${named} sent no end note, so it stays open`, error);
-    }
-    live.over = true;
-    // The run would refuse it as ended, after a pointless open of its log.
-    if (this.#cancelled.has(call.handle)) return;
-    const note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
-    const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
-    const op: DeliveryOp = { kind: "send", inbox: call.inbox, event: note.message, key: `background:${call.handle}:end`, by: this.#by(call), background };
-    try {
-      const seq = await this.#send(op);
-      this.#tell(call, { kind: "end", quiet: false, seq, outcome: end.outcome });
-      return;
-    } catch (error) {
-      if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
+      if (moot(error)) return;
       if (!(error instanceof DeliveryRefused)) return this.#warn(`${named} sent no end note, so it stays open`, error);
       if (error.reason !== "inbox_closed") this.#warn(`${named}'s end note was refused (${error.reason}), so it settles refused`, error);
+      return this.#settle(call, end, note, "refused");
     }
-    await this.#settle(call, end, note, "refused");
+    this.#tell(call, { kind: "end", quiet: false, seq, outcome: end.outcome });
   }
 
   /**
@@ -380,10 +389,15 @@ export class LogOwner {
     try {
       seq = await this.#send(op);
     } catch (error) {
-      if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
+      if (moot(error)) return;
       return this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled ${delivered}, so it stays open`, error);
     }
     this.#tell(call, { kind: delivered, quiet: false, seq, outcome: end.outcome });
+  }
+
+  /** The send of `event`, a note of `call`, to its agent's inbox under `key`, for `background`. */
+  #sendOp(call: AdoptedCall, event: object, key: string, background: BackgroundSend): DeliveryOp {
+    return { kind: "send", inbox: call.inbox, event, key, by: this.#by(call), background };
   }
 
   /** Who `call`'s notes are from: its tool, in this run, made by its agent. */

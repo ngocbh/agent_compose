@@ -208,6 +208,35 @@ test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
   expect(log.live()).toEqual([]);
 });
 
+test("an end note refused inbox_closed whose call settled meanwhile settles nothing, warns nothing and tells no one", async () => {
+  // C21's re-check: the run refuses the settle `settled`, and the owner drops it.
+  const warnings: string[] = [];
+  const ops: string[] = [];
+  const deliver: BackgroundDeliver = async (_log, op) => {
+    ops.push(op.kind);
+    throw op.kind === "send" ? new DeliveryRefused("inbox_closed", "closed") : new DeliveryRefused("settled", "already settled");
+  };
+  const heard: NoteEvent[] = [];
+  const log = owners({ deliver, warn: (text) => void warnings.push(text) }).owners.forLog(LOG, { ...SEGMENT, onNote: (note) => void heard.push(note) });
+  await adoptAndEnd(log, END);
+  expect([ops, warnings, heard, log.live()]).toEqual([["send", "background_settled"], [], [], []]);
+});
+
+test("a note or an end whose text can't be made is refused or warned of, and the owner never rejects", async () => {
+  const warnings: string[] = [];
+  const { owners: background, sent } = owners({ warn: (text) => void warnings.push(text) });
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise));
+  // A text that isn't a string, which no window passes: making the note throws.
+  const refused = await log.note(H, 1 as never, false);
+  expect([refused.sent, typeof refused.reason]).toEqual([false, "string"]);
+  ended.resolve({ ...END, text: 1 as never });
+  await log.settledAll();
+  expect(sent).toEqual([]);
+  expect(warnings).toEqual([expect.stringContaining(`background call build 1 (handle '${H}') sent no end note, so it stays open`)]);
+});
+
 test("a deliver or an end that fails is warned of, and nothing throws out of the owner", async () => {
   const warnings: string[] = [];
   const { owners: background } = owners({
@@ -370,7 +399,7 @@ test("onNote hears each note that lands; the last given for the log wins, one le
   expect([loud.sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: deaf"]]);
 });
 
-test("a call the run's end cancelled is aborted, and its end sends nothing", async () => {
+test("a call the run's end cancelled is aborted, and its end and its notes send nothing", async () => {
   const { owners: background, sent } = owners();
   const log = background.forLog(LOG, SEGMENT);
   const ended = Promise.withResolvers<CallEnd>();
@@ -382,6 +411,8 @@ test("a call the run's end cancelled is aborted, and its end sends nothing", asy
   map.calls.get(H)!.outcome = "cancelled";
   log.sawState(map);
   expect(reasons).toEqual([new BackgroundCancelled("run_end")]);
+  // A note from its abort's cleanup: the run would refuse it as ended.
+  expect(await log.note(H, "cleaning up", false)).toEqual({ sent: false, reason: "the call has ended" });
   ended.resolve(END);
   await log.settledAll();
   expect([sent, log.live()]).toEqual([[], []]);
