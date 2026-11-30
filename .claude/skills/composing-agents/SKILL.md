@@ -273,7 +273,9 @@ output:
   tool a `wait` in seconds (0 moves the call at once). A call still running after its `wait`, or
   when a steer or an interrupt lands, moves to the background: the model reads "still running",
   and the call's end comes back later as a message in the steer inbox, signed by the call's label
-  (`build 1`), so take that inbox in a loop to read it. At most 8 calls are open per steer inbox.
+  (`build 1`), so take that inbox in a loop to read it. A tool may send notes while its call runs;
+  a quiet one is an action, so the loop must skip turns of actions only. At most 8 calls are open
+  per steer inbox.
   The run's end cancels the calls still running. See
   [Background calls](https://yian.readthedocs.io/agents/#background-calls).
 - **An agent a host may interrupt needs an `Optional(...)` output.** An interrupted agent's

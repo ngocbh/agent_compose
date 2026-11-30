@@ -609,6 +609,17 @@ background**:
   the inbox until the host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls
   `advance` does; then the loop's take reads it and starts a turn, an ordinary one, held to the
   agent's caps.
+- While it runs in the background, a call may send **notes** with
+  [`ctx.background.note()`](/embedding/#tools-and-skills), at most `YIAN_BACKGROUND_MAX_NOTES` (20).
+  A loud one, `build 1 (handle …) is still running.` and then the text, reaches the agent as the
+  end note does, and as a steer it moves the agent's other calls still in their window. A quiet
+  one is an action signed by the label: it joins the agent's next model call and starts none. A
+  loop that takes the steer inbox must skip a turn whose messages are all actions (see
+  [Steering and interrupts](#steering-and-interrupts)), or a quiet note left unread starts one.
+- When the run refuses an end note, as it does once the steer inbox is closed, the call settles
+  `refused`: a `background_settled` record keeps its result, and `onNote` hears of it. Any reason
+  but a closed inbox is warned of too. (A note refused because the run ended, or the call settled
+  some other way, is dropped.)
 - The run's end (success, failure or cancel) settles the calls still running `cancelled`, and no
   note follows. So a flow whose answer ends the run gains nothing from `background_tools`. A call
   this process runs is stopped when its run ends here, or by a `cancel` made here. One whose run
@@ -619,9 +630,8 @@ background**:
   `Inbox(str)`) runs its calls to their end, with one warning.
 - A call still running when its process exits is lost, as is a note still being sent again while
   another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
-  and it counts toward the cap.
-  So does a note the run refuses for a reason other than its end (a closed inbox, say), or a send
-  that fails, which is only warned of.
+  and it counts toward the cap. So does a call whose end note can't be sent at all (a disk error,
+  say), which is only warned of.
 
 ## Skills
 
@@ -705,7 +715,8 @@ output: ${worker.output :- "(stopped)"}
   one of the agent's tools (see [Embedding yian](/embedding/#record-a-persons-action)). It joins
   the next model call, signed by its `author`, but never causes one: one queued at the final answer
   stays unread for the next reader. It skips `render:`. A `take` still wakes for it, so a chat loop
-  keeps it for the next turn instead of answering it. This condition tells one apart:
+  keeps it for the next turn instead of answering it. A background call's quiet note is one too.
+  This condition tells one apart:
   `len(m.parts) > 0 and all([p.type == "action" for p in m.parts])`.
 - **Interrupts.** A host can interrupt every agent reading an inbox. The agent stops at its next
   safe point: before a model call, while it waits for a reply, between streamed chunks, at the end
