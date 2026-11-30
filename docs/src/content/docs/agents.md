@@ -568,18 +568,37 @@ output: ${turns.output.said}
   (the [`background`](/embedding/#runflow-options) option).
 - yian reserves the names `background_list`, `background_wait` and `background_cancel`: no tool,
   group's tool, library def or module tool may show under them.
+- The model sees yian's `wait` argument on each such tool, in place of one the tool declares:
+  ``Seconds to wait before moving to the background (default 5, at most 120); 0 runs it in the
+  background at once.``, with the tool's own `wait` and `maxWait`. A `wait` that isn't seconds of 0
+  or more is the call's error, `` `wait` must be seconds, 0 or more ``, and a longer one is cut to
+  `maxWait`. The tool never gets it; the host's
+  [`beforeToolCall`](/embedding/#gate-tool-calls) sees it among the model's arguments.
+- At most `YIAN_BACKGROUND_MAX_OPEN` calls (8) are open per run and steer inbox, so per agent
+  across turns, and agents sharing the inbox share them. A call counts from its check until it
+  settles, and a reply's earlier calls of such tools count however they ended. Past the cap a call
+  is refused before the hook is asked, and the model reads `8 background calls are open; wait for a
+  note saying one ended before you start another.` A call the host released after a hold passed the
+  cap at its check, so it isn't refused again.
 
-A call of such a tool runs in a **window** of the tool's `wait` (5 s unless the tool or
-`YIAN_BACKGROUND_WAIT_SECONDS` says otherwise). A call that ends in it is an ordinary result. One
-still running when the window ends, at once for a `wait` of 0, or when a steer lands (a message
-besides a person's action), **moves to the background**:
+A call of such a tool, a released one included, runs in a **window** of its `wait` (5 s unless
+the tool or `YIAN_BACKGROUND_WAIT_SECONDS` says otherwise). A call that ends in it is an ordinary
+result. One still running when the window ends, at once for a `wait` of 0, when a steer lands (a
+message besides a person's action), or when the host interrupts the agent, **moves to the
+background**:
 
 - The model reads, as the call's result: ``Still running in the background as `build 1` (handle
   `<run>/<node>/<n>/<index>`, 5 s so far). You'll be told when it ends; don't poll it.``, then
-  why it moved early, if it did, and the call's last progress. The agent goes on.
-- The label is the tool's declared `label`, else the name the model sees, numbered across the run
-  (`build 1`, `build 2`). One that reads as another call's (`Build 1` beside `build 1`) is signed
-  `<tool> <k>` instead, with a warning.
+  why it moved early, if it did, and the text of the tool's `onYield` hook, else the call's last
+  progress. The agent goes on.
+- The label comes from the tool's [`onYield`](/embedding/#tools-and-skills) hook, else its declared
+  `label`, else the name the model sees. One that ends in a number is kept; any other is numbered
+  across the run (`build 1`, `build 2`). A label in use, one that reads as another call's (`Build 1`
+  beside `build 1`), or one that reads as one of the host's people or a stem it keeps for other
+  tools is signed `<tool> <k>` instead, with a warning. So is the call of a hook that throws,
+  answers past `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) or gives anything but `{label?,
+  text?}`. Nothing fails.
+- A call that ends while its hook is asked ends in its window after all: its value is its result.
 - When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
   label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
   `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running. Else it waits in
@@ -595,7 +614,8 @@ besides a person's action), **moves to the background**:
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
   `Inbox(str)`) runs its calls to their end, with one warning.
 - A call still running when its process exits is lost, as is a note still being sent again while
-  another writer holds the log: nothing settles the call yet, and the run keeps listing it as open.
+  another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
+  and it counts toward the cap.
   So does a note the run refuses for a reason other than its end (a closed inbox, say), or a send
   that fails, which is only warned of.
 
@@ -687,9 +707,10 @@ output: ${worker.output :- "(stopped)"}
   safe point: before a model call, while it waits for a reply, between streamed chunks, at the end
   of the stream (a reply whose text had all arrived is still cut), or before a tool call. A running
   tool call finishes, early when its tool watches
-  [`ctx.interrupted`](/embedding/#tools-and-skills), and an MCP server's call is cancelled. A
-  running [flow call](#flows-as-tools) ends where it is. In `yian run`'s
-  chat, Ctrl-C or Esc during a turn does this.
+  [`ctx.interrupted`](/embedding/#tools-and-skills), and an MCP server's call is cancelled. A call
+  in [background mode](#background-calls) still in its window moves to the background instead, and
+  its end note starts a turn as any does. A running [flow call](#flows-as-tools) ends where it is.
+  In `yian run`'s chat, Ctrl-C or Esc during a turn does this.
 - **The result.** An interrupted agent's output is null. With an `Optional(...)` output it
   succeeds, so the flow can route on null as above. Any other output fails the node with
   `agent.interrupted`.
