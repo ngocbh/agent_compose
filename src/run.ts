@@ -129,7 +129,7 @@ import {
 } from "./nodes/agent/messages.ts";
 import { staticPathOf } from "./nodes/ids.ts";
 import { typeToSchema } from "./nodes/agent/structured.ts";
-import { type CompleteResult, type LocalToolSpec, type Node, NodeKind, type RebuildCaps } from "./nodes/base.ts";
+import { type CompleteResult, type LocalToolSpec, type Node, type NodeBackground, NodeKind, type RebuildCaps } from "./nodes/base.ts";
 import { applyDefaults, BindingError, checkInputNames, coerceInputs, copyValue } from "./nodes/binding.ts";
 import {
   type CallableHint,
@@ -139,7 +139,15 @@ import {
   type OutputContract,
   type Parameter,
 } from "./nodes/contracts.ts";
-import { FileLockError, isMissingPath, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
+import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
+import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox } from "./runtime/background.ts";
+import {
+  BackgroundOwners,
+  type DeliverResult,
+  type LogOwner,
+  type NoteEvent,
+  type NoteListener,
+} from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -196,6 +204,7 @@ import {
   commitInitialPool,
   commitPrepared,
   DeliveryRefused,
+  inboxHoldsMessages,
   PreparedTransition,
   prepareRunResumed,
   prepareRunStarted,
@@ -325,6 +334,7 @@ export type { WaitInfo } from "./runtime/waits.ts";
 export type { MemoryDrift } from "./runtime/memories.ts";
 export type { CompleteResult } from "./nodes/base.ts";
 export type { DeliveryOp } from "./runtime/engine.ts";
+export type { NoteEvent } from "./runtime/background_owner.ts";
 export type {
   BeforeToolCall,
   FlowCallScope,
@@ -397,10 +407,12 @@ export class RunResult {
    * may still be read) and for an inbox with none.
    */
   readonly unread: ReadonlyMap<string, readonly number[]>;
+  /** A waiting run's open background calls, in yield order; empty otherwise. */
+  readonly background: readonly BackgroundCallInfo[];
 
   /**
-   * Hold the given fields; `output` and `failure` default to `null`, `memoryDrift` and `waits` to
-   * none and `unread` to an empty map.
+   * Hold the given fields; `output` and `failure` default to `null`, `memoryDrift`, `waits` and
+   * `background` to none and `unread` to an empty map.
    */
   constructor(fields: {
     input: Record<string, unknown>;
@@ -414,6 +426,7 @@ export class RunResult {
     memoryDrift?: readonly MemoryDrift[];
     waits?: readonly WaitInfo[];
     unread?: ReadonlyMap<string, readonly number[]>;
+    background?: readonly BackgroundCallInfo[];
   }) {
     this.input = fields.input;
     this.status = fields.status;
@@ -426,7 +439,32 @@ export class RunResult {
     this.memoryDrift = Object.freeze([...(fields.memoryDrift ?? [])]);
     this.waits = fields.waits ?? [];
     this.unread = fields.unread ?? new Map();
+    this.background = fields.background ?? [];
   }
+}
+
+/** A run's background call, as the host sees it. */
+export interface BackgroundCallInfo {
+  /** Its call id, `<run>/<node>/<n>/<index>`. */
+  readonly handle: string;
+  /** The steer inbox its notes go to. */
+  readonly inbox: string;
+  /** Its tool, as the model sees it. */
+  readonly tool: string;
+  readonly label: string;
+  /** The agent that made it. */
+  readonly node: string;
+  /** The id of the process that runs it. */
+  readonly owner: string;
+  /** When it started, in epoch milliseconds. */
+  readonly startedAt: number;
+  readonly state: "open" | "settled";
+  /** How it ended; `null` while open. */
+  readonly outcome: BackgroundOutcome | null;
+  /** How its end reached its agent; `null` while open. */
+  readonly delivered: BackgroundDelivery | null;
+  /** Whether this process runs it, or still sends its end. */
+  readonly live: boolean;
 }
 
 /** A writer in this process holds the run's lock and no engine runs yet. */
@@ -530,6 +568,62 @@ export class RunBusyError extends Error {
     super(`run log ${log} is locked by another writer (is the run still active?)`, options);
     this.log = log;
   }
+}
+
+/**
+ * This process's owner of its runs' background calls. It sends their end notes through `deliverTo`
+ * with the delivery options of the segment that last moved each run, and warns the process, since
+ * a warning can come after that segment's call returned.
+ */
+const BACKGROUND = new BackgroundOwners({ deliver: deliverNote, warn: processWarn });
+
+/** Deliver a background call's note `op` with `delivery`, keeping the note's own `by`; a busy log reads as busy. */
+async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Promise<DeliverResult> {
+  try {
+    return { seq: (await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null })).seq };
+  } catch (error) {
+    if (error instanceof RunBusyError) return { busy: true };
+    throw error;
+  }
+}
+
+/** What a segment's agents reach this process's owner of the run's background calls through. */
+interface SegmentBackground {
+  readonly capability: NodeBackground;
+  readonly owner: LogOwner;
+}
+
+/**
+ * Return what the segment of the run in `state` gives its agents for background calls, or `null`
+ * for a run with no agent that sets `background_tools`: the owner of the log at `key` (its real
+ * path), which takes the segment's delivery options, clock and the run's recorded limits, and the
+ * host's label options. An inbox that can't hold a call's notes is warned of once per log.
+ */
+function segmentBackground(
+  state: RunState,
+  key: string,
+  segment: { log: string; delivery: DeliveryOptions; scheduler: Scheduler; options: BackgroundRunOptions | null },
+): SegmentBackground | null {
+  if (!staticNodes(state.flow).some(([, node]) => node.allowsBackgroundTools())) return null;
+  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const { log, delivery, scheduler, options } = segment;
+  const limits = { noteChars, maxEventBytes };
+  const runId = requiredStateRunId(state);
+  const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, onNote: options?.onNote });
+  const capability: NodeBackground = {
+    owner: () => owner.owner(),
+    open: (inbox) => openOnInbox(state.background, inbox),
+    labels: backgroundLabels(options),
+    holdsMessages: (inbox) => {
+      const holds = inboxHoldsMessages(state, inbox);
+      const why = `its events can't be a Message, which a background call's notes are`;
+      if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
+      return holds;
+    },
+    claimLabel: (stem, tool) => owner.claimLabel(stem, state.background, tool),
+    adopt: (call) => owner.adopt(call),
+  };
+  return { capability, owner };
 }
 
 /**
@@ -811,6 +905,12 @@ export interface BackgroundRunOptions {
   people?: readonly string[] | null;
   /** Label stems kept for the tools listed by the name the model sees, as `{shell: ["terminal_run"]}`. */
   reserved?: Readonly<Record<string, readonly string[]>> | null;
+  /**
+   * Called in this process once each note of the run's background calls lands, so a host can
+   * `advance` a run it doesn't drive. The last given for the run wins; an `advance` that leaves it
+   * out keeps it, and `null` clears it.
+   */
+  onNote?: NoteListener | null;
 }
 
 /**
@@ -989,8 +1089,10 @@ function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabel
   if (options === null) return { people: DEFAULT_PEOPLE, reserved: {} };
   const given: unknown = options;
   if (!isRecord(given)) throw new YianTypeError("background must be an object or null");
-  const unknown = Object.keys(given).find((key) => key !== "people" && key !== "reserved");
+  const unknown = Object.keys(given).find((key) => !["people", "reserved", "onNote"].includes(key));
   if (unknown !== undefined) throw new YianTypeError(`background has an unknown option ${reprText(unknown)}`);
+  const onNote = given["onNote"] ?? null;
+  if (onNote !== null && typeof onNote !== "function") throw new YianTypeError("background.onNote must be a function or null");
   const names = (value: unknown): value is string[] => isList(value) && value.every((name) => typeof name === "string" && name);
   const { people = null, reserved = null } = given;
   if (people !== null && !names(people)) throw new YianTypeError("background.people must be a list of names");
@@ -1531,6 +1633,7 @@ async function startRun(
       locator === null
         ? new MemoryRunLog(canonicalRunId, { clock })
         : JsonlRunLog.create(locator, canonicalRunId, { clock });
+    let segment: (() => SegmentBackground | null) | null = null;
     if (locator !== null) {
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
@@ -1540,6 +1643,9 @@ async function startRun(
       const opened = authority as JsonlRunLog;
       const hostFlow = flow.source === null ? flow : null;
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
+      const delivery = { env, flow: hostFlow, ...credentials };
+      // Once the run start is committed: the owner reads the run's id and recorded limits.
+      segment = () => segmentBackground(state, key, { log: log!, delivery, scheduler, options: options.background ?? null });
     }
     // Every append goes through the live channel's wrapper; the authority itself is kept and closed.
     const appender = live === null ? authority : live.wrap(authority);
@@ -1548,6 +1654,7 @@ async function startRun(
     // intake has already rejected bad values, before any file exists, so a failure here is not an
     // input error.
     commitInitialPool(appender, state, pool);
+    const background = segment?.() ?? null;
     const events = await driveSegment(state, appender, observers, {
       options,
       numWorkers,
@@ -1559,8 +1666,9 @@ async function startRun(
       runDir: locator === null ? null : dirname(locator),
       codeRoot: flow.source?.codeRoot ?? null,
       hold: runHold,
+      background,
     });
-    return resultFromState(state, log, events);
+    return resultFromState(state, log, events, [], background?.owner);
   } catch (error) {
     primary = { error };
     throw error;
@@ -1889,6 +1997,9 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     const locator = resolve(log);
     // The registry's key: the file itself, however the path names it (throws ENOENT when missing).
     const key = realpathSync(locator);
+    // Taken whether or not the run moves: the last `onNote` given for the run wins.
+    const onNote = options.background?.onNote;
+    if (onNote !== undefined) BACKGROUND.ownerOf(key)?.listen(onNote);
     const scheduler = options.scheduler ?? realScheduler;
     const clock = () => scheduler.now();
     // Resolved before the hold is awaited, like the log.
@@ -1947,7 +2058,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         dueTimeouts(state.waits, scheduler.now()).size === 0
       ) {
         // Nothing can move: the run still waits, and nothing is appended.
-        return resultFromState(state, log, []);
+        return resultFromState(state, log, [], [], BACKGROUND.ownerOf(key));
       }
       // A hooked segment of a run not gated yet records that it is from now on.
       const resume = forced || (gate !== null && !state.gated);
@@ -1999,6 +2110,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const observers = prepared === null ? [] : commitPrepared(appender, state, prepared);
       const lead =
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
+      const delivery = { env, flow: hostFlow, ...credentials };
+      const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
       const events = await driveSegment(state, appender, lead, {
         options,
         numWorkers,
@@ -2010,8 +2123,9 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         runDir: dirname(locator),
         codeRoot: flow.source?.codeRoot ?? null,
         hold: runHold,
+        background,
       });
-      return resultFromState(state, log, events, reopened.drift);
+      return resultFromState(state, log, events, reopened.drift, background?.owner);
     } catch (error) {
       primary = { error };
       throw error;
@@ -2217,8 +2331,8 @@ function checkRecordedToolGroups(
  */
 export interface DeliveryOptions {
   /**
-   * Who makes the call: a person (`user`), an agent, a TOOL node, a host program or a run. It is
-   * recorded on the call's record (beside the step of a `complete` or `release`, never in it), and
+   * Who makes the call: a person (`user`), an agent, a tool call or a TOOL node, a host program or
+   * a run. It is recorded on the call's record (beside the step of a `complete` or `release`, never in it), and
    * no model reads it. A Stop's is copied onto the records the run applies for it. `null` (the
    * default) records none.
    */
@@ -2268,7 +2382,8 @@ interface Delivered {
 
 /**
  * Deliver `op` to the run at `log`: through this process's engine when it is moving the run,
- * else under the log's lock, which is taken without blocking and released before this returns.
+ * else under the log's lock, which is taken without blocking and released before this returns,
+ * telling this process's owner of the run's background calls what it appended.
  * Offline, a waiting run's registry entry is reused while the log is the file it left; otherwise
  * `fromRecords`, when given, delivers from the opened log alone, else the recorded flow is
  * compiled and the log replayed, as `advance` does. A refused delivery keeps the entry. `before`
@@ -2322,6 +2437,7 @@ async function deliverTo(
       if (kept === null && fromRecords !== null) {
         const delivered = fromRecords(opened, by);
         appended = delivered.record !== null;
+        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record);
         return delivered;
       }
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
@@ -2335,6 +2451,7 @@ async function deliverTo(
       if (!(prepared instanceof PreparedTransition)) return { seq: prepared.repeatOf, events: [], record: null };
       const events = commitPrepared(authority, state, prepared);
       appended = true;
+      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record);
       return { seq: prepared.expectedSequence, events, record: prepared.record };
     } catch (error) {
       primary = { error };
@@ -5046,6 +5163,8 @@ async function driveSegment(
     /** The flow's code root, which every CODE step's imports must stay inside; `null` for none. */
     codeRoot: string | null;
     hold: RunHold | null;
+    /** What the segment's agents reach this process's owner of background calls through; `null` for none. */
+    background: SegmentBackground | null;
   },
 ): Promise<RunEvent[]> {
   const { options } = parts;
@@ -5069,13 +5188,19 @@ async function driveSegment(
     codeRoot: parts.codeRoot,
     // Nothing could answer a pending call in a run with no log.
     durable: parts.runDir !== null,
+    background: parts.background?.capability ?? null,
   });
   const events: RunEvent[] = [];
   publishBoundaryObservers(lead, events, onEvent, (error) => engine.stopForCallback(error));
   const running = engine.run();
   // Deliveries waiting on the hold reach the engine from here on.
   parts.hold?.live(engine);
-  events.push(...(await running));
+  try {
+    events.push(...(await running));
+  } finally {
+    // The run's end, made in this segment, stops the calls it cancelled.
+    parts.background?.owner.sawState(state.background);
+  }
   return events;
 }
 
@@ -5098,7 +5223,8 @@ function publishBoundaryObservers(
 }
 
 /**
- * Project one terminal or waiting reducer state into the public result.
+ * Project one terminal or waiting reducer state into the public result; a waiting one lists its
+ * open background calls, each `live` when `owner`, this process's owner of the log, has it.
  *
  * @throws Error when the state has no terminal result and no node waits.
  */
@@ -5107,6 +5233,7 @@ function resultFromState(
   path: string | null,
   events: readonly RunEvent[],
   memoryDrift: readonly MemoryDrift[] = [],
+  owner: LogOwner | undefined = undefined,
 ): RunResult {
   const terminal = state.result;
   const common = {
@@ -5126,7 +5253,13 @@ function resultFromState(
   }
   if (terminal instanceof RunCancelled) return new RunResult({ ...common, status: "cancelled", unread });
   if (terminal === null && state.waits.waiting.size > 0) {
-    return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits) });
+    const live = new Set(owner?.live().map((call) => call.handle));
+    const open = [...state.background.calls.values()].filter((call) => call.state === "open");
+    const background = open.map((call): BackgroundCallInfo => {
+      const { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered } = call;
+      return { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered, live: live.has(handle) };
+    });
+    return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits), background });
   }
   throw new Error("engine returned without deriving a terminal run result");
 }

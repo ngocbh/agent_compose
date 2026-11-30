@@ -10,12 +10,14 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundCancelled } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
   endNote,
   type LogOwner,
+  type NoteEvent,
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
@@ -34,7 +36,7 @@ const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024 };
 /** What the segment that moved run `r` gives its owner. */
-const SEGMENT: OwnerSegment = { runId: "r", delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
 /** A plain end. */
 const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
@@ -302,4 +304,59 @@ test("warnOnce warns of each topic once per log, in the caller's context", () =>
     background.forLog(LOG, SEGMENT).warnOnce("inbox m", "a later segment");
   });
   expect(warned).toEqual(["first", "other"]);
+});
+
+test("onNote hears each note that lands; the last given for the log wins, one left out keeps it, and null clears it", async () => {
+  const heard: [string, NoteEvent][] = [];
+  const listener = (name: string) => (note: NoteEvent) => void heard.push([name, note]);
+  const { owners: background } = owners();
+  const end = async (segment: OwnerSegment) => {
+    const log = background.forLog(LOG, segment);
+    log.adopt(buildCall(Promise.resolve(END)));
+    await log.settledAll();
+  };
+  await end({ ...SEGMENT, onNote: listener("first") });
+  await end({ ...SEGMENT, log: "runs/r.jsonl" });
+  await end({ ...SEGMENT, onNote: null });
+  expect(heard).toEqual([
+    ["first", { log: LOG, handle: H, kind: "end", quiet: false, seq: 21, outcome: "done" }],
+    ["first", { log: "runs/r.jsonl", handle: H, kind: "end", quiet: false, seq: 22, outcome: "done" }],
+  ]);
+  // A listener that throws is warned of; the note still landed.
+  const warned: string[] = [];
+  const loud = owners({ warn: (message) => void warned.push(message) });
+  const log = loud.owners.forLog(LOG, { ...SEGMENT, onNote: () => { throw new Error("deaf"); } });
+  log.adopt(buildCall(Promise.resolve(END)));
+  await log.settledAll();
+  expect([loud.sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: deaf"]]);
+});
+
+test("a call the run's end cancelled is aborted, and its end sends nothing", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  const reasons: unknown[] = [];
+  log.adopt({ ...buildCall(ended.promise), abort: (reason) => void reasons.push(reason) });
+  const map = mapWith(["build 1"]);
+  log.sawState(map); // still open: nothing is aborted
+  map.calls.get(H)!.state = "settled";
+  map.calls.get(H)!.outcome = "cancelled";
+  log.sawState(map);
+  expect(reasons).toEqual([new BackgroundCancelled("run_end")]);
+  ended.resolve(END);
+  await log.settledAll();
+  expect([sent, log.live()]).toEqual([[], []]);
+});
+
+test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
+  const warned: string[] = [];
+  const { owners: background, sent } = owners({ warn: (message) => void warned.push(message) });
+  const onNote = async () => {
+    throw new Error("the run is busy");
+  };
+  const log = background.forLog(LOG, { ...SEGMENT, onNote });
+  log.adopt(buildCall(Promise.resolve(END)));
+  await log.settledAll();
+  await new Promise((settle) => setTimeout(settle, 10));
+  expect([sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: the run is busy"]]);
 });

@@ -279,7 +279,10 @@ A case can't hold code, so its host is declared under `host`.
   in order, or a mapping from node id to such a list, taken by the calling node (for tools that
   several nodes call at once). An entry is `{return: <value>}` or `{raise: {class: <name>,
   message: <text>, retry_after: <seconds>}}` (`retry_after`, a finite non-negative number of
-  seconds, only for `TransientToolError`). The classes are `PermanentToolError`,
+  seconds, only for `TransientToolError`). Either may add `ends: waiting` on a stub that declares
+  `background`: the call then goes on until the run next returns `waiting` with its yield in the
+  log, and ends then, with that return or raise; a call that never moved, or whose signal aborts,
+  ends with the abort. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
@@ -301,7 +304,9 @@ A case can't hold code, so its host is declared under `host`.
 - **`sends`**: a list of `{inbox: <name>, event:
   <value>}`, `{close: <name>}`, `{withdraw: <name>}`, `{interrupt: <name>}`, `{complete:
   <call id>, output: <value>}` or `{complete: <call id>, error: <text>}`, and `{release: <call
-  id>, note: <text>}` (`note` optional) items. While the run ends `waiting` and items are left,
+  id>, note: <text>}` (`note` optional) items. Each time the run ends `waiting`, the runner first
+  ends the calls of `ends: waiting` entries whose yields the log holds; when any ended, it waits
+  for their notes to land (`onNote`) and moves the run on. Otherwise, while items are left,
   the runner delivers the next one (`send`, `close`, `withdraw`, `interrupt`, `complete` or
   `release`) and moves the run on with `advance`, with the same host, clock and observers, so
   `events` and `stream` cover the whole run. An item with `hold: true` is delivered with no
@@ -561,7 +566,7 @@ they are, except as the rules below say), and an empty payload is left out.
 | `run_failed` | null | `failure` |
 | `node_started` | `node_id` | none |
 | `node_step` | `node_id` | `n` (the step's number within the node), `step`, `by` |
-| `pool_commit` | `node_id` | `key` (only when it differs from the node), `value` (left out for `system.now` and `system.today`), `from` (a derived commit's sources), `inbox`, `events`, `closed` (a take commit's), `steps` (a messages commit's), `by` (a send's) |
+| `pool_commit` | `node_id` | `key` (only when it differs from the node), `value` (left out for `system.now` and `system.today`), `from` (a derived commit's sources), `inbox`, `events`, `closed` (a take commit's), `steps` (a messages commit's), `by` (a send's), `background` (a background call's note's) |
 | `node_succeeded` | `node_id` | `commit` (the seq of the `pool_commit` it accepts), `messages` (the seq of its messages commit) |
 | `node_routed` | `node_id` | `handle`, `terminal_failure` |
 | `node_expanded` | `spawner_id` | `prune_ids` |
@@ -723,6 +728,16 @@ may make a model call more; and the agent's later scripted requests are compared
 result read as the closer (`content` the closer text, `is_error: true`). A filled secret in the
 uncut run's log or in a resumed log fails the sweep too, as does a memory's folder.
 
+A cut whose prefix of the uncut log holds an open background call (a yield not yet settled, by the
+run scan's fold) is skipped: until a cut can let go of a call that moved, a restart there would
+leave it to the next process. A cut that cuts off a call whose first result in the uncut run is a
+yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
+Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
+for a closed call the uncut run waited on, the course changes. Still, the cut agents' model entries
+the uncut run took before that note must be taken, and the resume may end `waiting` only at takes,
+with no background call open. The runner prints how many cuts it skipped and how many it read as a
+lost move.
+
 Every run of a sweep delivers the case's `host.sends` items as the run waits. The uncut run's
 record count after each delivery says which items a cut log holds: the cut run delivers those, and
 the resume the rest, in order, those of a wait the cut log already waits on (the rest of a
@@ -805,7 +820,9 @@ the comparison, every `traceback` value, each record's time (`at`), the seeded c
 the recorded flow's folder (`run_started`'s
 `flow.dir`) and the yian version (`yian_version`) are replaced by `"<masked>"`, since the times
 come from the virtual clock, which starts at the real time, the folder is the case's temporary one,
-and the version changes with each release; each line is then written again with the log's own
+and the version changes with each release. A yield's `owner`, a random id, is written `o<k>`, `k`
+its order of first appearance in the log, in the golden log and the trace alike. Each line is then
+written again with the log's own
 encoder, which gives back the line as written. When the log format changes, regenerate the
 golden logs with `--write-logs`, naming each case that has one, and check the diff holds only the
 change. Bun and Node write the same bytes. A golden log goes

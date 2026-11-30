@@ -292,6 +292,13 @@ stops an agent opening the inbox after a Stop copies that Stop's `by`. No model 
 payload's `by` is an author; an agent's `interrupted` step holds a different `by`, the seq of the
 `interrupted` record it honors.
 
+A call that moves to the background is recorded by its yield: the call's `tool_result` step, whose
+`output` is what the model reads, holding `background: {handle, inbox, tool, label, owner, moved,
+cancelled}`. `handle` is the call id, `inbox` the steer inbox its notes go to, `tool` the name the
+model sees, `owner` the id of the process that runs it, and `moved` one of `window`, `steer`,
+`at_once` or `interrupt`. The yield opens the call. A replay reads it as the call's result, so the
+tool never runs again.
+
 A background call's end note is a send to its agent's steer inbox, keyed `background:<handle>:end`,
 by `{kind: tool, name, run, node}` (the tool, as the model sees it, and the call's run and node).
 Its `pool_commit` also holds `background: {handle, outcome, result}`: `outcome` is `done` or

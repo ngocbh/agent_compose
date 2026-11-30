@@ -32,6 +32,7 @@ import {
   InboxWithdrawnRecord,
   InterruptedRecord,
   NodeStepRecord,
+  NodeWaitingRecord,
   PoolCommitRecord,
   readRunLog,
   RunCancelledRecord,
@@ -1227,6 +1228,44 @@ describe("runOrChat", () => {
       const result = await runOn(flowFile(ECHO.replace("kind: loop", "kind: lop"), "bad.yaml"));
       expect(result.code).toBe(1);
       expect(result.stderr.split("unknown kind 'lop'").length - 1).toBe(1);
+    },
+    TIMEOUT,
+  );
+
+  test.each(["a fresh run", "--resume"])(
+    "yian run's chat (%s) signs its lines, and Esc never takes back or boxes a tool's note",
+    async (how) => {
+      const flow = flowFile(NAP);
+      // `--resume` goes on with a log `run` left waiting at its take.
+      const waiting = how === "--resume" ? (await runOn(flow, { tty: false })).log : null;
+      const log = waiting ?? join(tmp, "fresh.jsonl");
+      const { io, stdin, stdout, stderr } = chatIo({ tty: true });
+      const { scheduler, open } = heldScheduler();
+      stdin.write("first line" + ENTER);
+      const options = { inputValues: [], quiet: true, verbose: false, engineTrace: false, mcpConfig: [], memory: [], json: false };
+      const where = waiting === null ? { log } : { resume: waiting };
+      const chatting = runOrChat(waiting === null ? flow : undefined, { ...options, ...where }, io, { scheduler, signals });
+      // The turn naps on the held clock, having taken the line.
+      await until(() => existsSync(log) && records(log).some((record) => record instanceof NodeWaitingRecord && record.nodeId.endsWith("/nap")));
+      const runId = readRunLog(log)[0]!.runId;
+      const sends = { env: io.env };
+      const second = await send(log, "messages", "second", { ...sends, by: { kind: "user", name: "the user" } });
+      const note = await send(log, "messages", "exit 0", { ...sends, key: "background:h:end", by: { kind: "tool", name: "build", run: runId, node: "x" } });
+      stdin.write(ESCAPE);
+      await until(() => records(log).some((record) => record instanceof InboxWithdrawnRecord));
+      const withdrawn = records(log).filter((record) => record instanceof InboxWithdrawnRecord);
+      expect(withdrawn.map((record) => [record.events, record.by])).toEqual([[[second], { kind: "user", name: "the user" }]]);
+      const sent = records(log).find((record) => record instanceof PoolCommitRecord && record.value?.value === "first line");
+      expect((sent as PoolCommitRecord).by).toEqual({ kind: "user", name: "the user" });
+      open();
+      await until(() => stdout().includes("echo: first line"));
+      // Only the user's own line came back, into the box: clear it, then end the chat.
+      expect(stderr()).toContain("(withdrew 1 message; back in the prompt)");
+      stdin.write(CTRL_U + "/exit" + ENTER);
+      expect(await chatting).toBe(0);
+      // The note stayed sent: the next turn read it.
+      expect(records(log).some((record) => record instanceof PoolCommitRecord && record.take?.events.includes(note))).toBe(true);
+      expect(stdout()).toContain("echo: exit 0");
     },
     TIMEOUT,
   );

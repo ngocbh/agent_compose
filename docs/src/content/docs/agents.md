@@ -526,8 +526,9 @@ A [library](/flows/#library-files) alias grants its defs, each shown as `<alias>
 ### Background calls
 
 A host tool can declare `background:` (see [Embedding yian](/embedding/#tools-and-skills)): its
-calls may then keep running in the background. An agent lets its tools do so with
-`background_tools: true`:
+calls may then keep running in the background while the agent goes on. An agent lets its tools do
+so with `background_tools: true`. A call's end comes back as a message, so the agent works in a
+loop that takes its steer inbox:
 
 ```yaml
 id: builder
@@ -535,14 +536,25 @@ name: builder
 input:
   m: !Inbox(Message)
 nodes:
-  worker:
-    kind: agent
-    steer_inbox: ${input.m}
-    background_tools: true
-    tools: [build]
-    prompt: Build the project.
-    output: !Optional(str)
-output: ${worker.output}
+  turns:
+    kind: loop
+    input:
+      m: ${input.m}
+      said: !Optional(str) null
+    times: 10
+    nodes:
+      heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}
+      worker:
+        kind: agent
+        input: {got: "${heard.output.events}"}
+        prompt: "New messages: ${got}"
+        steer_inbox: ${input.m}
+        background_tools: true
+        tools: [build]
+        output: !Optional(str)
+    output:
+      said: ${worker.output}
+output: ${turns.output.said}
 ```
 
 - `background_tools:` is `true` or `false`, the default. With `false`, every call runs to its end.
@@ -556,8 +568,36 @@ output: ${worker.output}
   (the [`background`](/embedding/#runflow-options) option).
 - yian reserves the names `background_list`, `background_wait` and `background_cancel`: no tool,
   group's tool, library def or module tool may show under them.
-- In this version every call runs to its end; the declarations are checked and recorded with the
-  run.
+
+A call of such a tool runs in a **window** of the tool's `wait` (5 s unless the tool or
+`YIAN_BACKGROUND_WAIT_SECONDS` says otherwise). A call that ends in it is an ordinary result. One
+still running when the window ends, at once for a `wait` of 0, or when a steer lands (a message
+besides a person's action), **moves to the background**:
+
+- The model reads, as the call's result: ``Still running in the background as `build 1` (handle
+  `<run>/<node>/<n>/<index>`, 5 s so far). You'll be told when it ends; don't poll it.``, then
+  why it moved early, if it did, and the call's last progress. The agent goes on.
+- The label is the tool's declared `label`, else the name the model sees, numbered across the run
+  (`build 1`, `build 2`). One that reads as another call's (`Build 1` beside `build 1`) is signed
+  `<tool> <k>` instead, with a warning.
+- When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
+  label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
+  `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running. Else it waits in
+  the inbox until the host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls
+  `advance` does; then the loop's take reads it and starts a turn, an ordinary one, held to the
+  agent's caps.
+- The run's end (success, failure or cancel) settles the calls still running `cancelled`, and no
+  note follows. So a flow whose answer ends the run gains nothing from `background_tools`. A call
+  this process runs is stopped when its run ends here, or by a `cancel` made here. One whose run
+  another process ended runs to its own end, and its note is dropped.
+- A moved call runs beside the model's later calls, even for a tool whose calls never run together:
+  such a tool must order its own work.
+- An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
+  `Inbox(str)`) runs its calls to their end, with one warning.
+- A call still running when its process exits is lost, as is a note still being sent again while
+  another writer holds the log: nothing settles the call yet, and the run keeps listing it as open.
+  So does a note the run refuses for a reason other than its end (a closed inbox, say), or a send
+  that fails, which is only warned of.
 
 ## Skills
 

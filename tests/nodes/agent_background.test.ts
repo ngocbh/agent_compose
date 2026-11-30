@@ -25,7 +25,6 @@ import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
   chat,
-  chatLoop,
   fakeBackground,
   freshLog,
   oneCall,
@@ -240,16 +239,6 @@ test("a steer moves a call in its window without aborting ctx.steered; an action
   expect(resultText(first, "c1")).toContain("0 s so far");
 });
 
-test("in a run, a background-mode call runs to its end until the run hands its agents a background owner", async () => {
-  const build = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("built it")], CONFIG);
-  const { log, result } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(model) }, "go");
-  expect(result.output).toBe("built it");
-  expect(build.calls[0]!.ctx.background).toBeNull();
-  expect(resultText(stepsOf(log, "loop#0/chat"), "c1")).toBe("built");
-  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined();
-});
-
 test("a yield whose write throws gives its label back", async () => {
   const background = fakeBackground();
   const build = slowTool({ wait: 0 });
@@ -303,7 +292,7 @@ test.each([
 test("a steer's move runs in the window's own context, never inside the sender's send", async () => {
   // The real owner's claim, over a run whose map holds `build 1`, so the stem `Build` falls back with a warning.
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
-  const log = owner.forLog("/runs/r.jsonl", { runId: "r", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
+  const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
   const map = new BackgroundState();
   map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4 });
   const background = { ...fakeBackground(), claimLabel: (stem: string, tool: string) => log.claimLabel(stem, map, tool) };
@@ -367,14 +356,4 @@ test("a yield whose write throws stops the window's timer", async () => {
   const run = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background: fakeBackground(), scheduler, steerInbox: inbox, refuseYields: true }));
   expect(run.failed).toBe(true);
   expect(sleeps.map((signal) => signal.aborted)).toEqual([true]);
-});
-
-test("an agent evaluated in runFlow's own segment keeps a background-mode call in the foreground too", async () => {
-  const build = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("built it")], CONFIG);
-  const log = freshLog();
-  const flow = await loadFlow(withChat("direct", "", "", "${chat.output}"));
-  const result = await runFlow(flow, {}, { tools: { build: build.tool }, models: serving(model), env: hostEnv(dirname(log)), log });
-  expect([result.output, build.calls[0]!.ctx.background]).toEqual(["built it", null]);
-  expect(yieldOf(stepsOf(log, "chat"), "c1")).toBeUndefined();
 });

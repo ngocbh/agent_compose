@@ -10,7 +10,7 @@ import { buildGrow } from "../../src/compile/expand.ts";
 import { copyGraph } from "../../src/compile/model.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
-import { virtualScheduler } from "../../src/platform.ts";
+import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
@@ -319,7 +319,7 @@ test("an owner's end note, cut to fit the run's recorded limit, settles its call
   };
   const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
   const startedAt = state.background.calls.get(H)!.startedAt;
-  const segment = { runId: RUN_ID, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes } };
+  const segment = { runId: RUN_ID, log: log.path, delivery: {}, scheduler: virtualScheduler(startedAt + 40_000), limits: { noteChars, maxEventBytes } };
   const owner = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) }).forLog(log.path, segment);
   const ended = Promise.resolve({ outcome: "done" as const, text: "é".repeat(5000), result: "é".repeat(5000) });
   owner.adopt({ handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} });
@@ -428,7 +428,10 @@ output: \${step.output}
 `;
 
 test("a yield is checked against the run's own inbox, whatever type a def's input gives it", async () => {
-  const { flow, log, result } = await ranToEnd(THROUGH_A_DEF);
+  // The agent's calls stay in the foreground, with a warning that its steer inbox can't hold a note.
+  const warned: string[] = [];
+  const { flow, log, result } = await withWarnings((message) => void warned.push(message), () => ranToEnd(THROUGH_A_DEF));
+  expect(warned).toHaveLength(1);
   expect(result.status).toBe("succeeded");
   expect(inboxHoldsMessages(replayLog(log, flow), "m")).toBe(false);
   yieldIntoLog(log, "r/step/chat/1/0", { inbox: "m", label: "build 1" });

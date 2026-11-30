@@ -100,6 +100,7 @@ import {
   type AdvanceOptions,
   advance,
   type BackgroundRunOptions,
+  type NoteEvent,
   close,
   complete,
   interrupt,
@@ -128,7 +129,7 @@ import {
   runRecordAt,
   type RunStartedRecord,
 } from "../../src/runtime/log.ts";
-import { unfinishedStatus } from "../../src/runtime/run_index.ts";
+import { emptyRunScan, foldRunScan, unfinishedStatus } from "../../src/runtime/run_index.ts";
 import { addCrashedAttempts } from "../../src/runtime/state.ts";
 import { waitInfos, wakeableNodes, wakeAt, withdrawableEvents } from "../../src/runtime/waits.ts";
 import { ASK, pending, type ToolContext } from "../../src/tools/context.ts";
@@ -686,9 +687,12 @@ function checkStub(where: string, entry: Value | undefined): void {
     const label = node === null ? `${where}.results` : `${where}.results.${node}`;
     script.forEach((item, index) => {
       const at = `${label}[${index}]`;
-      const step = keys(at, item, new Set(["return", "raise"]));
-      if (Object.keys(step).length !== 1) {
+      const step = keys(at, item, new Set(["return", "raise", "ends"]));
+      if (Object.hasOwn(step, "return") === Object.hasOwn(step, "raise")) {
         throw new Error(`\`${at}\` takes \`return\` or \`raise\``);
+      }
+      if (Object.hasOwn(step, "ends") && (step["ends"] !== "waiting" || !Object.hasOwn(tool, "background"))) {
+        throw new Error(`\`${at}.ends\` is \`waiting\`, for a stub that declares \`background\``);
       }
       if (Object.hasOwn(step, "raise")) {
         const raiseKeys = new Set(["class", "message", "retry_after"]);
@@ -1530,6 +1534,7 @@ export async function main(
   let passed = 0;
   let failed = 0;
   let pending = 0;
+  Object.assign(SWEEP_COUNTS, { open: 0, lost: 0 });
   const fixturesDir = join(dirname(casesDir), "fixtures");
   for (const entry of selected) {
     let failure: string | undefined;
@@ -1576,6 +1581,9 @@ export async function main(
   }
   const cases = selected.length === 1 ? "case" : "cases";
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
+  const { open, lost } = SWEEP_COUNTS;
+  const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
+  if (open + lost > 0) write(`crash sweep: skipped ${cuts(open)} with an open background call, read ${cuts(lost)} as a lost move`);
   return failed > 0 ? 1 : 0;
 }
 
@@ -2304,8 +2312,17 @@ interface Host {
   runs: { callId: string; sequence: number }[];
   /** With `host.gate`, the run's `beforeToolCall` hook; else `null`. */
   gate: BeforeToolCall | null;
-  /** `host.background`, the run's background options; else `null`. */
-  background: BackgroundRunOptions | null;
+  /** The run's background options: `host.background`, and `onNote` counting each note that lands. */
+  background: BackgroundRunOptions;
+  /**
+   * End each call of a stub entry with `ends: waiting` whose yield the log holds, as its tool's work
+   * finishes while the run waits; return their handles.
+   */
+  endWaiting: () => readonly string[];
+  /** Forget the `ends: waiting` calls still pending, as a cut run's are: none of them ends. */
+  abandon: () => void;
+  /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s. */
+  notes: (handles: readonly string[]) => Promise<void>;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
   resumeGate: BeforeToolCall | null;
   /** Each call the hook was asked about, in order, as `{tool, call_id, node, source, arguments, attempt, scopes}`. */
@@ -2357,6 +2374,10 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   // What each resumable stub answered, by `<where> <call id>`, with the log's `nextSequence` then.
   const answered = new Map<string, { entry: Value; sequence: number }>();
   const crashed: Host["crashed"] = new Map();
+  // The pending calls of `ends: waiting` entries, and the notes that landed.
+  const ended = new Set<{ readonly callId: string; readonly end: () => void }>();
+  const landed = new Set<string>();
+  const heard: (() => void)[] = [];
   const stopper = new AbortController();
   const stopError = new ConformanceStop();
   const stop = Object.hasOwn(spec, "stop") ? { signal: stopper.signal, error: stopError } : null;
@@ -2463,8 +2484,17 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
         call(shown, null, ctx, args as Case);
         step = known.entry as Case;
       }
-      if (Object.hasOwn(step, "return")) return step["return"];
-      throw scriptedError(step["raise"] as Case, TOOL_ERRORS);
+      const end = () => {
+        if (Object.hasOwn(step, "return")) return step["return"];
+        throw scriptedError(step["raise"] as Case, TOOL_ERRORS);
+      };
+      if (step["ends"] !== "waiting") return end();
+      // A tool whose work goes on: it ends while the run next waits, or when its signal aborts.
+      return new Promise((resolve, reject) => {
+        const call = { callId: ctx.callId, end: () => (ended.delete(call), resolve(Promise.resolve().then(end))) };
+        ended.add(call);
+        ctx.signal.addEventListener("abort", () => (ended.delete(call), reject(ctx.signal.reason)), { once: true });
+      });
     };
     const description = get(stub, "description", "") as string;
     const isConcurrencySafe = stub["concurrency_safe"] === true ? () => true : null;
@@ -2595,9 +2625,34 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   const releaseLocks = () => {
     for (const lock of locks.splice(0)) lock.release();
   };
+  const onNote = (note: NoteEvent) => {
+    landed.add(note.handle);
+    for (const wake of heard.splice(0)) wake();
+  };
+  const background: BackgroundRunOptions = { ...(get(spec, "background", {}) as BackgroundRunOptions), onNote };
+  const endWaiting = () => {
+    if (ended.size === 0) return [];
+    const yields = new Set(readRunLog(log).flatMap(({ record }) => {
+      const handle = record instanceof NodeStepRecord ? (record.step["background"] as Case | undefined)?.["handle"] : undefined;
+      return handle === undefined ? [] : [handle as string];
+    }));
+    const ending = [...ended].filter(({ callId }) => yields.has(callId));
+    for (const call of ending) call.end();
+    return ending.map(({ callId }) => callId);
+  };
+  const notes = async (handles: readonly string[]) => {
+    const timeout = Date.now() + 10_000;
+    for (let missing = handles; missing.length > 0; missing = handles.filter((handle) => !landed.has(handle))) {
+      if (Date.now() > timeout) throw new CaseFailure(`the end notes of ${missing.join(", ")} never landed`);
+      await new Promise<void>((wake) => {
+        heard.push(wake);
+        setTimeout(wake, 100);
+      });
+    }
+  };
   return {
     tools: Object.fromEntries(tools), random, models, inbox, stop, calls, runs, gate, resumeGate, gateCalls, taken, putBack, crashed,
-    check, sent, release: releaseLocks, background: get(spec, "background", null) as BackgroundRunOptions | null,
+    check, sent, release: releaseLocks, background, endWaiting, abandon: () => ended.clear(), notes,
   };
 }
 
@@ -2666,7 +2721,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["run_failed", [null, ["failure"]]],
   ["node_started", ["node_id", []]],
   ["node_step", ["node_id", ["n", "step", "by"]]],
-  ["pool_commit", ["node_id", ["key", "value", "from", "inbox", "events", "closed", "steps", "by"]]],
+  ["pool_commit", ["node_id", ["key", "value", "from", "inbox", "events", "closed", "steps", "by", "background"]]],
   ["node_succeeded", ["node_id", ["commit", "messages"]]],
   ["node_routed", ["node_id", ["handle", "terminal_failure"]]],
   ["node_expanded", ["spawner_id", ["prune_ids"]]],
@@ -2717,8 +2772,29 @@ function llm(config: Case): Case {
   return kept;
 }
 
+/**
+ * Return each owner id the yields among `records` (run log records, parsed) name, as `o<k>`, `k`
+ * its order of first appearance: a process's owner id is random.
+ */
+function ownerNames(records: readonly Case[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const record of records) {
+    const step = record["kind"] === "node_step" ? ((record["payload"] as Case)["step"] as Case) : null;
+    const owner = (get(step ?? {}, "background") as Case | undefined)?.["owner"];
+    if (typeof owner === "string" && !names.has(owner)) names.set(owner, `o${names.size + 1}`);
+  }
+  return names;
+}
+
+/** Write a yield's owner id in `step` as `owners` names it. */
+function nameOwner(step: Case, owners: ReadonlyMap<string, string>): void {
+  const background = get(step, "background");
+  if (isMapping(background)) background["owner"] = owners.get(background["owner"] as string) ?? background["owner"]!;
+}
+
 /** Return the run log's `lines` projected to SPEC.md's trace. */
 export function trace(lines: readonly string[], flow: ComposedFlow): Value[][] {
+  const owners = ownerNames(lines.map((line) => parseJson(line, "codec") as Case));
   const failure = (payload: Case): Case => {
     const origins = (payload["trace"] as Case[]).map(
       (origin) => new OriginRef(origin["key"] as string),
@@ -2778,6 +2854,7 @@ export function trace(lines: readonly string[], flow: ComposedFlow): Value[][] {
       if (Object.hasOwn(step, "retry_in") && step["retry_in"] !== null) step["retry_in"] = Number(step["retry_in"]);
       // Step times are times.
       for (const time of STEP_TIMES) delete step[time];
+      nameOwner(step, owners);
       if ((get(step, "effective_llm_config") ?? null) !== null) {
         step["effective_llm_config"] = llm(step["effective_llm_config"] as Case);
       }
@@ -3038,17 +3115,27 @@ async function deliver(log: string, item: Case, env: Env): Promise<void> {
 }
 
 /**
- * While the run waits, take each of `items` in order and `put` it, then move the run on with `step`
- * unless the item holds (`hold: true`); `result` `null` is a run that waits for its next item
- * before it moves. Return the run's last result.
+ * While the run waits, end the calls of `ends: waiting` entries whose yields the log holds
+ * (`host.endWaiting`) and, when any ended, wait for their notes and move the run on with `step`;
+ * else take the next of `items` and `put` it, then move the run on unless the item holds (`hold:
+ * true`). `result` `null` is a run that waits for its next item before it moves. Return the run's
+ * last result.
  */
 async function moveOn(
   result: RunResult | null,
   items: Case[],
   put: (item: Case) => Promise<void>,
   step: () => Promise<RunResult>,
+  host: Pick<Host, "endWaiting" | "notes">,
 ): Promise<RunResult | null> {
-  while ((result === null || result.status === "waiting") && items.length > 0) {
+  while (result === null || result.status === "waiting") {
+    const ending = result === null ? [] : host.endWaiting();
+    if (ending.length > 0) {
+      await host.notes(ending);
+      result = await step();
+      continue;
+    }
+    if (items.length === 0) break;
     const item = items.shift()!;
     await put(item);
     // A held item leaves the run waiting, so the next item lands on the same wait.
@@ -3114,6 +3201,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
   try {
     if (case_["kind"] === "resume") {
       await cutFirstRun(spec, () => start(), stop);
+      scripted.abandon();
       // The stop ended the first run; aborted for good, it would stop each later advance at once.
       signal = {};
       // The sends a host makes while the run is down.
@@ -3140,7 +3228,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
         await sent();
         return moved;
       };
-      result = (await moveOn(result, sends, (item) => deliver(log, item, env), step))!;
+      result = (await moveOn(result, sends, (item) => deliver(log, item, env), step, scripted))!;
     } catch (error) {
       // A delivery's report that disagrees with the log fails the case; it is no host error.
       if (error instanceof CaseFailure) throw error;
@@ -3242,12 +3330,14 @@ function checkResults(
  * its time (`at`), the seeded clock values (the `value` of the `system.now` and `system.today`
  * commits), a step's times (`started_at` and `first_token_at` when set), a set `deadline` of a
  * `node_waiting` wait entry or a `pending` step, the recorded flow's folder (`flow.dir`) and the
- * yian version (`yian_version`) replaced by `<masked>`, written again with the log's own encoder.
- * The times and the seeded values come from the case's virtual clock, which starts at the real
- * time; the folder is the case's temporary one; the version changes with each release.
+ * yian version (`yian_version`) replaced by `<masked>`, and each yield's owner id by `o<k>`, `k` its
+ * order of first appearance, written again with the log's own encoder. The times and the seeded
+ * values come from the case's virtual clock, which starts at the real time; the folder is the
+ * case's temporary one; the version changes with each release, and an owner id is random.
  */
 export function masked(text: string): string {
   const lines = text.split("\n").filter((line) => line !== "");
+  const owners = ownerNames(lines.map((line) => parseJson(line, "codec") as Case));
   const mask = (value: unknown): void => {
     if (Array.isArray(value)) value.forEach(mask);
     if (!isMapping(value)) return;
@@ -3270,6 +3360,7 @@ export function masked(text: string): string {
       if (record["kind"] === "node_step") {
         const step = payload["step"] as Case;
         for (const time of STEP_TIMES) if ((step[time] ?? null) !== null) step[time] = "<masked>";
+        nameOwner(step, owners);
       }
       for (const holder of deadlineHolders(record["kind"] as string, payload)) {
         if ((holder["deadline"] ?? null) !== null) holder["deadline"] = "<masked>";
@@ -3756,6 +3847,31 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
 }
 
 /**
+ * @internal Return each `k` whose records `0..k` of `records` hold an open background call, by the
+ * run scan's own fold (never `backgroundOf`, which reads the run's end through `scanStatus`).
+ */
+export function openBackgroundCuts(records: readonly RecordEnvelope[]): Set<number> {
+  const scan = emptyRunScan();
+  const open = new Set<number>();
+  for (const envelope of records) {
+    foldRunScan(scan, envelope);
+    if ([...scan.background.calls.values()].some((call) => call.state === "open")) open.add(envelope.seq);
+  }
+  return open;
+}
+
+/**
+ * Whether `result` waits as a lost move leaves a run: only at takes, the turns a lost note would have
+ * started, with no background call still open.
+ */
+function waitsForNotes(result: RunResult): boolean {
+  return result.status === "waiting" && result.waits.every((wait) => wait.tool === "take") && result.background.length === 0;
+}
+
+/** How many cuts the crash sweeps skipped for an open background call, and read as a lost move. */
+export const SWEEP_COUNTS = { open: 0, lost: 0 };
+
+/**
  * Run a `run` case's crash sweep. An uncut run writes N records; then, for each k in 0..N-2, a run
  * on a fresh host is cut after record k, the script entries it took after the cut are put back (a
  * cut right after a node's commit puts back from the node's last record before it, since the node
@@ -3782,7 +3898,11 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
  * trace, in order, with each record a success names given by its kind and node rather than its seq.
  * A closed call the uncut run waited on after the cut changes the course: then the resume is held to
  * neither the oracle, the memory contents nor the items, may end failed past an allowed model
- * script, and keeps only stub script entries of calls it skipped.
+ * script, and keeps only stub script entries of calls it skipped. So does a lost move: a closed call
+ * whose first result in the uncut run is a yield, which never moves in the resume. Then the cut
+ * agents' model entries the uncut run took before its note still count, and the resume may end
+ * `waiting` only at takes, with no background call open. A cut whose prefix holds an open
+ * background call is skipped (`openBackgroundCuts`).
  */
 export async function crashSweep(
   case_: Case,
@@ -3817,15 +3937,24 @@ export async function crashSweep(
   const items = get(spec, "sends", []) as Case[];
   /**
    * Run `start`, then deliver `rest`'s items as the run waits, taking each from it, each `advance`
-   * with `hooks` and new `memories`; `sizes` gets the log's record count after each delivery.
+   * with `hooks` and new `memories`, `host` ending its `ends: waiting` calls; `sizes` gets the log's
+   * record count after each delivery.
    */
-  const drive = async (log: string, hooks: object, memories: CaseMemories, start: () => Promise<RunResult>, rest: Case[], sizes: number[] = []) => {
+  const drive = async (
+    log: string,
+    host: Host,
+    hooks: object,
+    memories: CaseMemories,
+    start: () => Promise<RunResult>,
+    rest: Case[],
+    sizes: number[] = [],
+  ) => {
     const put = async (item: Case) => {
       await deliver(log, item, env);
       sizes.push(nextSequence(log));
     };
     const step = () => advance({ ...advanceArgs, ...hooks, ...(binds ? { memory: memories.bind() } : {}) });
-    return (await moveOn(await start(), rest, put, step))!;
+    return (await moveOn(await start(), rest, put, step, host))!;
   };
   const uncutLog = join(ctx.dir, "sweep.jsonl");
   const uncutMemories = await caseMemories(spec, join(ctx.dir, "sweep-memory"), env, flow);
@@ -3839,7 +3968,7 @@ export async function crashSweep(
   const unsent = [...items];
   const uncut = await withModuleCalls(
     ({ callId }) => void (callId !== undefined && sent.push(callId)),
-    () => drive(uncutLog, uncutHooks, uncutMemories, startUncut, unsent, sizes),
+    () => drive(uncutLog, uncutHost, uncutHooks, uncutMemories, startUncut, unsent, sizes),
   );
   if (unsent.length > 0) throw new CaseFailure(`the uncut run (crash sweep) ended with ${itemsText(unsent.length)} undelivered`);
   checkReleasedFirst(uncutLog, uncutHost.runs, " (crash sweep, the uncut run)");
@@ -3926,7 +4055,20 @@ export async function crashSweep(
     const { nodeId, key } = record as { nodeId?: string; key?: string };
     return kind === "pool_commit" && key === nodeId;
   });
+  // A cut while a background call runs would leave it to a restart; the calls that moved in the uncut run.
+  const openCuts = openBackgroundCuts(uncutRecords);
+  const moved = new Set([...uncutResults].flatMap(([callId, result]) => (Object.hasOwn(result, "background") ? [callId] : [])));
+  // The seq of each moved call's end note in the uncut run.
+  const noteSeqs = new Map(
+    uncutRecords.flatMap(({ record, seq }) =>
+      record instanceof PoolCommitRecord && record.background !== null && "outcome" in record.background ? [[record.background.handle, seq] as const] : [],
+    ),
+  );
   for (let k = 0; k <= count - 2; k += 1) {
+    if (openCuts.has(k)) {
+      SWEEP_COUNTS.open += 1;
+      continue;
+    }
     const at = ` (crash sweep, cut after record ${k})`;
     const log = join(ctx.dir, `sweep-${k}.jsonl`);
     const memories = await caseMemories(spec, join(ctx.dir, `sweep-${k}-memory`), env, flow);
@@ -3938,7 +4080,9 @@ export async function crashSweep(
     const onModule = ({ callId, attempt }: ToolContext) => void (callId !== undefined && moduleCalls.push([callId, attempt]));
     // The uncut run's id, so the runs agree on it when the case gives none.
     const cut = () => runFlow(flow, { ...inputs, ...memories.bind() }, { ...args, ...hooks, runId: uncut.runId });
-    await withModuleCalls(onModule, () => cutAt(k, () => drive(log, hooks, memories, cut, [...items]), at));
+    await withModuleCalls(onModule, () => cutAt(k, () => drive(log, scripted, hooks, memories, cut, [...items]), at));
+    // The cut run's calls of `ends: waiting` entries died with it: the resume's are its own.
+    scripted.abandon();
     // A node's commit and its success are written with nothing awaited between them, so a cut
     // right after a commit is a crash before the success: the node runs again and takes its
     // script entries again. Entries taken up to the node's last record before the commit stay,
@@ -3986,7 +4130,9 @@ export async function crashSweep(
     const closing = new Set([...open.values()].flatMap((calls) => [...calls.values()].map(({ callId }) => callId)));
     // A call the uncut run waited on after the cut, closed `crashed`, lets the resumed agent go on
     // at once with the closer, so the course may change. A released call isn't waited on.
-    const changed = [...closing].some((callId) => awaited(callId, k));
+    const lostMove = [...closing].some((callId) => moved.has(callId));
+    if (lostMove) SWEEP_COUNTS.lost += 1;
+    const changed = lostMove || [...closing].some((callId) => awaited(callId, k));
     // The stub, hook and module calls before the resume: the resume's are the ones after.
     const stubsBefore = new Map([...scripted.calls].map(([name, list]) => [name, list.length]));
     const [checksBefore, modulesBefore] = [scripted.gateCalls.length, moduleCalls.length];
@@ -4008,7 +4154,7 @@ export async function crashSweep(
       const put = async (item: Case) => {
         if (!skips(item)) await deliver(log, item, env);
       };
-      resumed = (await withModuleCalls(onModule, async () => moveOn(waits ? null : await step(), rest, put, step)))!;
+      resumed = (await withModuleCalls(onModule, async () => moveOn(waits ? null : await step(), rest, put, step, scripted)))!;
       undelivered = rest.filter((item) => !skips(item));
     } catch (error) {
       throw new CaseFailure(`the resume raised${at}\n${failureText(error)}`);
@@ -4088,9 +4234,23 @@ export async function crashSweep(
         }
       }
     }
+    // A lost move changes only what its note started: the cut nodes' model entries the uncut run
+    // took before that note must still be taken.
+    const lostModels = new Set<string>();
+    if (lostMove) {
+      const noteAt = Math.min(...[...closing].filter((callId) => moved.has(callId)).map((callId) => noteSeqs.get(callId) ?? Infinity));
+      for (const node of open.keys()) {
+        const label = `host.models.${node}.agent`;
+        const total = (get(get(get(spec, "models", {}) as Case, node, {}) as Case, "agent", []) as Value[]).length;
+        const before = uncutHost.taken.filter((item) => item.label === label && item.sequence < noteAt).length;
+        lostModels.add(label);
+        allowance.set(label, Math.max(allowance.get(label) ?? 0, total - before));
+      }
+    }
+    const kept = (label: string) => label.startsWith("host.tools.") || lostModels.has(label);
     let left: string[];
     try {
-      left = scripted.check({ overruns, left: allowance, ...(changed ? { kept: (label) => label.startsWith("host.tools.") } : {}) });
+      left = scripted.check({ overruns, left: allowance, ...(changed ? { kept } : {}) });
     } catch (error) {
       throw new CaseFailure(`the resume's host calls differ from the script${at}\n${(error as Error).message}`);
     }
@@ -4108,7 +4268,7 @@ export async function crashSweep(
     if (strong && !changed) {
       compare(`output${at}`, output(resumed, flow), output(uncut, flow), { byValue: true });
       compare(`node outcomes${at}`, outcomes(log), expected);
-    } else if (resumed.status !== uncut.status && !(changed && overran)) {
+    } else if (resumed.status !== uncut.status && !(changed && overran) && !(lostMove && waitsForNotes(resumed))) {
       // Without the strong oracle, a resume still ends as the uncut run did.
       throw new CaseFailure(`the resume ${resumed.status}, the uncut run ${uncut.status}${at}`);
     }

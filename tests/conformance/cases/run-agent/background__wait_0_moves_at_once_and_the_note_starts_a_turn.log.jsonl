@@ -1,0 +1,56 @@
+{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{"loop/chat":{"_connection":{"credential_id":null,"endpoint":"https://api.openai.com/v1","method":"api_key","source":"missing","store_path":null},"model":"gpt-5.5","provider":"openai"}},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"id: bg\nname: bg\nllm_config: {provider: openai, model: gpt-5.5}\ninput:\n  m: !Inbox(Message)\nnodes:\n  loop:\n    kind: loop\n    input:\n      m: ${input.m}\n      said: !Optional(str) null\n    times: 2\n    nodes:\n      heard: {kind: call, call: take, input: {from: \"${input.m}\", take: all}}\n      chat:\n        kind: agent\n        input: {got: \"${heard.output.events}\"}\n        prompt: \"heard ${got}\"\n        tools: [build]\n        steer_inbox: ${input.m}\n        background_tools: true\n        output: !Optional(str)\n    output:\n      said: ${chat.output}\noutput: ${loop.output.said}\n"}},"root":"flow.yaml"},"flow_fingerprint":"d6e12061ddd9154b03ee4697c585da7626fb2b353b39275c413840a73c4a96be","num_workers":0,"skills":{},"start_wiring_override":{"m":{"inbox":"m"}},"tool_groups":{},"tools":{"build":{"background":{"label":null,"max_wait_s":120.0,"on_yield":false,"time_limit_s":1800.0,"wait_s":0.0},"description":"Build the project.","name":"build","parameters":{"properties":{},"type":"object"},"resumable":false}},"yian_version":"<masked>"},"run_id":"r1","schema":41,"seq":0}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":1}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":41,"seq":2}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":3}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{}},"run_id":"r1","schema":41,"seq":4}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":41,"seq":5}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"m":{"inbox":"m"}}},"run_id":"r1","schema":41,"seq":6}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":41,"seq":7}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop"},"run_id":"r1","schema":41,"seq":8}
+{"at":"<masked>","kind":"pool_commit","payload":{"from":{"__start__":6},"key":"loop#0/__start__","node_id":"loop"},"run_id":"r1","schema":41,"seq":9}
+{"at":"<masked>","kind":"node_expanded","payload":{"call_id":null,"prune_ids":[],"spawner_id":"loop","topology_digest":"7643a847e03c007e850007eeb16c712ff0bb54aa069d794fa234feaee1793c1c"},"run_id":"r1","schema":41,"seq":10}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#0/__start__"},"run_id":"r1","schema":41,"seq":11}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":9,"messages":null,"node_id":"loop#0/__start__"},"run_id":"r1","schema":41,"seq":12}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#0/heard"},"run_id":"r1","schema":41,"seq":13}
+{"at":"<masked>","kind":"node_waiting","payload":{"call_ids":["r1/loop#0/heard"],"node_id":"loop#0/heard","steer_inbox":null,"waits":[{"call_id":"r1/loop#0/heard","deadline":null,"inbox":"m","mode":"all","tool":"take"}]},"run_id":"r1","schema":41,"seq":14}
+{"at":"<masked>","kind":"run_waiting","payload":{"node_ids":["loop#0/heard"]},"run_id":"r1","schema":41,"seq":15}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__.m","kind":"object","node_id":"__start__","value":{"parts":[{"text":"go","type":"text"}],"role":"user"}},"run_id":"r1","schema":41,"seq":16}
+{"at":"<masked>","kind":"node_woken","payload":{"node_id":"loop#0/heard","timed_out":[]},"run_id":"r1","schema":41,"seq":17}
+{"at":"<masked>","kind":"pool_commit","payload":{"closed":false,"events":[16],"inbox":"m","key":"loop#0/heard","node_id":"loop#0/heard"},"run_id":"r1","schema":41,"seq":18}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":18,"messages":null,"node_id":"loop#0/heard"},"run_id":"r1","schema":41,"seq":19}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#0/chat"},"run_id":"r1","schema":41,"seq":20}
+{"at":"<masked>","kind":"node_step","payload":{"n":1,"node_id":"loop#0/chat","step":{"finish":null,"first_token_at":"<masked>","kind":"model_call","model":"gpt-5.5","output":{"format":"yian.message.v1","parts":[{"arguments":{},"id":"c1","name":"build","type":"tool_call"}],"role":"assistant"},"purpose":"chat","request_sha256":"ae4105b7ef092b17c8d50cf7560ed6d96f450ddcb514a17a9f57aea3f71b222e","response_id":null,"started_at":"<masked>","usage":null}},"run_id":"r1","schema":41,"seq":21}
+{"at":"<masked>","kind":"node_step","payload":{"n":2,"node_id":"loop#0/chat","step":{"background":{"cancelled":false,"handle":"r1/loop#0/chat/1/0","inbox":"m","label":"build 1","moved":"at_once","owner":"o1","tool":"build"},"call_id":"c1","is_error":false,"kind":"tool_result","output":"Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it.","started_at":"<masked>"}},"run_id":"r1","schema":41,"seq":22}
+{"at":"<masked>","kind":"node_step","payload":{"n":3,"node_id":"loop#0/chat","step":{"finish":null,"first_token_at":"<masked>","kind":"model_call","model":"gpt-5.5","output":{"format":"yian.message.v1","parts":[{"text":"started","type":"text"}],"role":"assistant"},"purpose":"chat","request_sha256":"3b6b5d801a3104147d2a805aa2eba3e3a0c875e5fbf480389fb1a21620bf9cab","response_id":null,"started_at":"<masked>","usage":null}},"run_id":"r1","schema":41,"seq":23}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"loop#0/chat","kind":"str","node_id":"loop#0/chat","value":"started"},"run_id":"r1","schema":41,"seq":24}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"loop#0/chat.new_messages","node_id":"loop#0/chat","steps":[21,22,23]},"run_id":"r1","schema":41,"seq":25}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":24,"messages":25,"node_id":"loop#0/chat"},"run_id":"r1","schema":41,"seq":26}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#0/__end__"},"run_id":"r1","schema":41,"seq":27}
+{"at":"<masked>","kind":"pool_commit","payload":{"from":{"loop#0/chat":24},"key":"loop#0/__end__","node_id":"loop#0/__end__"},"run_id":"r1","schema":41,"seq":28}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":28,"messages":null,"node_id":"loop#0/__end__"},"run_id":"r1","schema":41,"seq":29}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop~1"},"run_id":"r1","schema":41,"seq":30}
+{"at":"<masked>","kind":"pool_commit","payload":{"from":{"loop#0/__end__":28},"key":"loop#1/__start__","node_id":"loop~1"},"run_id":"r1","schema":41,"seq":31}
+{"at":"<masked>","kind":"node_expanded","payload":{"call_id":null,"prune_ids":["loop#0/__end__","loop#0/__start__","loop#0/chat","loop#0/heard","loop~1"],"spawner_id":"loop~1","topology_digest":"d942733b9ad592aa9d46f9b47ae00183468d060d6613a7361100303c7e7fb64d"},"run_id":"r1","schema":41,"seq":32}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#1/__start__"},"run_id":"r1","schema":41,"seq":33}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":31,"messages":null,"node_id":"loop#1/__start__"},"run_id":"r1","schema":41,"seq":34}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#1/heard"},"run_id":"r1","schema":41,"seq":35}
+{"at":"<masked>","kind":"node_waiting","payload":{"call_ids":["r1/loop#1/heard"],"node_id":"loop#1/heard","steer_inbox":null,"waits":[{"call_id":"r1/loop#1/heard","deadline":null,"inbox":"m","mode":"all","tool":"take"}]},"run_id":"r1","schema":41,"seq":36}
+{"at":"<masked>","kind":"run_waiting","payload":{"node_ids":["loop#1/heard"]},"run_id":"r1","schema":41,"seq":37}
+{"at":"<masked>","kind":"pool_commit","payload":{"background":{"handle":"r1/loop#0/chat/1/0","outcome":"done","result":"built"},"by":{"kind":"tool","name":"build","node":"loop#0/chat","run":"r1"},"key":"__start__.m","kind":"object","node_id":"__start__","send_key":"background:r1/loop#0/chat/1/0:end","value":{"author":"build 1","parts":[{"text":"build 1 (handle `r1/loop#0/chat/1/0`) ended after 0 s: done.\n\nbuilt","type":"text"}],"role":"user"}},"run_id":"r1","schema":41,"seq":38}
+{"at":"<masked>","kind":"node_woken","payload":{"node_id":"loop#1/heard","timed_out":[]},"run_id":"r1","schema":41,"seq":39}
+{"at":"<masked>","kind":"pool_commit","payload":{"closed":false,"events":[38],"inbox":"m","key":"loop#1/heard","node_id":"loop#1/heard"},"run_id":"r1","schema":41,"seq":40}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":40,"messages":null,"node_id":"loop#1/heard"},"run_id":"r1","schema":41,"seq":41}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#1/chat"},"run_id":"r1","schema":41,"seq":42}
+{"at":"<masked>","kind":"node_step","payload":{"n":1,"node_id":"loop#1/chat","step":{"finish":null,"first_token_at":"<masked>","kind":"model_call","model":"gpt-5.5","output":{"format":"yian.message.v1","parts":[{"text":"it built","type":"text"}],"role":"assistant"},"purpose":"chat","request_sha256":"49944dbe3b0070f52cc6d13fb738d5244263061b8f577344e00db2c45e338bc8","response_id":null,"started_at":"<masked>","usage":null}},"run_id":"r1","schema":41,"seq":43}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"loop#1/chat","kind":"str","node_id":"loop#1/chat","value":"it built"},"run_id":"r1","schema":41,"seq":44}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"loop#1/chat.new_messages","node_id":"loop#1/chat","steps":[43]},"run_id":"r1","schema":41,"seq":45}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":44,"messages":45,"node_id":"loop#1/chat"},"run_id":"r1","schema":41,"seq":46}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop#1/__end__"},"run_id":"r1","schema":41,"seq":47}
+{"at":"<masked>","kind":"pool_commit","payload":{"from":{"loop#1/chat":44},"key":"loop#1/__end__","node_id":"loop#1/__end__"},"run_id":"r1","schema":41,"seq":48}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":48,"messages":null,"node_id":"loop#1/__end__"},"run_id":"r1","schema":41,"seq":49}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"loop~2"},"run_id":"r1","schema":41,"seq":50}
+{"at":"<masked>","kind":"pool_commit","payload":{"from":{"loop#1/__end__":48},"key":"loop","node_id":"loop~2"},"run_id":"r1","schema":41,"seq":51}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":51,"messages":null,"node_id":"loop~2"},"run_id":"r1","schema":41,"seq":52}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":41,"seq":53}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"it built"},"run_id":"r1","schema":41,"seq":54}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":54,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":41,"seq":55}

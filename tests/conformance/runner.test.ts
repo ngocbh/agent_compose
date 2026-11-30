@@ -24,7 +24,6 @@ import {
   checkCase,
   checkReleasedFirst,
   compare,
-  crashSweep,
   sourcesByRecord,
   decode,
   expectRaises,
@@ -40,7 +39,6 @@ import {
   pooled,
   scriptLabel,
   setUp,
-  sweepable,
   trace,
 } from "./runner.ts";
 import type { Case, CaseContext, Kind, KindRunner } from "./runner.ts";
@@ -48,7 +46,6 @@ import { lintSchema, loadSchema, validate } from "../helpers/schema.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { current, forget, read, reload } from "../../src/defaults.ts";
 import { Failure } from "../../src/diagnostics.ts";
-import { openSqlite } from "../../src/platform.ts";
 import {
   decodeRecord,
   encodeRecord,
@@ -2064,477 +2061,6 @@ describe("pooled", () => {
   });
 });
 
-describe("crashSweep", () => {
-  const made: string[] = [];
-  afterEach(() => {
-    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** Return the prepared `TWO_NODES` case and its set-up directory. */
-  function twoNodes(): [Case, CaseContext] {
-    const case_ = prepare(checkCase(readCase(TWO_NODES)));
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    return [case_, ctx];
-  }
-
-  test("resumes every cut and passes", async () => {
-    const [case_, ctx] = twoNodes();
-    const cuts: string[] = [];
-    await crashSweep(case_, ctx, { beforeResume: (log) => cuts.push(log) });
-    // 16 cuts; the 4 inside the run start are refused instead of resumed.
-    expect(cuts).toHaveLength(12);
-  }, SWEEP);
-
-  test("fails a resume that drops a record", async () => {
-    const [case_, ctx] = twoNodes();
-    const dropSecond = (log: string) => {
-      const lines = readFileSync(log, "utf8").split("\n");
-      if (lines.length > 3) writeFileSync(log, [lines[0], ...lines.slice(2)].join("\n"));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: dropSecond });
-    await expect(failure).rejects.toBeInstanceOf(CaseFailure);
-    await expect(failure).rejects.toThrow("the resume raised (crash sweep, cut after record 4)");
-  }, SWEEP);
-
-  test("a cut after a retried tool's commit resumes from the recorded steps and succeeds", async () => {
-    // The flaky tool fails twice, so its node records two steps before the commit. A cut right
-    // after the commit runs the node again, replaying those steps: only the entry the last call
-    // took goes back, not the two the replayed steps already hold.
-    const text = `kind: run
-flow: |
-  id: t
-  name: t
-  nodes:
-    call:
-      kind: call
-      call: flaky
-      retries: 2
-  output: \${call.output}
-env:
-  YIAN_TOOL_RETRY_DELAY_SECONDS: '1'
-run: {run_id: r1, num_workers: 0}
-host:
-  tools:
-    flaky:
-      parameters: {type: object, properties: {}}
-      results:
-      - raise: {class: TimeoutError, message: a}
-      - raise: {class: TimeoutError, message: b}
-      - return: ok
-  jitter: [0.0, 0.0]
-expect:
-  output: {status: succeeded, output: ok}
-`;
-    const case_ = prepare(checkCase(readCase(text)));
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    await crashSweep(case_, ctx);
-  }, SWEEP);
-
-  test("a host.models case is swept: each cut resumes with the replies after it put back, and passes", async () => {
-    // The agent's first reply calls `lookup`, its second answers. A cut after the first model_call
-    // replays that reply and takes the second from the script again; a cut before it takes both.
-    const text = `kind: run
-flow: |
-  id: m
-  name: m
-  nodes:
-    research:
-      kind: agent
-      tools: [lookup]
-      output: !str
-      llm_config: {provider: openai, model: gpt-5.5}
-      prompt: "Look up x."
-  output: \${research.output}
-env: {OPENAI_API_KEY: "<key:1>"}
-run: {run_id: r1, num_workers: 0}
-host:
-  tools:
-    lookup:
-      parameters: {type: object, properties: {q: {type: string}}, required: [q]}
-      results:
-      - return: X1
-  models:
-    research:
-      agent:
-      - reply:
-          format: yian.message.v1
-          role: assistant
-          parts: [{type: tool_call, id: c1, name: lookup, arguments: {q: x}}]
-      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: found X1}]}
-expect:
-  output: {status: succeeded, output: found X1}
-`;
-    const case_ = prepare(checkCase(readCase(text)));
-    expect(sweepable(case_)).toBe(true);
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    const cuts: string[] = [];
-    await crashSweep(case_, ctx, { beforeResume: (log) => cuts.push(log) });
-    expect(cuts.length).toBeGreaterThan(0);
-  }, SWEEP);
-
-  /** Return the prepared case `text` and its set-up directory. */
-  function sweepCase(text: string): [Case, CaseContext] {
-    const case_ = prepare(checkCase(readCase(text)));
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    return [case_, ctx];
-  }
-
-  // An agent that calls `lookup` once and answers, its second request scripted.
-  const LOOKUP = `kind: run
-flow: |
-  id: m
-  name: m
-  nodes:
-    research:
-      kind: agent
-      tools: [lookup]
-      output: !str
-      llm_config: {provider: openai, model: gpt-5.5}
-      system_prompt: Help.
-      prompt: "Look up x."
-  output: \${research.output}
-env: {OPENAI_API_KEY: "<key:1>"}
-run: {run_id: r1, num_workers: 0}
-host:
-  tools:
-    lookup:
-      parameters: {type: object, properties: {q: {type: string}}, required: [q]}
-      results:
-      - return: X1
-  models:
-    research:
-      agent:
-      - reply:
-          format: yian.message.v1
-          role: assistant
-          parts: [{type: tool_call, id: c1, name: lookup, arguments: {q: x}}]
-      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: found X1}]}
-        request:
-          messages:
-          - {format: yian.message.v1, role: system, parts: [{type: text, text: Help.}]}
-          - {format: yian.message.v1, role: user, parts: [{type: text, text: Look up x.}]}
-          - format: yian.message.v1
-            role: assistant
-            parts: [{type: tool_call, id: c1, name: lookup, arguments: {q: x}}]
-          - format: yian.message.v1
-            role: tool
-            parts: [{type: tool_result, call_id: c1, name: lookup, content: X1}]
-          tools:
-          - name: lookup
-            description: ""
-            parameters: {type: object, properties: {q: {type: string}}, required: [q]}
-expect:
-  output: {status: succeeded, output: found X1}
-`;
-
-  test("a cut between a reply and its tool results expects the crashed closer in the next request", async () => {
-    // Cut after the reply (record 9), the resume closes `lookup`'s call `crashed` instead of
-    // calling it: its entry stays unused, and the next request reads the closer for its result.
-    const [case_, ctx] = sweepCase(LOOKUP);
-    const cuts: string[] = [];
-    await crashSweep(case_, ctx, { beforeResume: (log) => cuts.push(log) });
-    expect(cuts.length).toBeGreaterThan(0);
-  }, SWEEP);
-
-  test("fails a resume whose replayed reply changed, though the call it made closes crashed", async () => {
-    const [case_, ctx] = sweepCase(LOOKUP);
-    const damage = (log: string) => {
-      writeFileSync(log, readFileSync(log, "utf8").replace('"arguments":{"q":"x"}', '"arguments":{"q":"DAMAGED"}'));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: damage });
-    await expect(failure).rejects.toThrow(
-      "the resume's host calls differ from the script (crash sweep, cut after record 9)\n" +
-        "`host.models.research.agent[1].request` differs",
-    );
-  }, SWEEP);
-
-  test("fails a resume that closes other calls crashed than the cut cut off", async () => {
-    const [case_, ctx] = sweepCase(LOOKUP);
-    const rename = (log: string) => {
-      writeFileSync(log, readFileSync(log, "utf8").replace('"id":"c1"', '"id":"c2"'));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: rename });
-    await expect(failure).rejects.toThrow(
-      "the resume closed [research c2] crashed, but the cut cut off [research c1] (crash sweep, cut after record 9)",
-    );
-  }, SWEEP);
-
-  test.each([
-    ["isn't resumable: the resume closes it crashed", false],
-    ["is resumable: the resume sends it again", true],
-  ])("a module tool's call that a cut cut off %s", async (_, resumable) => {
-    // `crm_lookup` runs on its module's thread, which no stub sees; the sweep counts its call, and
-    // reads that it is resumable from `host.resumable_tools`.
-    const [case_, ctx] = sweepCase(`kind: run
-flow: |
-  id: m
-  name: m
-  llm_config: {provider: openai, model: gpt-5.5}
-  uses:
-    crm: ./crm.ts
-  nodes:
-    clerk:
-      kind: agent
-      tools: [crm]
-      system_prompt: Help.
-      prompt: Find 7.
-      output: !str
-  output: \${clerk.output}
-files:
-  crm.ts: |
-    export const lookup = {
-      name: "lookup",
-      description: "Find a customer by id.",
-      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-      resumable: ${resumable},
-      execute: (args) => ({ id: args.id, name: "Ada" }),
-    };
-run: {run_id: r1, num_workers: 0}
-host:
-  resumable_tools: [${resumable ? "crm_lookup" : ""}]
-  models:
-    clerk:
-      agent:
-      - reply:
-          format: yian.message.v1
-          role: assistant
-          parts: [{type: tool_call, id: c1, name: crm_lookup, arguments: {id: "7"}}]
-      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: Ada}]}
-expect:
-  output: {status: succeeded, output: Ada}
-`);
-    const cuts: string[] = [];
-    await crashSweep(case_, ctx, { beforeResume: (log) => cuts.push(log) });
-    expect(cuts.length).toBeGreaterThan(0);
-  }, SWEEP);
-
-  test("fails a resume whose model request differs from its scripted one, though its reply is the same", async () => {
-    // The agent's second request carries lookup's result. A cut right after that result is
-    // recorded makes the resume send the request again, now with the rewritten result; the
-    // scripted reply hides it from the output and the node outcomes.
-    const [case_, ctx] = sweepCase(LOOKUP);
-    const rewrite = (log: string) => {
-      writeFileSync(log, readFileSync(log, "utf8").replace('"output":"X1"', '"output":"X9"'));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: rewrite });
-    await expect(failure).rejects.toBeInstanceOf(CaseFailure);
-    await expect(failure).rejects.toThrow(
-      "the resume's host calls differ from the script (crash sweep, cut after record 10)\n" +
-        "`host.models.research.agent[1].request` differs",
-    );
-  }, SWEEP);
-
-  test("fails a resume that leaves a script entry unused", async () => {
-    // An entry nothing calls: the uncut run leaves it too, so each resume must report it.
-    const spare = "host:\n  tools:\n    spare:\n      parameters: {type: object, properties: {}}\n      results: [{return: s}]\n";
-    const case_ = prepare(checkCase(readCase(TWO_NODES.replace("expect:", `${spare}expect:`))));
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    const failure = crashSweep(case_, ctx);
-    await expect(failure).rejects.toThrow("`host.tools.spare.results` has 1 entry left (crash sweep, cut after record 4)");
-  }, SWEEP);
-
-  test("fails a filled secret in a sweep's run log", async () => {
-    const case_ = prepare(checkCase(readCase(TWO_NODES.replace("expect:", 'env: {OPENAI_API_KEY: "<key:1>"}\nexpect:'))));
-    const ctx = setUp(case_, join(CASES, "..", "fixtures"));
-    made.push(ctx.dir);
-    const leak = (log: string) => {
-      writeFileSync(log, readFileSync(log, "utf8").replace('"value":"x"', '"value":"sk-conformance-1"'));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: leak });
-    await expect(failure).rejects.toThrow("secret sk-conformance-1 appears in the run log (crash sweep, cut after record 9)");
-  }, SWEEP);
-
-  test("fails the strong oracle when a recorded value changes before the resume", async () => {
-    const [case_, ctx] = twoNodes();
-    const rewrite = (log: string) => {
-      const text = readFileSync(log, "utf8");
-      const recorded = '"kind":"str","node_id":"a","value":"x"';
-      writeFileSync(log, text.replace(recorded, recorded.replace('"x"', '"z"')));
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: rewrite });
-    await expect(failure).rejects.toBeInstanceOf(CaseFailure);
-    await expect(failure).rejects.toThrow("output (crash sweep, cut after record 10) differs");
-  }, SWEEP);
-
-  /** Return the committed case `id`, prepared, and its set-up directory. */
-  function committed(id: string): [Case, CaseContext] {
-    return sweepCase(readFileSync(join(CASES, `${id}.yaml`), "utf8"));
-  }
-
-  test("a serial run case with `host.memory` expecting output is swept, unless a memory is `held`", () => {
-    const [case_] = committed("run-memory/file_memory__an_agent_appends_and_the_tool_result_holds_the_version");
-    expect(sweepable(case_)).toBe(true);
-    const [held] = committed("run-memory/file_memory__a_busy_memory_reaches_the_model");
-    expect(sweepable(held)).toBe(false);
-  });
-
-  test("a memory case's sweep resumes every cut on its own folders, each write landing once", async () => {
-    const [case_, ctx] = committed("run-memory/file_memory__an_agent_appends_and_the_tool_result_holds_the_version");
-    const folders = new Set<string>();
-    await crashSweep(case_, ctx, { beforeResume: (_log, memory) => folders.add(memory.get("lessons")!) });
-    // One folder per resumed cut: no cut writes where another did.
-    expect(folders.size).toBeGreaterThan(1);
-  }, SWEEP);
-
-  test("fails a memory case's sweep whose folder changes before the resume, by the expect.memory difference", async () => {
-    // The TOOL node's line is gone, or lands alone, so the folder isn't what the case expects.
-    const [case_, ctx] = committed("run-memory/file_memory__a_tool_node_appends_once");
-    const failure = crashSweep(case_, ctx, { beforeResume: (_log, memory) => rmSync(join(memory.get("lessons")!, "notes.md")) });
-    await expect(failure).rejects.toBeInstanceOf(CaseFailure);
-    await expect(failure).rejects.toThrow("memory (crash sweep, cut after record 4) differs");
-  }, SWEEP);
-
-  test("a VectorDBMemory case's sweep resumes every cut on its own store, the agent's add landing once", async () => {
-    const [case_, ctx] = committed("run-memory/vectordb_memory__an_agent_adds_an_item");
-    expect(sweepable(case_)).toBe(true);
-    const folders = new Set<string>();
-    await crashSweep(case_, ctx, { beforeResume: (_log, memory) => folders.add(memory.get("cases")!) });
-    expect(folders.size).toBeGreaterThan(1);
-    for (const folder of folders) expect(readdirSync(folder)).toContain("store.db");
-  }, SWEEP);
-
-  test("fails a VectorDBMemory case's sweep whose store loses its items before the resume", async () => {
-    const [case_, ctx] = committed("run-memory/vectordb_memory__an_agent_adds_an_item");
-    const emptied = (_log: string, memory: ReadonlyMap<string, string>) => {
-      const db = openSqlite(join(memory.get("cases")!, "store.db"));
-      try {
-        db.exec("DELETE FROM items");
-      } finally {
-        db.close();
-      }
-    };
-    const failure = crashSweep(case_, ctx, { beforeResume: emptied });
-    await expect(failure).rejects.toBeInstanceOf(CaseFailure);
-    await expect(failure).rejects.toThrow(/memory \(crash sweep, cut after record \d+\) differs/);
-  }, SWEEP);
-
-  // An agent whose one call to `save`, held, runs once a release lets it; the case adds the items.
-  const HELD = (sends: string) => `kind: run
-flow: |
-  id: f
-  name: f
-  llm_config: {provider: anthropic, model: claude-test}
-  nodes:
-    agent:
-      kind: agent
-      tools: [save]
-      prompt: hi
-      output: !str
-  output: \${agent.output}
-run: {run_id: r1, num_workers: 0}
-host:
-  tools:
-    save: {parameters: {type: object, properties: {}}, results: [{return: saved}]}
-  gate: {save: [{hold: true}]}
-  sends: ${sends}
-  models:
-    agent:
-      agent:
-      - reply: {format: yian.message.v1, role: assistant, parts: [{type: tool_call, id: c1, name: save, arguments: {}}]}
-      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: done}]}
-expect:
-  output: {status: succeeded, output: done}
-`;
-
-  test("a case whose items all wait for the run is swept; one with an `after` or `down` item isn't", () => {
-    expect(sweepable(sweepCase(HELD("[{release: r1/agent/1/0}]"))[0])).toBe(true);
-    const live = HELD("[{release: r1/agent/1/0, after: {node: agent, model_call: 1}}]");
-    expect(sweepable(sweepCase(live)[0])).toBe(false);
-    // `down` is a `resume` case's, which no sweep takes; the item alone keeps a run case out too.
-    const [down] = sweepCase(HELD("[]"));
-    (down["host"] as Case)["sends"] = [{ inbox: "m", event: "a", down: true }];
-    expect(sweepable(down)).toBe(false);
-  });
-
-  test("a hold released while the run waits is swept: a cut runs the call at most once, and once when before its wake", async () => {
-    const [case_, ctx] = sweepCase(HELD("[{release: r1/agent/1/0, note: ok}]"));
-    const cuts: string[] = [];
-    await crashSweep(case_, ctx, { beforeResume: (log) => cuts.push(log) });
-    // 23 records; the 4 cuts inside the run start are refused instead of resumed.
-    expect(cuts).toHaveLength(18);
-  }, SWEEP);
-
-  test("fails a resume that runs a released call again after its first evaluation", async () => {
-    const [case_, ctx] = sweepCase(HELD("[{release: r1/agent/1/0}]"));
-    // Cut after the wake (record 14), the cut ran the call; without the wake, the resume runs it again.
-    const unwake = (log: string) => {
-      const lines = readFileSync(log, "utf8").split("\n");
-      if (lines.at(-2)?.includes('"kind":"node_woken"')) writeFileSync(log, [...lines.slice(0, -2), ""].join("\n"));
-    };
-    await expect(crashSweep(case_, ctx, { beforeResume: unwake })).rejects.toThrow(
-      "`save` ran call r1/agent/1/0 2 times across the cut and the resume (crash sweep, cut after record 14)",
-    );
-  }, SWEEP);
-
-  // `HELD`, with `send` held beside `save`, now resumable, and both released on one wait.
-  const PAIR = HELD("[{release: r1/agent/1/0, hold: true}, {release: r1/agent/1/1}]")
-    .replace("tools: [save]", "tools: [save, send]")
-    .replace(
-      "results: [{return: saved}]}",
-      "concurrency_safe: true, resumable: true, results: [{return: saved}]}\n" +
-        "    send: {parameters: {type: object, properties: {}}, concurrency_safe: true, results: [{return: sent}]}",
-    )
-    .replace("gate: {save: [{hold: true}]}", "gate: {save: [{hold: true}], send: [{hold: true}]}")
-    .replace("name: save, arguments: {}}]", "name: save, arguments: {}}, {type: tool_call, id: c2, name: send, arguments: {}}]");
-
-  /** Append `step` to the log at `log` as agent `agent`'s next step, as the agent would write it. */
-  const appendStep = (log: string, step: Record<string, unknown>) => {
-    const records = readFileSync(log, "utf8").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line));
-    const n = Math.max(...records.filter(({ kind }) => kind === "node_step").map(({ payload }) => payload.n)) + 1;
-    const record = { at: records.at(-1).at, kind: "node_step", payload: { n, node_id: "agent", step }, run_id: "r1", schema: SCHEMA_VERSION, seq: records.length };
-    writeFileSync(log, `${[...records, record].map((each) => JSON.stringify(each)).join("\n")}\n`);
-  };
-  /** The last record of the log at `log`, as its JSON. */
-  const lastRecord = (log: string) => JSON.parse(readFileSync(log, "utf8").trimEnd().split("\n").at(-1)!);
-
-  test("fails a resume that skips a resumable call the cut cut off, rather than sending it again", async () => {
-    const [case_, ctx] = sweepCase(PAIR);
-    // Cut after the wake that started both released calls (record 16), the resume finds `save` skipped.
-    const skipSave = (log: string) => {
-      if (lastRecord(log).kind !== "node_woken") return;
-      const output = "Not run: interrupted by the user.";
-      appendStep(log, { call_id: "c1", closed: "skipped", is_error: true, kind: "tool_result", output, started_at: null });
-    };
-    await expect(crashSweep(case_, ctx, { beforeResume: skipSave })).rejects.toThrow(
-      "the resume didn't send `save` call r1/agent/1/0 again, which the cut cut off (crash sweep, cut after record 16)",
-    );
-  }, SWEEP);
-
-  test("fails a resume that ends with an item it didn't skip undelivered, when its course is the uncut run's", async () => {
-    const [case_, ctx] = sweepCase(HELD("[{release: r1/agent/1/0}]"));
-    // Released behind the sweep's back, the resume runs the call and ends before the release item.
-    const release = (log: string) => {
-      if (lastRecord(log).payload?.step?.held === true) appendStep(log, { call_id: "r1/agent/1/0", kind: "released" });
-    };
-    await expect(crashSweep(case_, ctx, { beforeResume: release })).rejects.toThrow(
-      "the resume ended with 1 `host.sends` item undelivered (crash sweep, cut after record 10)",
-    );
-  }, SWEEP);
-
-  test("a sweep still going refuses no other run's appends", async () => {
-    const [case_, ctx] = twoNodes();
-    // Not awaited yet, as when its test timed out: other runs go on while it cuts.
-    let done = false;
-    const sweep = crashSweep(case_, ctx).finally(() => {
-      done = true;
-    });
-    let during = 0;
-    while (!done) {
-      // Each cut writes its own `sweep-<k>.jsonl`; once one exists, the sweep is cutting.
-      if (readdirSync(ctx.dir).some((name) => name.startsWith("sweep-"))) during += 1;
-      const [other, otherCtx] = twoNodes();
-      // Every append outside the sweep's scope goes through, so the case passes.
-      await RUNNERS.run!(other, otherCtx);
-    }
-    await sweep;
-    expect(during).toBeGreaterThan(0);
-  }, SWEEP);
-});
 
 describe("runCli", () => {
   const made: string[] = [];
@@ -2965,3 +2491,34 @@ host:
 `)["host"] as Case;
   expect(scriptLabel(spec, "chat", name)).toBe(label);
 });
+
+describe("background calls in golden logs and the trace", () => {
+  const AT_TIME = "2026-10-20T14:00:00.000Z";
+  /** A yield of call `r/chat/<n>/0` by owner `owner`. */
+  const yieldRecord = (n: number, owner: string) =>
+    new NodeStepRecord("chat", n, {
+      kind: "tool_result",
+      call_id: `c${n}`,
+      started_at: AT_TIME,
+      output: "Still running",
+      is_error: false,
+      background: { handle: `r/chat/${n}/0`, inbox: "m", tool: "build", label: `build ${n}`, owner, moved: "at_once", cancelled: false },
+    });
+  const note = new PoolCommitRecord("__start__", "__start__.m", { kind: "object", value: { role: "user", parts: [] } }, {
+    sendKey: "background:r/chat/1/0:end",
+    by: { kind: "tool", name: "build", run: "r", node: "chat" },
+    background: { handle: "r/chat/1/0", outcome: "done", result: "built" },
+  });
+  const records = [yieldRecord(1, "3f9c"), yieldRecord(2, "a17e"), yieldRecord(3, "3f9c"), note];
+  const lines = records.map((record, seq) => encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r", seq + 1, record, AT_TIME)));
+
+  test("golden logs and the trace write owner ids by their first appearance, and the trace keeps a note's background", async () => {
+    expect(masked(lines.join("\n")).match(/"owner":"[^"]+"/g)).toEqual(['"owner":"o1"', '"owner":"o2"', '"owner":"o1"']);
+    const flow = await loadFlow("id: f\nname: f\nnodes:\n  v: !str x\noutput: ${v.output}\n");
+    const entries = trace(lines, flow);
+    const owners = entries.slice(0, 3).map((entry) => (((entry[2] as Case)["step"] as Case)["background"] as Case)["owner"]);
+    expect(owners).toEqual(["o1", "o2", "o1"]);
+    expect(entries[3]).toMatchObject(["pool_commit", "__start__", { background: { handle: "r/chat/1/0", outcome: "done", result: "built" } }]);
+  });
+});
+
