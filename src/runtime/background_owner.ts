@@ -9,7 +9,8 @@
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
  * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), tools/background (label stems, abort reasons), typesys.
+ * runtime/state (`DeliveryRefused`), tools/background (label stems, abort reasons), tools/gate
+ * (`isThenable`), typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -18,6 +19,7 @@ import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import { BackgroundCancelled, labelStem } from "../tools/background.ts";
+import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
@@ -65,13 +67,16 @@ export interface NoteEvent {
   readonly outcome: CallEnd["outcome"];
 }
 
+/** What a host is called with once each note lands; a promise it returns that rejects is warned of. */
+export type NoteListener = (note: NoteEvent) => void | PromiseLike<void>;
+
 /** What the segment that last moved a run gives the run's owner. */
 export interface OwnerSegment {
   readonly runId: string;
   /** The run's log, as the host named it. */
   readonly log: string;
   /** Called once each note lands; a segment that leaves it out keeps the last, and `null` clears it. */
-  readonly onNote?: ((note: NoteEvent) => void) | null;
+  readonly onNote?: NoteListener | null;
   /** The options `deliver` sends with; the owner only hands them back. */
   readonly delivery: unknown;
   /** The run's clock, read only for the time: the owner never sleeps on it. */
@@ -139,7 +144,7 @@ export class LogOwner {
   readonly key: string;
   readonly #ports: OwnerPorts;
   #segment: OwnerSegment;
-  #onNote: ((note: NoteEvent) => void) | null = null;
+  #onNote: NoteListener | null = null;
   #id: string | null = null;
   /** The calls this owner still runs or still sends the end of, by handle, in adoption order. */
   readonly #live = new Map<string, AdoptedCall>();
@@ -167,7 +172,7 @@ export class LogOwner {
   }
 
   /** Call `onNote` once each note lands from now on; `null` for no one. */
-  listen(onNote: ((note: NoteEvent) => void) | null): void {
+  listen(onNote: NoteListener | null): void {
     this.#onNote = onNote;
   }
 
@@ -282,10 +287,12 @@ export class LogOwner {
       this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open`, error);
       return;
     }
+    const threw = (error: unknown) => this.#warn(`a host's onNote for background call ${call.label} threw`, error);
     try {
-      this.#onNote?.(note);
+      const returned = this.#onNote?.(note);
+      if (isThenable(returned)) Promise.resolve(returned).then(undefined, threw);
     } catch (error) {
-      this.#warn(`a host's onNote for background call ${call.label} threw`, error);
+      threw(error);
     }
   }
 

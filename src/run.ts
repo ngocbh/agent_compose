@@ -141,7 +141,13 @@ import {
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
 import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox } from "./runtime/background.ts";
-import { BackgroundOwners, type DeliverResult, type LogOwner, type NoteEvent } from "./runtime/background_owner.ts";
+import {
+  BackgroundOwners,
+  type DeliverResult,
+  type LogOwner,
+  type NoteEvent,
+  type NoteListener,
+} from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -903,7 +909,7 @@ export interface BackgroundRunOptions {
    * `advance` a run it doesn't drive. The last given for the run wins; an `advance` that leaves it
    * out keeps it, and `null` clears it.
    */
-  onNote?: ((note: NoteEvent) => void) | null;
+  onNote?: NoteListener | null;
 }
 
 /**

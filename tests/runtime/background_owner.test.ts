@@ -347,3 +347,16 @@ test("a call the run's end cancelled is aborted, and its end sends nothing", asy
   await log.settledAll();
   expect([sent, log.live()]).toEqual([[], []]);
 });
+
+test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
+  const warned: string[] = [];
+  const { owners: background, sent } = owners({ warn: (message) => void warned.push(message) });
+  const onNote = async () => {
+    throw new Error("the run is busy");
+  };
+  const log = background.forLog(LOG, { ...SEGMENT, onNote });
+  log.adopt(buildCall(Promise.resolve(END)));
+  await log.settledAll();
+  await new Promise((settle) => setTimeout(settle, 10));
+  expect([sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: the run is busy"]]);
+});
