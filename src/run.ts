@@ -140,8 +140,8 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { openOnInbox } from "./runtime/background.ts";
-import { BackgroundOwners, type DeliverResult, type LogOwner } from "./runtime/background_owner.ts";
+import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox } from "./runtime/background.ts";
+import { BackgroundOwners, type DeliverResult, type LogOwner, type NoteEvent } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -328,6 +328,7 @@ export type { WaitInfo } from "./runtime/waits.ts";
 export type { MemoryDrift } from "./runtime/memories.ts";
 export type { CompleteResult } from "./nodes/base.ts";
 export type { DeliveryOp } from "./runtime/engine.ts";
+export type { NoteEvent } from "./runtime/background_owner.ts";
 export type {
   BeforeToolCall,
   FlowCallScope,
@@ -400,10 +401,12 @@ export class RunResult {
    * may still be read) and for an inbox with none.
    */
   readonly unread: ReadonlyMap<string, readonly number[]>;
+  /** A waiting run's open background calls, in yield order; empty otherwise. */
+  readonly background: readonly BackgroundCallInfo[];
 
   /**
-   * Hold the given fields; `output` and `failure` default to `null`, `memoryDrift` and `waits` to
-   * none and `unread` to an empty map.
+   * Hold the given fields; `output` and `failure` default to `null`, `memoryDrift`, `waits` and
+   * `background` to none and `unread` to an empty map.
    */
   constructor(fields: {
     input: Record<string, unknown>;
@@ -417,6 +420,7 @@ export class RunResult {
     memoryDrift?: readonly MemoryDrift[];
     waits?: readonly WaitInfo[];
     unread?: ReadonlyMap<string, readonly number[]>;
+    background?: readonly BackgroundCallInfo[];
   }) {
     this.input = fields.input;
     this.status = fields.status;
@@ -429,7 +433,32 @@ export class RunResult {
     this.memoryDrift = Object.freeze([...(fields.memoryDrift ?? [])]);
     this.waits = fields.waits ?? [];
     this.unread = fields.unread ?? new Map();
+    this.background = fields.background ?? [];
   }
+}
+
+/** A run's background call, as the host sees it. */
+export interface BackgroundCallInfo {
+  /** Its call id, `<run>/<node>/<n>/<index>`. */
+  readonly handle: string;
+  /** The steer inbox its notes go to. */
+  readonly inbox: string;
+  /** Its tool, as the model sees it. */
+  readonly tool: string;
+  readonly label: string;
+  /** The agent that made it. */
+  readonly node: string;
+  /** The id of the process that runs it. */
+  readonly owner: string;
+  /** When it started, in epoch milliseconds. */
+  readonly startedAt: number;
+  readonly state: "open" | "settled";
+  /** How it ended; `null` while open. */
+  readonly outcome: BackgroundOutcome | null;
+  /** How its end reached its agent; `null` while open. */
+  readonly delivered: BackgroundDelivery | null;
+  /** Whether this process runs it, or still sends its end. */
+  readonly live: boolean;
 }
 
 /** A writer in this process holds the run's lock and no engine runs yet. */
@@ -567,16 +596,17 @@ interface SegmentBackground {
 function segmentBackground(
   state: RunState,
   key: string,
-  segment: { delivery: DeliveryOptions; scheduler: Scheduler; options: BackgroundRunOptions | null },
+  segment: { log: string; delivery: DeliveryOptions; scheduler: Scheduler; options: BackgroundRunOptions | null },
 ): SegmentBackground | null {
   if (!staticNodes(state.flow).some(([, node]) => node.allowsBackgroundTools())) return null;
   const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
-  const { delivery, scheduler } = segment;
-  const owner = BACKGROUND.forLog(key, { runId: state.runId!, delivery, scheduler, limits: { noteChars, maxEventBytes } });
+  const { log, delivery, scheduler, options } = segment;
+  const limits = { noteChars, maxEventBytes };
+  const owner = BACKGROUND.forLog(key, { runId: state.runId!, log, delivery, scheduler, limits, onNote: options?.onNote });
   const capability: NodeBackground = {
     owner: () => owner.owner(),
     open: (inbox) => openOnInbox(state.background, inbox),
-    labels: backgroundLabels(segment.options),
+    labels: backgroundLabels(options),
     holdsMessages: (inbox) => {
       const holds = inboxHoldsMessages(state, inbox);
       const why = `its events can't be a Message, which a background call's notes are`;
@@ -868,6 +898,12 @@ export interface BackgroundRunOptions {
   people?: readonly string[] | null;
   /** Label stems kept for the tools listed by the name the model sees, as `{shell: ["terminal_run"]}`. */
   reserved?: Readonly<Record<string, readonly string[]>> | null;
+  /**
+   * Called in this process once each note of the run's background calls lands, so a host can
+   * `advance` a run it doesn't drive. The last given for the run wins; an `advance` that leaves it
+   * out keeps it, and `null` clears it.
+   */
+  onNote?: ((note: NoteEvent) => void) | null;
 }
 
 /**
@@ -1046,8 +1082,10 @@ function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabel
   if (options === null) return { people: DEFAULT_PEOPLE, reserved: {} };
   const given: unknown = options;
   if (!isRecord(given)) throw new YianTypeError("background must be an object or null");
-  const unknown = Object.keys(given).find((key) => key !== "people" && key !== "reserved");
+  const unknown = Object.keys(given).find((key) => !["people", "reserved", "onNote"].includes(key));
   if (unknown !== undefined) throw new YianTypeError(`background has an unknown option ${reprText(unknown)}`);
+  const onNote = given["onNote"] ?? null;
+  if (onNote !== null && typeof onNote !== "function") throw new YianTypeError("background.onNote must be a function or null");
   const names = (value: unknown): value is string[] => isList(value) && value.every((name) => typeof name === "string" && name);
   const { people = null, reserved = null } = given;
   if (people !== null && !names(people)) throw new YianTypeError("background.people must be a list of names");
@@ -1599,7 +1637,7 @@ async function startRun(
       const hostFlow = flow.source === null ? flow : null;
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
       const delivery = { env, flow: hostFlow, ...credentials };
-      background = segmentBackground(state, key, { delivery, scheduler, options: options.background ?? null });
+      background = segmentBackground(state, key, { log: log!, delivery, scheduler, options: options.background ?? null });
     }
     // Every append goes through the live channel's wrapper; the authority itself is kept and closed.
     const appender = live === null ? authority : live.wrap(authority);
@@ -1621,7 +1659,7 @@ async function startRun(
       hold: runHold,
       background,
     });
-    return resultFromState(state, log, events);
+    return resultFromState(state, log, events, [], background?.owner);
   } catch (error) {
     primary = { error };
     throw error;
@@ -2008,7 +2046,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         dueTimeouts(state.waits, scheduler.now()).size === 0
       ) {
         // Nothing can move: the run still waits, and nothing is appended.
-        return resultFromState(state, log, []);
+        return resultFromState(state, log, [], [], BACKGROUND.ownerOf(key));
       }
       // A hooked segment of a run not gated yet records that it is from now on.
       const resume = forced || (gate !== null && !state.gated);
@@ -2061,7 +2099,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const lead =
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
       const delivery = { env, flow: hostFlow, ...credentials };
-      const background = segmentBackground(state, key, { delivery, scheduler, options: options.background ?? null });
+      const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
       const events = await driveSegment(state, appender, lead, {
         options,
         numWorkers,
@@ -2075,7 +2113,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         hold: runHold,
         background,
       });
-      return resultFromState(state, log, events, reopened.drift);
+      return resultFromState(state, log, events, reopened.drift, background?.owner);
     } catch (error) {
       primary = { error };
       throw error;
@@ -5165,7 +5203,8 @@ function publishBoundaryObservers(
 }
 
 /**
- * Project one terminal or waiting reducer state into the public result.
+ * Project one terminal or waiting reducer state into the public result; a waiting one lists its
+ * open background calls, each `live` when `owner`, this process's owner of the log, has it.
  *
  * @throws Error when the state has no terminal result and no node waits.
  */
@@ -5174,6 +5213,7 @@ function resultFromState(
   path: string | null,
   events: readonly RunEvent[],
   memoryDrift: readonly MemoryDrift[] = [],
+  owner: LogOwner | undefined = undefined,
 ): RunResult {
   const terminal = state.result;
   const common = {
@@ -5193,7 +5233,12 @@ function resultFromState(
   }
   if (terminal instanceof RunCancelled) return new RunResult({ ...common, status: "cancelled", unread });
   if (terminal === null && state.waits.waiting.size > 0) {
-    return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits) });
+    const live = new Set(owner?.live().map((call) => call.handle));
+    const open = [...state.background.calls.values()].filter((call) => call.state === "open");
+    const background = open.map(({ yieldSeq: _seq, moved: _moved, settledAt: _at, ...call }) => {
+      return { ...call, live: live.has(call.handle) };
+    });
+    return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits), background });
   }
   throw new Error("engine returned without deriving a terminal run result");
 }

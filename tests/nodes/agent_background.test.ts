@@ -292,7 +292,7 @@ test.each([
 test("a steer's move runs in the window's own context, never inside the sender's send", async () => {
   // The real owner's claim, over a run whose map holds `build 1`, so the stem `Build` falls back with a warning.
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
-  const log = owner.forLog("/runs/r.jsonl", { runId: "r", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
+  const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
   const map = new BackgroundState();
   map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4 });
   const background = { ...fakeBackground(), claimLabel: (stem: string, tool: string) => log.claimLabel(stem, map, tool) };

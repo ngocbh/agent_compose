@@ -141,6 +141,7 @@ test("only the final log-only runtime and run API remain", () => {
     "memoryDrift",
     "waits",
     "unread",
+    "background",
   ]);
   expect(Object.getOwnPropertyNames(run.RunResult.prototype)).toEqual(["constructor"]);
 });

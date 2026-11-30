@@ -16,6 +16,7 @@ import {
   type BackgroundOwnersOptions,
   endNote,
   type LogOwner,
+  type NoteEvent,
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
@@ -34,7 +35,7 @@ const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024 };
 /** What the segment that moved run `r` gives its owner. */
-const SEGMENT: OwnerSegment = { runId: "r", delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
 /** A plain end. */
 const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
@@ -302,4 +303,29 @@ test("warnOnce warns of each topic once per log, in the caller's context", () =>
     background.forLog(LOG, SEGMENT).warnOnce("inbox m", "a later segment");
   });
   expect(warned).toEqual(["first", "other"]);
+});
+
+test("onNote hears each note that lands; the last given for the log wins, one left out keeps it, and null clears it", async () => {
+  const heard: [string, NoteEvent][] = [];
+  const listener = (name: string) => (note: NoteEvent) => void heard.push([name, note]);
+  const { owners: background } = owners();
+  const end = async (segment: OwnerSegment) => {
+    const log = background.forLog(LOG, segment);
+    log.adopt(buildCall(Promise.resolve(END)));
+    await log.settledAll();
+  };
+  await end({ ...SEGMENT, onNote: listener("first") });
+  await end({ ...SEGMENT, log: "runs/r.jsonl" });
+  await end({ ...SEGMENT, onNote: null });
+  expect(heard).toEqual([
+    ["first", { log: LOG, handle: H, kind: "end", quiet: false, seq: 21, outcome: "done" }],
+    ["first", { log: "runs/r.jsonl", handle: H, kind: "end", quiet: false, seq: 22, outcome: "done" }],
+  ]);
+  // A listener that throws is warned of; the note still landed.
+  const warned: string[] = [];
+  const loud = owners({ warn: (message) => void warned.push(message) });
+  const log = loud.owners.forLog(LOG, { ...SEGMENT, onNote: () => { throw new Error("deaf"); } });
+  log.adopt(buildCall(Promise.resolve(END)));
+  await log.settledAll();
+  expect([loud.sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: deaf"]]);
 });

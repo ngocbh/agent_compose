@@ -38,6 +38,7 @@ test("failure carriers have no parallel location fields", () => {
     "memoryDrift",
     "waits",
     "unread",
+    "background",
   ]);
 });
 

@@ -13,11 +13,23 @@ import { dirname, join } from "node:path";
 import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, runFlow, send } from "../src/run.ts";
+import { advance, type NoteEvent, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { DEFAULT_PEOPLE, labelStem, toolLabelRefusal } from "../src/tools/background.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
-import { chat, chatLoop, freshLog, sendsOf, settled, slowTool, stepsOf, until, yieldOf } from "./helpers/background_flows.ts";
+import {
+  callOf,
+  chat,
+  chatLoop,
+  freshLog,
+  handleOf,
+  sendsOf,
+  settled,
+  slowTool,
+  stepsOf,
+  until,
+  yieldOf,
+} from "./helpers/background_flows.ts";
 import { hostEnv } from "./helpers/mcp_helpers.ts";
 import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
@@ -92,6 +104,9 @@ test("background options are checked", async () => {
   );
   await expect(runFlow(flow, {}, { ...options, background: { reserved: { shell: "run" } } as never })).rejects.toThrow(
     "background.reserved['shell'] must be a list of tool names",
+  );
+  await expect(runFlow(flow, {}, { ...options, background: { onNote: "later" } as never })).rejects.toThrow(
+    "background.onNote must be a function or null",
   );
 });
 
@@ -189,4 +204,34 @@ output: \${step.output}
   expect(result.output).toBe("built it");
   expect(build.calls.map((call) => call.ctx.background)).toEqual([null, null]);
   expect(warned).toEqual(["calls on steer inbox 'm' run to their end: its events can't be a Message, which a background call's notes are"]);
+});
+
+test("a waiting run lists its open background calls, and onNote fires once the note lands", async () => {
+  const build = slowTool({ wait: 0 });
+  const notes: NoteEvent[] = [];
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("it built")], CONFIG);
+  const options = { tools: { build: build.tool }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
+  const { log, drive, result } = await chat(chatLoop({ times: 2 }), options, "go");
+  const handle = handleOf(log, "c1");
+  expect(result.background).toEqual([
+    {
+      handle,
+      inbox: "m",
+      tool: "build",
+      label: "build 1",
+      node: "loop#0/chat",
+      owner: yieldOf(stepsOf(log, "loop#0/chat"), "c1")!["owner"] as string,
+      startedAt: callOf(log, handle)!.startedAt,
+      state: "open",
+      outcome: null,
+      delivered: null,
+      live: true,
+    },
+  ]);
+  build.finish("exit 0");
+  await until(() => notes.length === 1);
+  expect(notes).toEqual([{ log, handle, kind: "end", quiet: false, seq: sendsOf(log).at(-1)!.seq, outcome: "done" }]);
+  const next = await advance(drive);
+  expect([next.status, next.background]).toEqual(["succeeded", []]);
+  expect(model.requests[2]!.messages.at(-1)!.text()).toContain("build 1 (handle `");
 });

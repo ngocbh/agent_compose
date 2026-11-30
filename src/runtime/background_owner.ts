@@ -51,9 +51,27 @@ export interface NoteLimits {
   readonly maxEventBytes: number;
 }
 
+/** A note that landed, as the host hears of it (`onNote`). */
+export interface NoteEvent {
+  /** The run's log, as the host named it. */
+  readonly log: string;
+  readonly handle: string;
+  /** What the note says: the call ended. */
+  readonly kind: "end";
+  /** Whether the agent reads it only with its next turn; never for an end note. */
+  readonly quiet: boolean;
+  /** Its send's seq. */
+  readonly seq: number;
+  readonly outcome: CallEnd["outcome"];
+}
+
 /** What the segment that last moved a run gives the run's owner. */
 export interface OwnerSegment {
   readonly runId: string;
+  /** The run's log, as the host named it. */
+  readonly log: string;
+  /** Called once each note lands; a segment that leaves it out keeps the last, and `null` clears it. */
+  readonly onNote?: ((note: NoteEvent) => void) | null;
   /** The options `deliver` sends with; the owner only hands them back. */
   readonly delivery: unknown;
   /** The run's clock, read only for the time: the owner never sleeps on it. */
@@ -94,6 +112,11 @@ export class BackgroundOwners {
     this.timers = timers;
   }
 
+  /** The owner of the log at `key` (its real path), when it has been made. */
+  ownerOf(key: string): LogOwner | undefined {
+    return this.#logs.get(key);
+  }
+
   /**
    * Return the owner of the log at `key` (its real path), made on first use, and take `segment`'s
    * delivery options, clock and limits for it: the segment that moved the run last wins.
@@ -116,6 +139,7 @@ export class LogOwner {
   readonly key: string;
   readonly #ports: OwnerPorts;
   #segment: OwnerSegment;
+  #onNote: ((note: NoteEvent) => void) | null = null;
   #id: string | null = null;
   /** The calls this owner still runs or still sends the end of, by handle, in adoption order. */
   readonly #live = new Map<string, AdoptedCall>();
@@ -131,11 +155,13 @@ export class LogOwner {
     this.key = key;
     this.#ports = ports;
     this.#segment = segment;
+    this.refresh(segment);
   }
 
-  /** @internal Take `segment`'s delivery options, clock and limits from now on. */
+  /** @internal Take `segment`'s delivery options, clock, limits and `onNote` from now on. */
   refresh(segment: OwnerSegment): void {
     this.#segment = segment;
+    if (segment.onNote !== undefined) this.#onNote = segment.onNote;
   }
 
   /** This process's owner id in the run: made at the first call, then kept for the log. */
@@ -214,23 +240,38 @@ export class LogOwner {
    * open, with a warning.
    */
   async #end(call: AdoptedCall): Promise<void> {
+    let note: NoteEvent;
     try {
-      await this.#send(this.#endOp(call, await call.ended));
+      const end = await call.ended;
+      const seq = await this.#send(this.#endOp(call, end));
+      note = { log: this.#segment.log, handle: call.handle, kind: "end", quiet: false, seq, outcome: end.outcome };
     } catch (error) {
       if (error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled")) return;
-      try {
-        const why = error instanceof Error ? error.message : String(error);
-        this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open: ${why}`);
-      } catch {
-        // A host's warning sink that throws has nowhere to report to.
-      }
+      this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) sent no end note, so it stays open`, error);
+      return;
+    }
+    try {
+      this.#onNote?.(note);
+    } catch (error) {
+      this.#warn(`a host's onNote for background call ${call.label} threw`, error);
     }
   }
 
-  /** Deliver `op`, again after a wait on the owner's timers while another writer holds the log. */
-  async #send(op: DeliveryOp): Promise<void> {
+  /** Warn of `what`, then why; a host's warning sink that throws has nowhere to report to. */
+  #warn(what: string, error: unknown): void {
+    try {
+      this.#ports.warn(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      // Nothing to do.
+    }
+  }
+
+  /** Deliver `op`, again after a wait on the owner's timers while another writer holds the log; return its seq. */
+  async #send(op: DeliveryOp): Promise<number> {
     for (let wait = BUSY_FIRST_MS; ; wait = Math.min(2 * wait, BUSY_MOST_MS)) {
-      if (!("busy" in (await this.#ports.deliver(this.key, op, this.#segment.delivery)))) return;
+      const delivered = await this.#ports.deliver(this.key, op, this.#segment.delivery);
+      // A send always has a seq: a repeat's is the first send's.
+      if (!("busy" in delivered)) return delivered.seq!;
       await this.#ports.timers.sleep(wait);
     }
   }
