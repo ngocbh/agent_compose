@@ -129,7 +129,7 @@ import {
 } from "./nodes/agent/messages.ts";
 import { staticPathOf } from "./nodes/ids.ts";
 import { typeToSchema } from "./nodes/agent/structured.ts";
-import { type CompleteResult, type LocalToolSpec, type Node, NodeKind, type RebuildCaps } from "./nodes/base.ts";
+import { type CompleteResult, type LocalToolSpec, type Node, type NodeBackground, NodeKind, type RebuildCaps } from "./nodes/base.ts";
 import { applyDefaults, BindingError, checkInputNames, coerceInputs, copyValue } from "./nodes/binding.ts";
 import {
   type CallableHint,
@@ -139,7 +139,9 @@ import {
   type OutputContract,
   type Parameter,
 } from "./nodes/contracts.ts";
-import { FileLockError, isMissingPath, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
+import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
+import { openOnInbox } from "./runtime/background.ts";
+import { BackgroundOwners, type DeliverResult, type LogOwner } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -196,6 +198,7 @@ import {
   commitInitialPool,
   commitPrepared,
   DeliveryRefused,
+  inboxHoldsMessages,
   PreparedTransition,
   prepareRunResumed,
   prepareRunStarted,
@@ -530,6 +533,60 @@ export class RunBusyError extends Error {
     super(`run log ${log} is locked by another writer (is the run still active?)`, options);
     this.log = log;
   }
+}
+
+/**
+ * This process's owner of its runs' background calls. It sends their end notes through `deliverTo`
+ * with the delivery options of the segment that last moved each run, and warns the process, since
+ * a warning can come after that segment's call returned.
+ */
+const BACKGROUND = new BackgroundOwners({ deliver: deliverNote, warn: processWarn });
+
+/** Deliver a background call's note `op` with `delivery`, keeping the note's own `by`; a busy log reads as busy. */
+async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Promise<DeliverResult> {
+  try {
+    return { seq: (await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null })).seq };
+  } catch (error) {
+    if (error instanceof RunBusyError) return { busy: true };
+    throw error;
+  }
+}
+
+/** What a segment's agents reach this process's owner of the run's background calls through. */
+interface SegmentBackground {
+  readonly capability: NodeBackground;
+  readonly owner: LogOwner;
+}
+
+/**
+ * Return what the segment of the run in `state` gives its agents for background calls, or `null`
+ * for a run with no agent that sets `background_tools`: the owner of the log at `key` (its real
+ * path), which takes the segment's delivery options, clock and the run's recorded limits, and the
+ * host's label options. An inbox that can't hold a call's notes is warned of once per log.
+ */
+function segmentBackground(
+  state: RunState,
+  key: string,
+  segment: { delivery: DeliveryOptions; scheduler: Scheduler; options: BackgroundRunOptions | null },
+): SegmentBackground | null {
+  if (!staticNodes(state.flow).some(([, node]) => node.allowsBackgroundTools())) return null;
+  const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
+  const { delivery, scheduler } = segment;
+  const owner = BACKGROUND.forLog(key, { runId: state.runId!, delivery, scheduler, limits: { noteChars, maxEventBytes } });
+  const capability: NodeBackground = {
+    owner: () => owner.owner(),
+    open: (inbox) => openOnInbox(state.background, inbox),
+    labels: backgroundLabels(segment.options),
+    holdsMessages: (inbox) => {
+      const holds = inboxHoldsMessages(state, inbox);
+      const why = `its events can't be a Message, which a background call's notes are`;
+      if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
+      return holds;
+    },
+    claimLabel: (stem, tool) => owner.claimLabel(stem, state.background, tool),
+    adopt: (call) => owner.adopt(call),
+  };
+  return { capability, owner };
 }
 
 /**
@@ -1531,6 +1588,7 @@ async function startRun(
       locator === null
         ? new MemoryRunLog(canonicalRunId, { clock })
         : JsonlRunLog.create(locator, canonicalRunId, { clock });
+    let background: SegmentBackground | null = null;
     if (locator !== null) {
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
@@ -1540,6 +1598,8 @@ async function startRun(
       const opened = authority as JsonlRunLog;
       const hostFlow = flow.source === null ? flow : null;
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
+      const delivery = { env, flow: hostFlow, ...credentials };
+      background = segmentBackground(state, key, { delivery, scheduler, options: options.background ?? null });
     }
     // Every append goes through the live channel's wrapper; the authority itself is kept and closed.
     const appender = live === null ? authority : live.wrap(authority);
@@ -1559,6 +1619,7 @@ async function startRun(
       runDir: locator === null ? null : dirname(locator),
       codeRoot: flow.source?.codeRoot ?? null,
       hold: runHold,
+      background,
     });
     return resultFromState(state, log, events);
   } catch (error) {
@@ -1999,6 +2060,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const observers = prepared === null ? [] : commitPrepared(appender, state, prepared);
       const lead =
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
+      const delivery = { env, flow: hostFlow, ...credentials };
+      const background = segmentBackground(state, key, { delivery, scheduler, options: options.background ?? null });
       const events = await driveSegment(state, appender, lead, {
         options,
         numWorkers,
@@ -2010,6 +2073,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         runDir: dirname(locator),
         codeRoot: flow.source?.codeRoot ?? null,
         hold: runHold,
+        background,
       });
       return resultFromState(state, log, events, reopened.drift);
     } catch (error) {
@@ -2217,8 +2281,8 @@ function checkRecordedToolGroups(
  */
 export interface DeliveryOptions {
   /**
-   * Who makes the call: a person (`user`), an agent, a TOOL node, a host program or a run. It is
-   * recorded on the call's record (beside the step of a `complete` or `release`, never in it), and
+   * Who makes the call: a person (`user`), an agent, a tool call or a TOOL node, a host program or
+   * a run. It is recorded on the call's record (beside the step of a `complete` or `release`, never in it), and
    * no model reads it. A Stop's is copied onto the records the run applies for it. `null` (the
    * default) records none.
    */
@@ -5046,6 +5110,8 @@ async function driveSegment(
     /** The flow's code root, which every CODE step's imports must stay inside; `null` for none. */
     codeRoot: string | null;
     hold: RunHold | null;
+    /** What the segment's agents reach this process's owner of background calls through; `null` for none. */
+    background: SegmentBackground | null;
   },
 ): Promise<RunEvent[]> {
   const { options } = parts;
@@ -5069,6 +5135,7 @@ async function driveSegment(
     codeRoot: parts.codeRoot,
     // Nothing could answer a pending call in a run with no log.
     durable: parts.runDir !== null,
+    background: parts.background?.capability ?? null,
   });
   const events: RunEvent[] = [];
   publishBoundaryObservers(lead, events, onEvent, (error) => engine.stopForCallback(error));

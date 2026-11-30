@@ -1186,6 +1186,14 @@ export function warn(message: string, type?: string): void {
 }
 
 /**
+ * Raise a yian warning through `process.emitWarning`, whatever `withWarnings` handler is around the
+ * call: for work that outlives the call that started it, whose handler may have returned.
+ */
+export function processWarn(message: string): void {
+  process.emitWarning(message);
+}
+
+/**
  * Run `fn`, sending every `warn` raised inside it, across its awaits too, to `handler` instead of
  * `process.emitWarning`; return what `fn` returns.
  */

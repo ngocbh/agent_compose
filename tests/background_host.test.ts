@@ -1,17 +1,25 @@
-/** Background tool calls as a host sees them: the checks a run makes of them before it starts. */
+/**
+ * Background tool calls as a host sees them: the checks a run makes of them before it starts, and
+ * the calls `src/run.ts` hosts. This process's owner adopts a call that moved and sends its end to
+ * the agent's steer inbox as a note signed by the call's label. Runs use the shared chat loop on
+ * temp logs, with scripted models.
+ */
 
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
+import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { advance, runFlow, send } from "../src/run.ts";
+import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { DEFAULT_PEOPLE, labelStem, toolLabelRefusal } from "../src/tools/background.ts";
-import { chatLoop, freshLog, slowTool } from "./helpers/background_flows.ts";
+import { withAppendHook } from "./helpers/append_hook.ts";
+import { chat, chatLoop, freshLog, sendsOf, settled, slowTool, stepsOf, until, yieldOf } from "./helpers/background_flows.ts";
 import { hostEnv } from "./helpers/mcp_helpers.ts";
-import { serving, userText } from "./helpers/run_state_fixtures.ts";
+import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -94,4 +102,91 @@ test("labels: a stem, and the default people", () => {
   expect(toolLabelRefusal("the user 2", "t", labels)).toContain("reads as `the user`");
   expect(toolLabelRefusal("yian", "t", labels)).toContain("is reserved: nothing is signed yian or office");
   expect(toolLabelRefusal("build", "t", labels)).toBeNull();
+});
+
+// --- the calls a run hosts ---------------------------------------------------- //
+
+const CONFIG = { provider: "openai", model: "test-model" };
+
+/** The seq of the log's first agent `model_call` step, or `Infinity` while there is none. */
+function replySeq(log: string): number {
+  const reply = readRunLog(log).find(({ record }) => record instanceof NodeStepRecord && record.step["kind"] === "model_call");
+  return reply?.seq ?? Infinity;
+}
+
+test("a run's moved call is adopted by this process, and its end note reaches the agent's inbox", async () => {
+  const scheduler = virtualScheduler(Date.parse("2026-01-01T00:00:00Z"));
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, result } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model), scheduler }, "go");
+  expect(result.status).toBe("waiting");
+  const handle = yieldOf(stepsOf(log, "loop#0/chat"), "c1")!["handle"] as string;
+  build.finish("exit 0");
+  await until(() => settled(log, handle));
+  expect(sendsOf(log).at(-1)).toMatchObject({
+    key: `background:${handle}:end`,
+    value: { author: "build 1" },
+    by: { kind: "tool", name: "build", node: "loop#0/chat" },
+    background: { handle, outcome: "done", result: "exit 0" },
+  });
+  expect(build.calls[0]!.ctx.signal.aborted).toBe(false); // its own end aborts nothing
+});
+
+test("a yield the log refuses gives its label back, so a resume in this process numbers from 1", async () => {
+  // As the crash sweep cuts: the cut run and its resume share this process's owner of the log.
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const build = slowTool({ wait: 0 }, {}, { resumable: true });
+  const first = { env, log, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  // After the reply's model_call: the yield's append is refused.
+  const cut = (runLog: RunLog) => {
+    if (runLog.nextSequence > replySeq(log)) throw new Error("cut");
+  };
+  await withAppendHook(cut, async () => {
+    await runFlow(flow, {}, first);
+    await send(log, "m", userText("go"), { env });
+    await expect(advance(first)).rejects.toThrow("cut");
+  });
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined();
+  await advance({ log, env, tools: { build: build.tool }, models: serving(new ScriptedModel([textReply("started")], CONFIG)) });
+  // Sent again at attempt 2, and moved again.
+  expect(build.calls.map((call) => call.ctx.attempt)).toEqual([1, 2]);
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ label: "build 1" });
+});
+
+test("an agent whose steer inbox can't hold a Message runs its calls to their end, with one warning", async () => {
+  // A def's agent reads its `Inbox(Any)` input as its steer inbox, given the run's `Inbox(str)`.
+  const flow = await loadFlow(`
+id: through-a-def
+name: through_a_def
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(str)
+defs:
+  turn:
+    input:
+      m: !Inbox(Any)
+    nodes:
+      chat:
+        kind: agent
+        prompt: build it
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !str
+    output: \${chat.output}
+nodes:
+  step: {kind: call, call: turn, input: {m: "\${input.m}"}}
+output: \${step.output}
+`);
+  const log = freshLog();
+  const build = slowTool({ wait: 0 }, {}, { endsAtOnce: true });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("built it")], CONFIG);
+  const warned: string[] = [];
+  const options = { env: hostEnv(dirname(log)), log, tools: { build: build.tool }, models: serving(model) };
+  const result = await withWarnings((message) => void warned.push(message), () => runFlow(flow, {}, options));
+  expect(result.output).toBe("built it");
+  expect(build.calls.map((call) => call.ctx.background)).toEqual([null, null]);
+  expect(warned).toEqual(["calls on steer inbox 'm' run to their end: its events can't be a Message, which a background call's notes are"]);
 });

@@ -2,6 +2,7 @@
 
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as sleepMs } from "node:timers/promises";
 
 import { buildGrow } from "../../src/compile/expand.ts";
 import { copyGraph } from "../../src/compile/model.ts";
@@ -17,7 +18,18 @@ import { type AdoptedCall, CapabilityFault, type NodeBackground, type SteerInbox
 import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
-import { decodeRecord, encodeRecord, NodeStepRecord, readRunLog, RecordEnvelope } from "../../src/runtime/log.ts";
+import type { Author } from "../../src/memory/base.ts";
+import type { BackgroundCall } from "../../src/runtime/background.ts";
+import {
+  type BackgroundSend,
+  decodeRecord,
+  encodeRecord,
+  NodeStepRecord,
+  PoolCommitRecord,
+  readRunLog,
+  RecordEnvelope,
+} from "../../src/runtime/log.ts";
+import { backgroundOf, emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import { replayRecords, RunState } from "../../src/runtime/state.ts";
 import { type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
@@ -136,15 +148,18 @@ const DRIVE = [
   "models", "beforeToolCall", "background",
 ] as const;
 
-/** Start `flowText` on a fresh log in a temp folder (it waits at its take), send each message to `m`, and advance. */
+/**
+ * Start `flowText` on a fresh log in a temp folder (it waits at its take), send each message to
+ * `m`, and advance. Returns the log, the result, the run's `env` and the options `advance` takes.
+ */
 export async function chat(flowText: string, options: Partial<RunFlowOptions>, ...messages: string[]) {
   const log = freshLog();
   const env = options.env ?? hostEnv(dirname(log));
   const started = await runFlow(await loadFlow(flowText), {}, { ...options, env, log });
   if (started.status !== "waiting") throw new Error(`the run didn't wait at its take: ${started.status}`);
   for (const text of messages) await send(log, "m", userText(text), { env });
-  const drive = Object.fromEntries(DRIVE.filter((key) => options[key] !== undefined).map((key) => [key, options[key]]));
-  return { log, result: await advance({ ...drive, log, env }) };
+  const drive = { ...Object.fromEntries(DRIVE.filter((key) => options[key] !== undefined).map((key) => [key, options[key]])), log, env };
+  return { log, env, drive, result: await advance(drive) };
 }
 
 /** An agent `chat` that calls `build` with `background_tools`, steer inbox `m`, followed by `rest` (each line indented two spaces). */
@@ -419,4 +434,55 @@ export function resultText(steps: readonly ValueRecord[], callId: string): strin
 /** The steps node `node` recorded in the run log at `log`, in order. */
 export function stepsOf(log: string, node: string): ValueRecord[] {
   return readRunLog(log).flatMap(({ record }) => (record instanceof NodeStepRecord && record.nodeId === node ? [record.step as ValueRecord] : []));
+}
+
+/** One send of a run log: its seq, key, value, `by` and `background`. */
+export interface SentRecord {
+  readonly seq: number;
+  readonly key: string | null;
+  readonly value: JsonObject;
+  readonly by: Author | null;
+  readonly background: BackgroundSend | null;
+}
+
+/** The sends the run log at `log` holds, in order. */
+export function sendsOf(log: string): SentRecord[] {
+  return readRunLog(log).flatMap(({ record, seq }) =>
+    record instanceof PoolCommitRecord && record.key.startsWith(`${record.nodeId}.`) && record.value !== null
+      ? [{ seq, key: record.sendKey, value: record.value.value as JsonObject, by: record.by, background: record.background }]
+      : [],
+  );
+}
+
+/** The handle of the call the model called `callId` in the run log at `log`, from its yield. */
+export function handleOf(log: string, callId: string): string {
+  return readRunLog(log).flatMap(({ record }) => {
+    const handle = record instanceof NodeStepRecord && record.step["call_id"] === callId ? (record.step["background"] as JsonObject | undefined)?.["handle"] : undefined;
+    return handle === undefined ? [] : [handle as string];
+  })[0]!;
+}
+
+/** The run's background calls, as the run scan's fold of the log at `log` reads them. */
+export function backgroundOfLog(log: string): readonly BackgroundCall[] {
+  const scan = emptyRunScan();
+  for (const envelope of readRunLog(log)) foldRunScan(scan, envelope);
+  return backgroundOf(scan);
+}
+
+/** The call `handle` of the log at `log`, as `backgroundOfLog` reads it. */
+export const callOf = (log: string, handle: string) => backgroundOfLog(log).find((call) => call.handle === handle);
+
+/** Whether the call `handle` of the log at `log` settled. */
+export const settled = (log: string, handle: string) => callOf(log, handle)?.state === "settled";
+
+/** Resolve once `check()` holds, polling every 10 ms; reject after 5 s. */
+export async function until(check: () => boolean): Promise<void> {
+  for (const started = Date.now(); !check(); await sleepMs(10)) {
+    if (Date.now() - started > 5_000) throw new Error("until: still false after 5 s");
+  }
+}
+
+/** Let the current tick's microtasks and timers run. */
+export async function settleTicks(): Promise<void> {
+  for (let i = 0; i < 5; i++) await sleepMs(5);
 }
