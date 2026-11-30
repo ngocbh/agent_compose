@@ -602,12 +602,12 @@ test("a quiet note a skipped turn read is kept, and the next turn's request hold
  * A chat whose `build` call moved at once and still runs, while the run waits at its take; `notes`
  * hears each note's `onNote`, and the model answers each later turn.
  */
-async function movedCallWithNotes() {
+async function movedCallWithNotes(times = 3) {
   const build = slowTool({ wait: 0 });
   const notes: NoteEvent[] = [];
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("heard"), textReply("heard")], CONFIG);
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...Array.from({ length: times }, () => textReply("heard"))], CONFIG);
   const options = { tools: { build: build.tool }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
-  const { log, env, drive } = await chat(chatLoop({ times: 3 }), options, "go");
+  const { log, env, drive } = await chat(chatLoop({ times }), options, "go");
   const ctx = build.calls[0]!.ctx;
   return { log, env, drive, build, notes, model, ctx, H: ctx.background!.handle };
 }
@@ -748,4 +748,24 @@ test("a host withdraw through the engine moving the run takes a note too, and th
   expect(callOf(log, handle)).toMatchObject({ delivered: "withdrawn" });
   // The agent never read it.
   expect(model.requests[1]!.messages.some((message) => message.text().includes("ended after"))).toBe(false);
+});
+
+test("onNote runs in the owner's process for each note; an advance that omits it keeps it, null clears it, and one that throws is warned of", async () => {
+  const { drive, ctx, notes } = await movedCallWithNotes(10);
+  expect(await ctx.background!.note("first")).toEqual({ sent: true });
+  await advance({ ...drive, background: {} }); // a turn reads it
+  expect(await ctx.background!.note("still here")).toEqual({ sent: true });
+  expect(notes.map((note) => [note.kind, note.quiet, note.outcome])).toEqual([["note", false, null], ["note", false, null]]);
+  await advance({ ...drive, background: { onNote: null } });
+  expect(await ctx.background!.note("unheard")).toEqual({ sent: true });
+  expect(notes).toHaveLength(2);
+  const throwing = () => {
+    throw new Error("host bug");
+  };
+  const warned = await processWarnings(async (seen) => {
+    await advance({ ...drive, background: { onNote: throwing } });
+    expect(await ctx.background!.note("warned")).toEqual({ sent: true }); // never fatal
+    await until(() => seen.length > 0);
+  });
+  expect(warned).toEqual(["a host's onNote for background call build 1 threw: host bug"]);
 });
