@@ -1,0 +1,41 @@
+# Under `background_tools: true` yian reads a background tool's `wait` before the call's other
+# checks. `soon` and `-1` aren't seconds of 0 or more, so each call gets the error result
+# "`wait` must be seconds, 0 or more" and the tool never runs; the model reads both and answers.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      tools: [build]
+      prompt: build it
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 5}
+      parameters: {type: object, properties: {target: {type: string}}}
+      results: []
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {target: a, wait: soon}}
+          - {type: tool_call, id: c2, name: build, arguments: {target: b, wait: -1}}
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: both refused}]}
+expect:
+  output: {status: succeeded, output: both refused}
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {target: a, wait: soon}, id: c1, name: build, type: tool_call}, {arguments: {target: b, wait: -1}, id: c2, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 0182175356382f50af64047da4890496f2fa14226cef53050c7e5dce6f35cd09, response_id: null, usage: null}}], [node_step, chat, {n: 2, step: {call_id: c1, is_error: true, kind: tool_result, output: '`wait` must be seconds, 0 or more'}}], [node_step, chat, {n: 3, step: {call_id: c2, is_error: true, kind: tool_result, output: '`wait` must be seconds, 0 or more'}}], [node_step, chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: both refused, type: text}], role: assistant}, purpose: chat, request_sha256: d91e99f9aa70f4dc8792b136629efe730199ac2b1d7861093231e1c4b6d31f75, response_id: null, usage: null}}], [pool_commit, chat, {value: both refused}], [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11, 12]}], [node_succeeded, chat, {commit: 13, messages: 14}], [node_started, __end__], [pool_commit, __end__, {value: both refused}], [node_succeeded, __end__, {commit: 17}]]
+  tool_calls: {}

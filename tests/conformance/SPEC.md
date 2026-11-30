@@ -269,8 +269,10 @@ A case can't hold code, so its host is declared under `host`.
 - **`tools`**: stub tools by name, each `{parameters: <JSON Schema>, description: <text>,
   concurrency_safe: <bool>, resumable: <bool>, background: <options>, results: <script>}`
   (`description`, `concurrency_safe`, `resumable` and `background` optional). `background:
-  {wait, max_wait, time_limit, label}` (each optional; seconds, `time_limit: null` for none) is
-  the tool's `background:` option, as `wait`, `maxWait`, `timeLimit` and `label`. With
+  {wait, max_wait, time_limit, label, on_yield}` (each optional; seconds, `time_limit: null` for
+  none) is the tool's `background:` option, as `wait`, `maxWait`, `timeLimit`, `label` and
+  `onYield`. `on_yield` is `{label, text}` (each optional), which the hook gives, `{late: true}`, a
+  hook that never answers, or `{throw: <text>}`, one that throws an `Error` with that message. With
   `concurrency_safe: true`, the tool's `isConcurrencySafe` returns true for every call, so an
   AGENT may run its calls together. With `resumable: true`, the tool is resumable, so a resumed
   AGENT sends a call a crash or a stop cut off again; the stub answers a call id it answered before with the same entry and takes none, as
