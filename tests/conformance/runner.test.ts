@@ -346,6 +346,15 @@ describe("checkCase", () => {
     [TOOL("[{return: 1, raise: 1}]"), "`host.tools.t.results[0]` takes `return` or `raise`"],
     [TOOL("{n: [{return: 1}, {x: 1}]}"), "unknown key `host.tools.t.results.n[1].x`"],
     [TOOL("[{raise: 1}]"), "`host.tools.t.results[0].raise` must be a mapping"],
+    ...[
+      "{parameters: {}, results: [{return: 1, notes: [{text: a}]}]}",
+      "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: 1}]}]}",
+      "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: a, quiet: 1}]}]}",
+    ].map((stub) => [`${RUN}host: {tools: {t: ${stub}}}`, "`host.tools.t.results[0].notes` is a list of `{text, quiet?}`, for an entry that `ends: waiting`"]),
+    [
+      `${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{x: a}]}]}}}`,
+      "unknown key `host.tools.t.results[0].notes.x`",
+    ],
     [TOOL("[{raise: {class: A}}]"), "`host.tools.t.results[0].raise.message` is required"],
     [
       TOOL("[{raise: {class: A, message: m, x: 1}}]"),

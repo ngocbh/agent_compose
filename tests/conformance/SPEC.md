@@ -284,7 +284,9 @@ A case can't hold code, so its host is declared under `host`.
   seconds, only for `TransientToolError`). Either may add `ends: waiting` on a stub that declares
   `background`: the call then goes on until the run next returns `waiting` with its yield in the
   log, and ends then, with that return or raise; a call that never moved, or whose signal aborts,
-  ends with the abort. The classes are `PermanentToolError`,
+  ends with the abort. Such an entry may add `notes: [{text, quiet?}, ...]`: right after the call
+  moves, it sends each with `ctx.background.note(text, {quiet})`, in order, and its end waits for
+  them. Only its end note, not these, counts as the note the runner waits for. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
@@ -564,6 +566,7 @@ they are, except as the rules below say), and an empty payload is left out.
 | `inbox_closed` | null | `inbox`, `by` |
 | `inbox_withdrawn` | null | `inbox`, `events`, `by`, `chosen` |
 | `interrupted` | null | `inbox`, `nodes` (may be empty), `by`, `standing` |
+| `background_settled` | null | `handle`, `outcome`, `delivered`, `result` |
 | `run_cancelled` | null | `by` |
 | `run_failed` | null | `failure` |
 | `node_started` | `node_id` | none |
