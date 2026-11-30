@@ -440,3 +440,21 @@ test("onYield names the label and adds its text; a late, throwing or ill-shaped 
     "tool `t3`'s onYield must give {label?, text?}, each a string, so its call is signed `t3 1`",
   ]);
 });
+
+test("a call that ends while its onYield is asked ends in the foreground, with its value or its error", async () => {
+  const scheduler = virtualScheduler(0);
+  const slowHook = () => scheduler.sleep(1_000).then(() => ({ label: "late 1" }));
+  const build = slowTool({ wait: 0, onYield: slowHook }, {}, { endsAfterMs: 500, scheduler, value: backgroundEnd({ reply: "ok", note: "n" }) });
+  const background = fakeBackground();
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background, scheduler }));
+  expect([yieldOf(steps, "c1"), resultText(steps, "c1")]).toEqual([undefined, "ok"]);
+  expect(build.calls[0]!.ctx.background!.moved.aborted).toBe(true); // it started to move
+  expect([background.adopted, background.claims()]).toEqual([[], []]);
+  const failing = untilAborted({ wait: 0, onYield: () => new Promise<YieldInfo>(() => {}) });
+  const cut = new AbortController();
+  void scheduler.sleep(500).then(() => cut.abort(new Error("stopped")));
+  const stopped = agentContext({ model: oneCall("build"), tools: { build: failing.tool }, background, scheduler });
+  const run = await runAgentWith({ ...stopped, ctx: { ...stopped.ctx, signal: cut.signal } });
+  expect([run.failed, (run.error as Error).message, yieldOf(run.steps, "c1")]).toEqual([true, "stopped", undefined]);
+  expect(background.claims()).toEqual([]);
+});
