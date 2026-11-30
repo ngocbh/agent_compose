@@ -315,8 +315,8 @@ export function fakeBackground(
     labels,
     holdsMessages: () => options.holds ?? true,
     adopt: (call) => void adopted.push(call),
-    claimLabel: (label, tool) => {
-      const claim = owner.claimLabel(label, run, tool);
+    claimLabel: (label, tool, stem) => {
+      const claim = owner.claimLabel(label, run, tool, stem, labels);
       claimed.add(claim.label);
       return {
         label: claim.label,

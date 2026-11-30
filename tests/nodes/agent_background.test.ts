@@ -247,7 +247,7 @@ test("a yield whose write throws gives its label back", async () => {
   const build = slowTool({ wait: 0 });
   const cut = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: build.tool }, background, refuseYields: true }));
   expect(cut.failed).toBe(true);
-  expect(background.claimLabel("build", "build").label).toBe("build 1");
+  expect(background.claimLabel("build", "build", "build").label).toBe("build 1");
 });
 
 /** A `build` tool (its `background:` `background`) whose call runs until its signal aborts, then rejects with the reason. */
@@ -298,7 +298,8 @@ test("a steer's move runs in the window's own context, never inside the sender's
   const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } });
   const map = new BackgroundState();
   map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4 });
-  const background = { ...fakeBackground(), claimLabel: (stem: string, tool: string) => log.claimLabel(stem, map, tool) };
+  const labels = { people: ["the user"], reserved: {} };
+  const background = { ...fakeBackground(), claimLabel: (label: string, tool: string, stem: string) => log.claimLabel(label, map, tool, stem, labels) };
   const scheduler = virtualScheduler(0);
   const deploy = untilAborted({ wait: 5, label: "Build" }, "deploy");
   const inbox = steerInbox([], scheduler);
@@ -457,4 +458,28 @@ test("a call that ends while its onYield is asked ends in the foreground, with i
   const run = await runAgentWith({ ...stopped, ctx: { ...stopped.ctx, signal: cut.signal } });
   expect([run.failed, (run.error as Error).message, yieldOf(run.steps, "c1")]).toEqual([true, "stopped", undefined]);
   expect(background.claims()).toEqual([]);
+});
+
+test("a hook's label is checked: one that reads as a person, takes a reserved stem, is in use or reads as one in use falls back", async () => {
+  const labels = { people: ["the user"], reserved: { shell: ["terminal_run"] } };
+  const hooks: Record<string, () => YieldInfo> = {
+    a: () => ({ label: "The User" }),
+    b: () => ({ label: "shell 2" }),
+    c: () => ({ label: "build 1" }),
+    d: () => ({ label: "buiӏd 1" }),
+    terminal_run: () => ({ label: "shell 2" }), // the tool the stem is kept for
+  };
+  const names = Object.keys(hooks);
+  const tools = Object.fromEntries(names.map((name) => [name, slowTool({ wait: 0, onYield: hooks[name] }, {}, { name }).tool]));
+  const background = fakeBackground({ labels, used: ["build 1"] });
+  const warnings: string[] = [];
+  const test0 = agentContext({ model: callsTo(names), tools, background });
+  const { steps } = await withWarnings((message) => void warnings.push(message), () => runAgentWith(test0));
+  expect(names.map((_, i) => yieldOf(steps, `c${i + 1}`)!["label"])).toEqual(["a 1", "b 1", "c 1", "d 1", "shell 2"]);
+  expect(warnings).toEqual([
+    "tool `a`'s label `The User 1`, whose stem `The User` reads as `the user`, one of the people, so it is signed `a 1`",
+    "tool `b`'s label stem `shell` is reserved for terminal_run, so it is signed `b 1`",
+    "a background call's label `build 1` is already used, so it is signed `c 1`",
+    "a background call's label `buiӏd 1` reads as `build 1`, another call's, so it is signed `d 1`",
+  ]);
 });

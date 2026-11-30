@@ -191,7 +191,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       let text: string;
       try {
         // A hook that failed leaves the label to the tool's name.
-        claim = background.claimLabel(failed === null ? (given?.label ?? call.plan.stem) : call.tool, call.tool);
+        claim = background.claimLabel(failed === null ? (given?.label ?? call.plan.stem) : call.tool, call.tool, call.plan.stem);
         if (failed !== null) warn(`${failed}, so its call is signed \`${claim.label}\``);
         const { handle, inbox, tool } = call;
         fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };

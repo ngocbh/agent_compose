@@ -610,17 +610,18 @@ function segmentBackground(
   const limits = { noteChars, maxEventBytes };
   const runId = requiredStateRunId(state);
   const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, onNote: options?.onNote });
+  const labels = backgroundLabels(options);
   const capability: NodeBackground = {
     owner: () => owner.owner(),
     open: (inbox) => openOnInbox(state.background, inbox),
-    labels: backgroundLabels(options),
+    labels,
     holdsMessages: (inbox) => {
       const holds = inboxHoldsMessages(state, inbox);
       const why = `its events can't be a Message, which a background call's notes are`;
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
-    claimLabel: (stem, tool) => owner.claimLabel(stem, state.background, tool),
+    claimLabel: (label, tool, stem) => owner.claimLabel(label, state.background, tool, stem, labels),
     adopt: (call) => owner.adopt(call),
   };
   return { capability, owner };

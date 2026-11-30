@@ -717,8 +717,12 @@ export interface NodeBackground {
   readonly labels: BackgroundLabels;
   /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */
   holdsMessages(inbox: string): boolean;
-  /** Claim the next free label of `stem` for a call of `tool` (the name the model sees) about to move. */
-  claimLabel(stem: string, tool: string): LabelClaim;
+  /**
+   * Claim a label for a call of `tool` (the name the model sees) about to move: `label`, its hook's
+   * or else `stem`, the tool's own (numbered when it ends in no number), unless the run's labels or
+   * its other calls' refuse it; then a fallback, with a warning.
+   */
+  claimLabel(label: string, tool: string, stem: string): LabelClaim;
   /** Hand this process a call that moved, once its yield committed. */
   adopt(call: AdoptedCall): void;
 }

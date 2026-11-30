@@ -215,7 +215,7 @@ function backgroundCapability(
     open: (inbox) => background.open(inbox),
     labels: background.labels,
     holdsMessages: (inbox) => background.holdsMessages(inbox),
-    claimLabel: (stem, tool) => guarded(() => background.claimLabel(stem, tool)),
+    claimLabel: (label, tool, stem) => guarded(() => background.claimLabel(label, tool, stem)),
     adopt: (call) => guarded(() => background.adopt(call)),
   };
 }
