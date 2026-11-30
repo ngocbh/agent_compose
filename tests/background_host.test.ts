@@ -14,7 +14,7 @@ import { loadFlow } from "../src/compose/loader.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
-import { advance, cancel, type NoteEvent, runFlow, send } from "../src/run.ts";
+import { advance, cancel, interrupt, type NoteEvent, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import {
   type BackgroundCancelled,
@@ -336,4 +336,25 @@ test.each(["a new listener", "null"] as const)("an advance that can't move the r
   await until(() => settled(log, handleOf(log, "c1")));
   await settleTicks();
   expect(heard).toEqual(second === "null" ? [] : ["second"]);
+});
+
+test("a call a standing interrupt moved still starts a turn when its note lands", async () => {
+  const build = slowTool({ wait: 30 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("it built")], CONFIG);
+  const log = freshLog();
+  const runEnv = hostEnv(dirname(log));
+  const drive = { env: runEnv, log, tools: { build: build.tool }, models: serving(model) };
+  await runFlow(await loadFlow(chatLoop({ times: 2 })), {}, drive);
+  await send(log, "m", userText("go"), { env: runEnv });
+  const running = advance(drive);
+  await until(() => build.calls.length === 1);
+  await interrupt(log, "m", { env: runEnv }); // standing, the default: its Stop stands
+  expect((await running).status).toBe("waiting");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt" });
+  expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
+  build.finish("exit 0");
+  await until(() => settled(log, handleOf(log, "c1")));
+  const next = await advance(drive);
+  expect([next.status, next.output]).toEqual(["succeeded", "it built"]);
+  expect(model.requests[1]!.messages.at(-1)!.text()).toContain("build 1 (handle `");
 });
