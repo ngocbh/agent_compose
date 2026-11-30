@@ -227,6 +227,8 @@ export interface RecordedResult {
   readonly closed: string | null;
   /** The `n` of its `tool_result` step. */
   readonly n: number;
+  /** Whether it is a yield: the call moved to the background. */
+  readonly moved: boolean;
 }
 
 /**
@@ -446,6 +448,7 @@ export class AgentSteps {
       isError: step["is_error"] === true,
       closed: typeof closed === "string" ? closed : null,
       n: recorded.n,
+      moved: step["background"] != null,
     };
   }
 

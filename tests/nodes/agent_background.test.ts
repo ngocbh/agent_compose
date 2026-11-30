@@ -13,6 +13,7 @@ import { expect, test } from "bun:test";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
+import { ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { windowed } from "../../src/nodes/agent/background.ts";
 import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
@@ -555,4 +556,31 @@ test("the cap counts a group's earlier background-mode calls from their check, b
   const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool, lookup: lookup.tool }, background: fakeBackground() }));
   expect(["c1", "c2", "c3"].map((id) => yieldOf(steps, id)?.["label"] ?? null)).toEqual(["build 1", null, "build 2"]);
   expect(resultText(steps, "c4")).toBe("2 background calls are open; wait for a note saying one ended before you start another.");
+});
+
+test("the cap leaves out a reply's earlier calls that ended in their window or were refused", async () => {
+  install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 1 });
+  // Each runs alone: the first ends in its window, so the second is under the cap.
+  const quick = slowTool({ wait: 5 }, {}, { endsAtOnce: true });
+  const first = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: quick.tool }, background: fakeBackground() }));
+  expect([resultText(first.steps, "c1"), resultText(first.steps, "c2")]).toEqual(["built", "built"]);
+  // A refused call never runs, so it doesn't count either.
+  install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 2 });
+  const slow = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", { wait: "soon" }, "c1"], ["build", {}, "c2"]), textReply("done")], CONFIG);
+  const second = await runAgentWith(agentContext({ model, tools: { build: slow.tool }, background: fakeBackground({ open: ["build 1"] }) }));
+  expect(yieldOf(second.steps, "c2")).toMatchObject({ label: "build 2" });
+});
+
+test("a call refused at the cap is written before its group's calls start, and its result keeps call order", async () => {
+  install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 1 });
+  const build = slowTool({ wait: 5 }, {}, { endsAtOnce: true, safe: true });
+  const { steps, model } = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: build.tool }, background: fakeBackground() }));
+  // The first was in its window at the second's check, so it counted then.
+  expect(steps.filter((step) => step["kind"] === "tool_result").map((step) => [step["call_id"], step["closed"] ?? null])).toEqual([
+    ["c2", "refused"],
+    ["c1", null],
+  ]);
+  expect(model.requests[1]!.messages.slice(-2).map((message) => (message.parts[0] as ToolResultPart).callId)).toEqual(["c1", "c2"]);
+  expect(build.calls).toHaveLength(1);
 });
