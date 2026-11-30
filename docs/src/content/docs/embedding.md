@@ -126,6 +126,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `events` | The events of this call |
 | `waits` | What a waiting run waits on: `node`, `callId`, `tool`, `inbox` (a list, for a take of several inboxes), `deadline`, `settled`, and `held` (whether [`beforeToolCall`](#gate-tool-calls) held the call) |
 | `unread` | At the end of a run, the messages no take read, as send seqs by inbox |
+| `background` | A waiting run's open [background calls](/agents/#background-calls): `handle`, `inbox`, `tool`, `label`, `node`, `owner`, `startedAt` (epoch ms), `state`, `outcome`, `delivered`, and `live` (whether this process runs it) |
 | `crashedAttempts` | Node attempts a resume ran again after a crash, by node id |
 | `memoryDrift` | After `advance` recovers a crash or a stop, each memory that changed since the run started, the run's own writes included: `input`, `identity`, and the `recorded` and `current` versions |
 
@@ -142,7 +143,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
-| `background` | none | `{people, reserved}`: the names a background call's label may not read as (default `["the user"]`), and label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)). `advance` takes it too. Never recorded |
+| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process once each call's end note lands, as `{log, handle, kind: "end", quiet, seq, outcome}`, so you can `advance` a run you don't drive. yian never moves a waiting run itself. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -891,7 +892,17 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   non-empty text and `onYield` a function. `tool()` throws for any other option or value. A
   number left out takes its `YIAN_BACKGROUND_*` setting (see [Reference](/reference/#all-defaults-and-limits)),
   and `run_started` records each granted tool's resolved values, so a resume whose tool's
-  `background:` differs is refused. In this version every call runs to its end.
+  `background:` differs is refused. A call in background mode gets `ctx.background`, `null` for
+  any other: `handle` (its call id), `moved` (an `AbortSignal` that aborts when the call starts
+  to move, say to stop streaming), `progress(text)` (its latest output, which the model's
+  "still running" shows) and `note()`, which sends nothing yet. Its `ctx.steered` never aborts:
+  a steer moves it. Once moved, its `ctx.signal` is its own, aborted with a
+  `BackgroundCancelled` (`why: "run_end"`) when the run's end cancels it. Its value, or what it
+  throws, becomes the end note. Return `backgroundEnd({reply, note})` for two texts: `reply` is
+  the result when the call ends in its window, `note` the end note's text once it moved. A
+  `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the abort reasons
+  `BackgroundCancelled`, `BackgroundTimedOut` and `BackgroundDetached`, and their
+  `isBackgroundEnd` and `is…` readers are exported from `@ngocbh/yian`.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a
   `tools` entry and its tools become one group. `concurrencySafe: true` (or a list of tool names)

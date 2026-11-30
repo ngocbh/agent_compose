@@ -214,7 +214,9 @@ tools, version and recall, never its location.
 
 Steps inside a node are records too. An agent writes a `node_step` for each model reply and each
 tool result, as it goes. A tool that retries writes one for each failed attempt and one as the next
-attempt starts.
+attempt starts. A call that moves to the [background](/agents/#background-calls) writes its yield,
+a tool result with a `background` field, and its end comes back later as a send to the agent's
+inbox whose `pool_commit` holds the call's `background` too.
 [Reference](/reference/) lists every record kind and its fields.
 
 To see where a run stands, give its log to `yian status`:
