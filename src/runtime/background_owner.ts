@@ -134,7 +134,10 @@ interface OwnerPorts {
 
 /** A hold of a log's notes (`BackgroundOwners.hold`). */
 export interface NoteHold {
-  /** Let the notes go again once no other hold stands: owed notes are sent. A second call does nothing. */
+  /**
+   * Let the notes go again once no other hold stands: owed notes are sent, waiting while another
+   * writer holds the log. A second call does nothing.
+   */
   release(): Promise<void>;
 }
 

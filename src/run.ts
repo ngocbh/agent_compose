@@ -592,7 +592,9 @@ async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Prom
 /**
  * Hold the notes of this process's background calls of the run at `log` for the host's own
  * policy, such as a cost cap, until the returned hold is released: a call that ends meanwhile
- * settles `held`, with no note. Holds nest. A call whose process is another isn't held.
+ * settles `held`, with no note, and each unread note is withheld and owed. Holds nest; the last
+ * release sends what is owed. A call whose process is another isn't held. Both this and
+ * `release()` wait while another process holds the log.
  *
  * @throws Error (code `ENOENT`) when `log` doesn't exist.
  */
