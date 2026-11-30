@@ -296,8 +296,8 @@ export interface FakeBackground extends NodeBackground {
  * A stand-in `NodeBackground`: owner `options.owner` (`o1`), an inbox that holds messages unless
  * `options.holds` is false, and labels claimed by a real owner over a run whose settled calls
  * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
- * checked against `options.labels`. A committed claim joins the open calls, as its yield joins a
- * run's. It keeps each call it adopts.
+ * checked against `options.labels`. It keeps each call it adopts, which joins the open calls, as its
+ * yield joins a run's.
  */
 export function fakeBackground(
   options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[]; open?: readonly string[] } = {},
@@ -308,8 +308,7 @@ export function fakeBackground(
   const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
-  const sign = (label: string, open: boolean) => {
-    const handle = `r/earlier/${run.calls.size}/0`;
+  const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`) => {
     const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq: 1, moved: "window" as const };
     const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 2 } as const;
     run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
@@ -324,7 +323,10 @@ export function fakeBackground(
     open: (inbox) => openOnInbox(run, inbox),
     labels,
     holdsMessages: () => options.holds ?? true,
-    adopt: (call) => void adopted.push(call),
+    adopt: (call) => {
+      adopted.push(call);
+      sign(call.label, true, call.handle);
+    },
     claimLabel: (label, tool, stem) => {
       const claim = owner.claimLabel(label, run, tool, stem, labels);
       claimed.add(claim.label);
@@ -333,7 +335,6 @@ export function fakeBackground(
         committed: () => {
           claimed.delete(claim.label);
           claim.committed();
-          sign(claim.label, true);
         },
         drop: () => {
           claimed.delete(claim.label);

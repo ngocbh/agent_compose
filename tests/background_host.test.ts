@@ -17,6 +17,7 @@ import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending } from "../src/tools/context.ts";
+import type { GatedCall } from "../src/tools/gate.ts";
 import {
   type BackgroundCancelled,
   DEFAULT_PEOPLE,
@@ -418,4 +419,22 @@ test("two agents on one steer inbox share its calls and its cap", async () => {
   expect(resultText(stepsOf(log, "b"), "c1")).toBe("1 background call is open; wait for a note saying one ended before you start another.");
   expect(backgroundOfLog(log).map((call) => [call.node, call.inbox, call.state])).toEqual([["a", "m", "open"]]);
   expect(build.calls).toHaveLength(1);
+});
+
+test("a released call isn't capped again: it passed the cap at its check, before the hold", async () => {
+  // `a` and `b` read `m` side by side; the host holds `a`'s call, and `b`'s moves meanwhile.
+  const flow = TWO_AGENTS_ONE_INBOX.replace("    depends_on: [a]\n", "    depends_on: [heard]\n").replace("depends_on: [b]", "depends_on: [a, b]");
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["build", {}, "c1"]), textReply("ok"), textReply("ok")], CONFIG);
+  // `b`'s call runs only once `a`'s is held, so `a`'s passed the cap with none open.
+  let held = () => {};
+  const aHeld = new Promise<void>((resolve) => (held = resolve));
+  const beforeToolCall = (call: GatedCall) => (call.node === "a" ? (held(), pending()) : aHeld.then(() => undefined));
+  const options = { tools: { build: build.tool }, models: serving(model), beforeToolCall, env: hostEnv(dir, { YIAN_BACKGROUND_MAX_OPEN: "1" }) };
+  const { log, drive } = await chat(flow, options, "go");
+  expect(backgroundOfLog(log).map((call) => call.node)).toEqual(["b"]);
+  await release(log, pendingCalls(log)[0]!.callId, { env: options.env });
+  await advance(drive);
+  expect(yieldOf(stepsOf(log, "a"), "c1")).toMatchObject({ moved: "at_once" });
+  expect(backgroundOfLog(log).map((call) => call.node).sort()).toEqual(["a", "b"]);
 });
