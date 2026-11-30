@@ -290,3 +290,34 @@ test("cancel(log) from this process ends the run and aborts its calls", async ()
   await cancel(log, { env });
   expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
 });
+
+test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {
+  // The agent runs in `runFlow`'s own segment, then the run waits at a take.
+  const flow = await loadFlow(`
+id: first
+name: first
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(Message)
+nodes:
+  chat:
+    kind: agent
+    prompt: build it
+    tools: [build]
+    steer_inbox: \${input.m}
+    background_tools: true
+    output: !str
+  heard: {kind: call, call: take, depends_on: [chat], input: {from: "\${input.m}", take: all}}
+output: \${chat.output}
+`);
+  const log = freshLog();
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const env = hostEnv(dirname(log), { YIAN_BACKGROUND_NOTE_CHARS: "3" });
+  const result = await runFlow(flow, {}, { env, log, runId: "r", tools: { build: build.tool }, models: serving(model) });
+  expect(result.status).toBe("waiting");
+  build.finish("exit 0");
+  await until(() => settled(log, "r/chat/1/0"));
+  expect(sendsOf(log).at(-1)).toMatchObject({ by: { kind: "tool", name: "build", run: "r", node: "chat" } });
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters" }] });
+});

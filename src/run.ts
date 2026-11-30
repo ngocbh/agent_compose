@@ -1626,7 +1626,7 @@ async function startRun(
       locator === null
         ? new MemoryRunLog(canonicalRunId, { clock })
         : JsonlRunLog.create(locator, canonicalRunId, { clock });
-    let background: SegmentBackground | null = null;
+    let segment: (() => SegmentBackground | null) | null = null;
     if (locator !== null) {
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
@@ -1637,7 +1637,8 @@ async function startRun(
       const hostFlow = flow.source === null ? flow : null;
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
       const delivery = { env, flow: hostFlow, ...credentials };
-      background = segmentBackground(state, key, { log: log!, delivery, scheduler, options: options.background ?? null });
+      // Once the run start is committed: the owner reads the run's id and recorded limits.
+      segment = () => segmentBackground(state, key, { log: log!, delivery, scheduler, options: options.background ?? null });
     }
     // Every append goes through the live channel's wrapper; the authority itself is kept and closed.
     const appender = live === null ? authority : live.wrap(authority);
@@ -1646,6 +1647,7 @@ async function startRun(
     // intake has already rejected bad values, before any file exists, so a failure here is not an
     // input error.
     commitInitialPool(appender, state, pool);
+    const background = segment?.() ?? null;
     const events = await driveSegment(state, appender, observers, {
       options,
       numWorkers,
