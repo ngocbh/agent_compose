@@ -174,7 +174,7 @@ const TEXT_REPLY = "{format: yian.message.v1, role: assistant, parts: [{type: te
 const MODEL = (entry: string) => `${RUN}host: {models: {n: {agent: [${entry}]}}}\n`;
 const AT = "host.models.n.agent[0]";
 const SENDS =
-  "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false?}, {complete, output | error} or {release, note?, after?}, each with an optional `by` mapping; " +
+  "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
   "`hold: true` marks an item sent while the run waits that isn't followed by an advance";
 const COUNTS = "`host.sends[0].after` counts must be ints from 1, `chunk` from 0";
 const STOP_COUNTS = "`host.stop.a.after` counts must be ints from 1, `chunk` from 0";
@@ -419,6 +419,10 @@ describe("checkCase", () => {
       "[{release: r/n, after: {node: chat, tool_call: 1}, hold: true}]",
       "[{interrupt: m, by: Ada}]",
       "[{by: {kind: user, name: Ada}}]",
+      "[{hold_notes: false}]",
+      "[{hold_notes: true, after: {node: chat, model_call: 1}}]",
+      "[{release_notes: 1}]",
+      "[{release_notes: true, inbox: m}]",
     ].map((items) => [`${RUN}host: {sends: ${items}}`, SENDS]),
     [`${RUN}host: {sends: [{release: r/n, after: {tool_call: 1}}]}`, "`host.sends[0].after.node` must be a node id"],
     [`${RUN}host: {sends: [{release: r/n, after: {node: chat, gate_call: 0}}]}`, COUNTS],

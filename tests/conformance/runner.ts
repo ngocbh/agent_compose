@@ -101,7 +101,9 @@ import {
   advance,
   type BackgroundRunOptions,
   type NoteEvent,
+  type NoteHold,
   close,
+  holdNotes,
   complete,
   interrupt,
   type RunInspection,
@@ -634,10 +636,12 @@ function checkSends(value: Value | undefined, kind: Kind): void {
       (fields === "after,interrupt,standing" && interrupts && unstanding && isMapping((item as Case)["after"])) ||
       (fields === "complete,output" && completes) ||
       (fields === "complete,error" && completes && typeof (item as Case)["error"] === "string") ||
+      (fields === "hold_notes" && (item as Case)["hold_notes"] === true) ||
+      (fields === "release_notes" && (item as Case)["release_notes"] === true) ||
       (releases && (!Object.hasOwn(item as Case, "after") || isMapping((item as Case)["after"]))));
     if (!valid) {
       throw new Error(
-        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false?}, {complete, output | error} or {release, note?, after?}, each with an optional `by` mapping; " +
+        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
           "`hold: true` marks an item sent while the run waits that isn't followed by an advance",
       );
     }
@@ -1608,7 +1612,7 @@ export async function main(
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
   const { open, lost } = SWEEP_COUNTS;
   const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
-  if (open + lost > 0) write(`crash sweep: skipped ${cuts(open)} with an open background call, read ${cuts(lost)} as a lost move`);
+  if (open + lost > 0) write(`crash sweep: skipped ${cuts(open)} with an open background call or an owed note, read ${cuts(lost)} as a lost move`);
   return failed > 0 ? 1 : 0;
 }
 
@@ -3145,10 +3149,15 @@ function checkWithdrawal(log: string, before: number, events: readonly number[],
   }
 }
 
+/** The note holds `{hold_notes: true}` items took, by log, which `{release_notes: true}` releases. */
+const NOTE_HOLDS = new Map<string, NoteHold[]>();
+
 /** Deliver the `host.sends` item `item`, one sent while the run waits, to the run at `log`, made by its `by`. */
 async function deliver(log: string, item: Case, env: Env): Promise<void> {
   const options = { env, by: get(item, "by", null) as Author | null };
-  if (Object.hasOwn(item, "close")) await close(log, item["close"] as string, options);
+  if (Object.hasOwn(item, "hold_notes")) NOTE_HOLDS.set(log, [...(NOTE_HOLDS.get(log) ?? []), await holdNotes(log)]);
+  else if (Object.hasOwn(item, "release_notes")) await NOTE_HOLDS.get(log)?.pop()?.release();
+  else if (Object.hasOwn(item, "close")) await close(log, item["close"] as string, options);
   else if (Object.hasOwn(item, "withdraw")) {
     if (!Object.hasOwn(item, "sends")) await withdraw(log, item["withdraw"] as string, options);
     else {
@@ -3639,8 +3648,9 @@ const OUTCOMES: ReadonlySet<string> = new Set([
 /**
  * Return the node outcome entries of a run log's trace `entries`, each success's `commit` replaced
  * by the trace fields of the `pool_commit` it names, whose `from` seqs are given as the kind and
- * node of the record each names and a take commit's `events` as the send commits' trace entries,
- * and its `messages` by the messages commit's fields, each of whose `steps` is given as its step's
+ * node of the record each names and a take commit's `events` as the send commits' trace entries
+ * (an owed note's `background.again` given as the kind and node of the record it names), and its
+ * `messages` by the messages commit's fields, each of whose `steps` is given as its step's
  * node and kind (a resumed call-time agent records its config again, so step numbers move):
  * successes, `from`, `events` and `steps` name records by seq, and a resume adds records, so a
  * crash sweep compares the records instead.
@@ -3653,7 +3663,7 @@ export function sourcesByRecord(entries: readonly Value[][]): Value[][] {
     const named = entries[Number(commit)];
     if (named?.[0] !== "pool_commit") throw new CaseFailure(`a success names seq ${commit}, which isn't a pool_commit`);
     const fields = { ...((named[2] ?? {}) as Case) };
-    if (Array.isArray(fields["events"])) fields["events"] = fields["events"].map((seq) => spell(entries[Number(seq)]));
+    if (Array.isArray(fields["events"])) fields["events"] = fields["events"].map((seq) => spell(againRead(entries, entries[Number(seq)])));
     if (isMapping(fields["from"])) {
       fields["from"] = Object.fromEntries(
         Object.entries(fields["from"]).map(([name, seq]) => {
@@ -3676,6 +3686,14 @@ export function sourcesByRecord(entries: readonly Value[][]): Value[][] {
     }
   }
   return kept;
+}
+
+/** The trace entry `entry`, a send, its owed note's `background.again` seq given as the kind and node of the record it names. */
+function againRead(entries: readonly Value[][], entry: Value[] | undefined): Value[] | undefined {
+  const background = (entry?.[2] as Case | undefined)?.["background"];
+  if (!isMapping(background) || typeof background["again"] !== "bigint") return entry;
+  const named = entries[Number(background["again"])];
+  return [entry![0]!, entry![1]!, { ...(entry![2] as Case), background: { ...background, again: `${String(named?.[0])} ${String(named?.[1])}` } }];
 }
 
 /** An AGENT tool call a cut cut off: its tool's name, its yian call id, and whether the cut log holds its hold. */
@@ -3898,15 +3916,16 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
 }
 
 /**
- * @internal Return each `k` whose records `0..k` of `records` hold an open background call, by the
- * run scan's own fold (never `backgroundOf`, which reads the run's end through `scanStatus`).
+ * @internal Return each `k` whose records `0..k` of `records` hold an open background call, or a
+ * note a hold withheld that wasn't sent again (an owed one), by the run scan's own fold (never
+ * `backgroundOf`, which reads the run's end through `scanStatus`).
  */
 export function openBackgroundCuts(records: readonly RecordEnvelope[]): Set<number> {
   const scan = emptyRunScan();
   const open = new Set<number>();
   for (const envelope of records) {
     foldRunScan(scan, envelope);
-    if ([...scan.background.calls.values()].some((call) => call.state === "open")) open.add(envelope.seq);
+    if ([...scan.background.calls.values()].some((call) => call.state === "open" || call.owed.length > 0)) open.add(envelope.seq);
   }
   return open;
 }

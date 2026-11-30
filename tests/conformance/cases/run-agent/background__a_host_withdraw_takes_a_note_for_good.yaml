@@ -1,0 +1,114 @@
+# `chat`'s `build` call moves at once; then the run waits on another inbox, `done`, so nothing
+# reads `m`. The call ends while the run waits, and its end note lands unread in `m`. The host's
+# withdraw, with no `by`, takes it: that is the host taking the note for good (the call reads
+# `delivered: withdrawn`), not a hold's withdraw by the call's own `by`, so it is never owed and yian
+# never sends it again. A message on `done` then ends the run.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+    done: !Inbox(str)
+  nodes:
+    heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}
+    chat:
+      kind: agent
+      input: {got: "${heard.output.events}"}
+      prompt: "heard ${got}"
+      tools: [build]
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+    rest: {kind: call, call: take, depends_on: [chat], input: {from: "${input.done}", take: one}}
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 0}
+      parameters: {type: object}
+      results:
+      - {return: built, ends: waiting}
+  sends:
+  - inbox: m
+    event: {role: user, parts: [{type: text, text: go}]}
+  - {withdraw: m}
+  - {inbox: done, event: ok}
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: started}
+expect:
+  output: {status: succeeded, output: started}
+  trace:
+    [
+      [run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}],
+      [pool_commit, __start__, {key: system.now}],
+      [pool_commit, __start__, {key: system.run_id, value: r1}],
+      [pool_commit, __start__, {key: system.today}],
+      [pool_commit, __start__, {value: {}}],
+      [node_started, __start__],
+      [pool_commit, __start__, {value: {done: {inbox: done}, m: {inbox: m}}}],
+      [node_succeeded, __start__, {commit: 6}],
+      [node_started, heard],
+      [node_waiting, heard, {call_ids: [r1/heard], waits: [{call_id: r1/heard, inbox: m, mode: all, tool: take}]}],
+      [run_waiting, null, {node_ids: [heard]}],
+      [pool_commit, __start__, {key: __start__.m, value: {parts: [{text: go, type: text}], role: user}}],
+      [node_woken, heard],
+      [pool_commit, heard, {closed: false, events: [11], inbox: m}],
+      [node_succeeded, heard, {commit: 13}],
+      [node_started, chat],
+      [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 08234a09c2c8ed33f179573fb33084b3ecc4dc048ab2ab609d53f3d22f528412, response_id: null, usage: null}}],
+      [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: 7cd0a0f1f0848045587767e73dd16b68e232c26b5eb3f1c742428e84881c00ae, response_id: null, usage: null}}],
+      [pool_commit, chat, {value: started}],
+      [pool_commit, chat, {key: chat.new_messages, steps: [16, 17, 18]}],
+      [node_succeeded, chat, {commit: 19, messages: 20}],
+      [node_started, rest],
+      [node_waiting, rest, {call_ids: [r1/rest], waits: [{call_id: r1/rest, inbox: done, mode: one, tool: take}]}],
+      [node_started, __end__],
+      [pool_commit, __end__, {value: started}],
+      [node_succeeded, __end__, {commit: 25}],
+      [run_waiting, null, {node_ids: [rest]}],
+      [
+          pool_commit,
+          __start__,
+          {
+              background: {handle: r1/chat/1/0, outcome: done, result: built},
+              by: {kind: tool, name: build, node: chat, run: r1},
+              key: __start__.m,
+              value:
+                {
+                  author: build 1,
+                  parts:
+                    [
+                      {
+                          text: 'build 1 (handle `r1/chat/1/0`) ended after 0 s: done.
+
+
+                            built',
+                          type: text
+                        }
+                    ],
+                  role: user
+                }
+            }
+        ],
+      [inbox_withdrawn, null, {events: [28], inbox: m}],
+      [pool_commit, __start__, {key: __start__.done, value: ok}],
+      [node_woken, rest],
+      [pool_commit, rest, {closed: false, events: [30], inbox: done}],
+      [node_succeeded, rest, {commit: 32}]
+    ]
