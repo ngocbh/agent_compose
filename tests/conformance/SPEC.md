@@ -279,7 +279,10 @@ A case can't hold code, so its host is declared under `host`.
   in order, or a mapping from node id to such a list, taken by the calling node (for tools that
   several nodes call at once). An entry is `{return: <value>}` or `{raise: {class: <name>,
   message: <text>, retry_after: <seconds>}}` (`retry_after`, a finite non-negative number of
-  seconds, only for `TransientToolError`). The classes are `PermanentToolError`,
+  seconds, only for `TransientToolError`). Either may add `ends: waiting` on a stub that declares
+  `background`: the call then goes on until the run next returns `waiting` with its yield in the
+  log, and ends then, with that return or raise; a call that never moved, or whose signal aborts,
+  ends with the abort. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
@@ -301,7 +304,9 @@ A case can't hold code, so its host is declared under `host`.
 - **`sends`**: a list of `{inbox: <name>, event:
   <value>}`, `{close: <name>}`, `{withdraw: <name>}`, `{interrupt: <name>}`, `{complete:
   <call id>, output: <value>}` or `{complete: <call id>, error: <text>}`, and `{release: <call
-  id>, note: <text>}` (`note` optional) items. While the run ends `waiting` and items are left,
+  id>, note: <text>}` (`note` optional) items. Each time the run ends `waiting`, the runner first
+  ends the calls of `ends: waiting` entries whose yields the log holds; when any ended, it waits
+  for their notes to land (`onNote`) and moves the run on. Otherwise, while items are left,
   the runner delivers the next one (`send`, `close`, `withdraw`, `interrupt`, `complete` or
   `release`) and moves the run on with `advance`, with the same host, clock and observers, so
   `events` and `stream` cover the whole run. An item with `hold: true` is delivered with no
