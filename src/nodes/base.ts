@@ -713,6 +713,8 @@ export interface NodeBackground {
   owner(): string;
   /** The run's open background calls on `inbox`, from the records. */
   open(inbox: string): readonly BackgroundCallView[];
+  /** The run's background calls on `inbox` that were open just before the record at `seq`. */
+  openAt(inbox: string, seq: number): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */
   readonly labels: BackgroundLabels;
   /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */

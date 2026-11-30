@@ -6,7 +6,7 @@
  */
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -439,4 +439,39 @@ test("a released call isn't capped again: it passed the cap at its check, before
   await advance(drive);
   expect(yieldOf(stepsOf(log, "a"), "c1")).toMatchObject({ moved: "at_once" });
   expect(backgroundOfLog(log).map((call) => call.node).sort()).toEqual(["a", "b"]);
+});
+
+test("the cap counts another reply's calls as they stood at the reply, so a resume after a cut refuses as the live check did", async () => {
+  // Turn 1 moves A. Turn 2's first call moves when A's note lands, then its second is checked:
+  // A was open at the reply, so with the first call two are open.
+  const build = slowTool({ wait: 30 }, {}, { resumable: true });
+  const model = new ScriptedModel(
+    [
+      callReply(["build", { wait: 0n }, "c1"]), textReply("started"),
+      callReply(["build", { wait: 5n }, "c1"], ["build", { wait: 0n }, "c2"]), textReply("one more"),
+    ],
+    CONFIG,
+  );
+  const log = freshLog();
+  const runEnv = hostEnv(dirname(log), { YIAN_BACKGROUND_MAX_OPEN: "2" });
+  const drive = { env: runEnv, log, tools: { build: build.tool }, models: serving(model) };
+  await runFlow(await loadFlow(chatLoop({ times: 3 })), {}, drive);
+  await send(log, "m", userText("go"), { env: runEnv });
+  await advance(drive);
+  await send(log, "m", userText("more"), { env: runEnv });
+  const running = advance(drive);
+  await until(() => build.calls.length === 2);
+  build.finish("A done"); // its note steers turn 2's first call, which moves
+  await running;
+  const refusal = "2 background calls are open; wait for a note saying one ended before you start another.";
+  expect(resultText(stepsOf(log, "loop#1/chat"), "c2")).toBe(refusal);
+  // Cut after the first call's yield, before the refusal: a resume checks the second call again.
+  const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "");
+  const cut = lines.findIndex((line) => line.includes('"loop#1/chat"') && line.includes('"background":{'));
+  const copy = join(mkdtempSync(join(dirname(log), "cut-")), "run.jsonl");
+  writeFileSync(copy, `${lines.slice(0, cut + 1).join("\n")}\n`);
+  const again = slowTool({ wait: 30 }, {}, { resumable: true });
+  await advance({ env: runEnv, log: copy, tools: { build: again.tool }, models: serving(new ScriptedModel([textReply("one more")], CONFIG)) });
+  expect(resultText(stepsOf(copy, "loop#1/chat"), "c2")).toBe(refusal);
+  expect(again.calls).toEqual([]);
 });

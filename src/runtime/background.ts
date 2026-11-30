@@ -265,3 +265,9 @@ export function settleAtEnd(b: BackgroundState, seq: number): void {
 export function openOnInbox(b: BackgroundState, inbox: string): BackgroundCall[] {
   return [...b.calls.values()].filter((call) => call.state === "open" && call.inbox === inbox);
 }
+
+/** Return the calls of `inbox` that were open just before the record at `seq`, in yield order. */
+export function openOnInboxAt(b: BackgroundState, inbox: string, seq: number): BackgroundCall[] {
+  const openAt = (call: BackgroundCall) => call.yieldSeq < seq && (call.settledAt === null || call.settledAt > seq);
+  return [...b.calls.values()].filter((call) => call.inbox === inbox && openAt(call));
+}

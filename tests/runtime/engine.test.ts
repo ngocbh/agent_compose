@@ -510,6 +510,7 @@ test("the engine gives its background capability to steer-inbox readers only", a
   const background: NodeBackground = {
     owner: () => "o1",
     open: () => [],
+    openAt: () => [],
     labels: { people: ["the user"], reserved: {} },
     holdsMessages: () => true,
     claimLabel: (stem) => ({ label: `${stem} 1`, committed: () => {}, drop: () => {} }),

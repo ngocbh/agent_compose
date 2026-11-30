@@ -19,7 +19,7 @@ import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import type { Author } from "../../src/memory/base.ts";
-import { type BackgroundCall, BackgroundState, openOnInbox } from "../../src/runtime/background.ts";
+import { type BackgroundCall, BackgroundState, openOnInbox, openOnInboxAt } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
@@ -308,9 +308,10 @@ export function fakeBackground(
   const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
-  const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`) => {
-    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq: 1, moved: "window" as const };
-    const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 2 } as const;
+  // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
+  const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`, yieldSeq = 0) => {
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const };
+    const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 0 } as const;
     run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
   };
   for (const label of options.used ?? []) sign(label, false);
@@ -321,11 +322,12 @@ export function fakeBackground(
     claims: () => [...claimed],
     owner: () => options.owner ?? "o1",
     open: (inbox) => openOnInbox(run, inbox),
+    openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
     labels,
     holdsMessages: () => options.holds ?? true,
     adopt: (call) => {
       adopted.push(call);
-      sign(call.label, true, call.handle);
+      sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
     },
     claimLabel: (label, tool, stem) => {
       const claim = owner.claimLabel(label, run, tool, stem, labels);
@@ -397,7 +399,8 @@ export function agentContext(options: {
     skills: [],
     models: serving(options.model),
     sent: () => [],
-    steps: new NodeSteps(1, [], record),
+    // Each step's seq is its `n`.
+    steps: new NodeSteps(1, [], record, [], undefined, false, { seqOf: (n) => n }),
     steerInbox: options.steerInbox ?? steerInbox([]),
     background: options.background,
     backgroundTools: options.backgroundTools ?? true,

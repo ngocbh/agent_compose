@@ -548,6 +548,7 @@ describe("the background capability", () => {
     const given: NodeBackground = {
       owner: () => "o1",
       open: () => [],
+      openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),

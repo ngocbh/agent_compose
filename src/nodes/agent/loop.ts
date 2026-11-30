@@ -1383,15 +1383,14 @@ async function checkCall(
 }
 
 /**
- * Return how many background calls are open for call `index` of the turn's reply at its check: the
- * run's open calls on the agent's steer inbox from other replies, and the reply's earlier calls of
- * tools it may move. Those are open from their check, whatever became of them since, so a check
- * made again after a crash counts as the first did.
+ * Return how many background calls are open for call `index` of the turn's reply at its check,
+ * counted so that a check made again after a crash counts as the first did: the calls of other
+ * replies open on the agent's steer inbox when the reply's `model_call` step was written, whatever
+ * became of them since, and the reply's earlier calls of tools it may move.
  */
 function openAtCheck(turn: ToolTurn, index: number): number {
-  const { background, steerInbox } = turn.ctx;
-  const reply = new Set(turn.calls.map((_, each) => agentCallId(turn, each)));
-  const others = background!.open(steerInbox!.inbox).filter((call) => !reply.has(call.handle)).length;
+  const { background, steerInbox, steps } = turn.ctx;
+  const others = background!.openAt(steerInbox!.inbox, steps!.seqOf(turn.n)).length;
   return others + turn.calls.slice(0, index).filter((call) => turn.backgrounds.has(call.name)).length;
 }
 

@@ -140,7 +140,7 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox } from "./runtime/background.ts";
+import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
 import {
   BackgroundOwners,
   type DeliverResult,
@@ -614,6 +614,7 @@ function segmentBackground(
   const capability: NodeBackground = {
     owner: () => owner.owner(),
     open: (inbox) => openOnInbox(state.background, inbox),
+    openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
     holdsMessages: (inbox) => {
       const holds = inboxHoldsMessages(state, inbox);

@@ -213,6 +213,7 @@ function backgroundCapability(
   return {
     owner: () => background.owner(),
     open: (inbox) => background.open(inbox),
+    openAt: (inbox, seq) => background.openAt(inbox, seq),
     labels: background.labels,
     holdsMessages: (inbox) => background.holdsMessages(inbox),
     claimLabel: (label, tool, stem) => guarded(() => background.claimLabel(label, tool, stem)),
