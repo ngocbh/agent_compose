@@ -531,8 +531,10 @@ const next = await advance({ log, tools, beforeToolCall });
 
 - `complete` answers it without running the tool; the model reads that result.
 - `release` runs it once, as the model asked it, when the agent next starts or wakes: its
-  validators run again; the hook isn't asked again. Its note is stored on the `released` step, and
-  `agentCall` shows it as `releaseNote`; the model never reads it. A note that is empty, holds a
+  validators run again; the hook isn't asked again. A [background tool](/agents/#background-calls)'s
+  call gets its window and may move, an interrupt's move included, but isn't capped again. Its
+  note is stored on the `released` step, and `agentCall` shows it as `releaseNote`; the model
+  never reads it. A note that is empty, holds a
   lone surrogate or is over 4096 UTF-8 bytes throws a `RangeError`. Until its agent runs it,
   `complete` is refused with `call_settled`; a tool that then returns `pending()` is answered with
   `complete` as usual.
@@ -889,20 +891,27 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   optional, lets an agent with [`background_tools: true`](/agents/#background-calls) move the
   tool's calls to the background. The numbers are seconds: `wait` 0 or more, `maxWait` above 0
   and at least `wait`, and `timeLimit` above 0 and at least both, or `null` for none. `label` is
-  non-empty text and `onYield` a function. `tool()` throws for any other option or value. A
+  non-empty text and `onYield` a function. `tool()` throws for any other option or value, and
+  for parameters that require `wait`, since the model sees yian's `wait` in its place. A
   number left out takes its `YIAN_BACKGROUND_*` setting (see [Reference](/reference/#all-defaults-and-limits)),
   and `run_started` records each granted tool's resolved values, so a resume whose tool's
   `background:` differs is refused. A call in background mode gets `ctx.background`, `null` for
   any other: `handle` (its call id), `moved` (an `AbortSignal` that aborts when the call starts
   to move, say to stop streaming), `progress(text)` (its latest output, which the model's
-  "still running" shows) and `note()`, which sends nothing yet. Its `ctx.steered` never aborts:
-  a steer moves it. Once moved, its `ctx.signal` is its own, aborted with a
-  `BackgroundCancelled` (`why: "run_end"`) when its run ends in this process or is cancelled
-  from it; a run another process ends doesn't stop it. Its value, or what it
-  throws, becomes the end note. Return `backgroundEnd({reply, note})` for two texts: `reply` is
-  the result when the call ends in its window, `note` the end note's text once it moved. A
-  `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the abort reasons
-  `BackgroundCancelled`, `BackgroundTimedOut` and `BackgroundDetached`, and their
+  "still running" shows; text that isn't well-formed is left out, with a warning) and `note()`,
+  which sends nothing yet. Its `ctx.steered` and
+  `ctx.interrupted` never abort: a steer or an interrupt moves it. As it moves, `onYield(args,
+  ctx)` is asked, with the call's arguments and context, for `{label?, text?}` or a promise of it:
+  the label it signs with and the text the model reads after "still running", such as the output so
+  far. The move waits for the answer up to `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) on the run's
+  clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
+  never the call. Once moved, its
+  `ctx.signal` is its own, aborted with a `BackgroundCancelled` (`why: "run_end"`) when its run
+  ends in this process or is cancelled from it; a run another process ends doesn't stop it. Its
+  value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
+  texts: `reply` is the result when the call ends in its window, `note` the end note's text once
+  it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the
+  abort reasons `BackgroundCancelled`, `BackgroundTimedOut` and `BackgroundDetached`, and their
   `isBackgroundEnd` and `is…` readers are exported from `@ngocbh/yian`.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a

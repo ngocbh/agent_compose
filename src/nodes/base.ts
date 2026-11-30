@@ -425,12 +425,13 @@ export interface RebuildCaps {
    * the name the model saw, then `loadSkill` when given; `null` when a grant can't be resolved.
    * A grant resolves first in `own`, the node scope as specs (its memories' groups, the flows it
    * grants, its tool modules' tools), then in the tools the run recorded, as the live loop resolves
-   * it.
+   * it. With `backgroundTools`, a recorded tool that declares `background:` shows yian's `wait`.
    */
   readonly toolSpecs: (
     grants: readonly ToolGrant[],
     loadSkill: ToolSpec | null,
     own?: NodeScope<LocalToolSpec>,
+    backgroundTools?: boolean,
   ) => readonly ToolSpec[] | null;
   /**
    * The node scope the tool modules `refs` reach, as specs of the tools the run recorded of them,
@@ -712,12 +713,19 @@ export interface NodeBackground {
   owner(): string;
   /** The run's open background calls on `inbox`, from the records. */
   open(inbox: string): readonly BackgroundCallView[];
+  /** The run's background calls on `inbox` that were open just before the record at `seq`. */
+  openAt(inbox: string, seq: number): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */
   readonly labels: BackgroundLabels;
   /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */
   holdsMessages(inbox: string): boolean;
-  /** Claim the next free label of `stem` for a call of `tool` (the name the model sees) about to move. */
-  claimLabel(stem: string, tool: string): LabelClaim;
+  /**
+   * Claim a label for a call of `tool` (the name the model sees) about to move: `label`, its hook's
+   * or else `stem`, the tool's own (numbered when it ends in no number), unless the run's labels or
+   * its other calls' refuse it, or its hook `failed`, which says why; then a fallback, with one
+   * warning.
+   */
+  claimLabel(label: string, tool: string, stem: string, failed?: string | null): LabelClaim;
   /** Hand this process a call that moved, once its yield committed. */
   adopt(call: AdoptedCall): void;
 }

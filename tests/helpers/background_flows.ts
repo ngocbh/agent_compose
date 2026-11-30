@@ -19,7 +19,8 @@ import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import type { Author } from "../../src/memory/base.ts";
-import type { BackgroundCall } from "../../src/runtime/background.ts";
+import { type BackgroundCall, BackgroundState, openOnInbox, openOnInboxAt } from "../../src/runtime/background.ts";
+import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
   decodeRecord,
@@ -31,9 +32,10 @@ import {
 } from "../../src/runtime/log.ts";
 import { backgroundOf, emptyRunScan, foldRunScan } from "../../src/runtime/run_index.ts";
 import { replayRecords, RunState } from "../../src/runtime/state.ts";
-import { type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
+import { type BackgroundLabels, type BackgroundOptions, DEFAULT_PEOPLE } from "../../src/tools/background.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 import { tool } from "../../src/tools/function_tools.ts";
+import type { BeforeToolCall } from "../../src/tools/gate.ts";
 import { type ToolEntry, ToolSet } from "../../src/tools/registry.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
 import type { ValueRecord } from "../../src/typesys/values.ts";
@@ -81,6 +83,8 @@ export interface SlowToolHow {
   readonly scheduler?: Scheduler;
   /** End each call with `value` as it starts. */
   readonly endsAtOnce?: boolean;
+  /** End each call with `value` once its `ctx.interrupted` aborts. */
+  readonly endsOnInterrupt?: boolean;
   /** What a call that ends on its own returns; `"built"` by default. */
   readonly value?: unknown;
   readonly resumable?: boolean;
@@ -122,6 +126,9 @@ export function slowTool(
     execute: (args, ctx) => {
       calls.push({ args, ctx });
       if (how.endsAtOnce === true) return value;
+      if (how.endsOnInterrupt === true) {
+        return new Promise((resolve) => ctx.interrupted.addEventListener("abort", () => resolve(value), { once: true }));
+      }
       if (how.endsAfterMs !== undefined) {
         if (how.scheduler === undefined) throw new Error("endsAfterMs needs a scheduler");
         return how.scheduler.sleep(how.endsAfterMs).then(() => value);
@@ -278,30 +285,64 @@ export function replayLog(log: string, flow: ComposedFlow, options: { through?: 
   return replayRecords(new RunState(copyGraph(flow.compiled)), records, { growBuilder: buildGrow });
 }
 
-/** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted. */
+/** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted and the labels it holds claimed. */
 export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
+  /** The labels claimed and neither committed nor dropped. */
+  claims(): readonly string[];
 }
 
 /**
- * A stand-in `NodeBackground`: owner `options.owner` (`o1`), no open calls, labels numbered per
- * stem (a dropped claim gives its number back), and an inbox that holds messages unless
- * `options.holds` is false. It keeps each call it adopts.
+ * A stand-in `NodeBackground`: owner `options.owner` (`o1`), an inbox that holds messages unless
+ * `options.holds` is false, and labels claimed by a real owner over a run whose settled calls
+ * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
+ * checked against `options.labels`. It keeps each call it adopts, which joins the open calls, as its
+ * yield joins a run's.
  */
-export function fakeBackground(options: { owner?: string; holds?: boolean } = {}): FakeBackground {
+export function fakeBackground(
+  options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[]; open?: readonly string[] } = {},
+): FakeBackground {
   const adopted: AdoptedCall[] = [];
-  const claims = new Map<string, number>();
+  const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
+  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
+  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000 } };
+  const owner = owners.forLog("/fake/run.jsonl", segment);
+  const run = new BackgroundState();
+  // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
+  const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`, yieldSeq = 0) => {
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const };
+    const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 0 } as const;
+    run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
+  };
+  for (const label of options.used ?? []) sign(label, false);
+  for (const label of options.open ?? []) sign(label, true);
+  const claimed = new Set<string>();
   return {
     adopted,
+    claims: () => [...claimed],
     owner: () => options.owner ?? "o1",
-    open: () => [],
-    labels: { people: DEFAULT_PEOPLE, reserved: {} },
+    open: (inbox) => openOnInbox(run, inbox),
+    openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
+    labels,
     holdsMessages: () => options.holds ?? true,
-    adopt: (call) => void adopted.push(call),
-    claimLabel: (stem) => {
-      const k = (claims.get(stem) ?? 0) + 1;
-      claims.set(stem, k);
-      return { label: `${stem} ${k}`, committed: () => {}, drop: () => void claims.set(stem, k - 1) };
+    adopt: (call) => {
+      adopted.push(call);
+      sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
+    },
+    claimLabel: (label, tool, stem, failed) => {
+      const claim = owner.claimLabel(label, run, tool, stem, labels, failed);
+      claimed.add(claim.label);
+      return {
+        label: claim.label,
+        committed: () => {
+          claimed.delete(claim.label);
+          claim.committed();
+        },
+        drop: () => {
+          claimed.delete(claim.label);
+          claim.drop();
+        },
+      };
     },
   };
 }
@@ -321,8 +362,9 @@ const DIRECT_CONFIG = { provider: "openai", model: "test-model" };
  * A direct loop context, as `tests/nodes/agent_steering.test.ts` builds one: agent `chat` of run
  * `r`, prompted "go", calling `model`, granted `tools` with `background_tools` (unless
  * `backgroundTools` is false), its steer inbox `steerInbox` (else one of `m` with nothing queued),
- * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0). Its steps and
- * events are recorded; `refuseYields` makes recording a yield throw.
+ * `background` as its `NodeBackground`, on `scheduler` (a virtual clock at 0), its tool calls
+ * checked by `beforeToolCall` when given. Its steps and events are recorded; `refuseYields` makes
+ * recording a yield throw.
  */
 export function agentContext(options: {
   model: ScriptedModel;
@@ -330,6 +372,8 @@ export function agentContext(options: {
   background?: NodeBackground;
   backgroundTools?: boolean;
   steerInbox?: SteerInbox;
+  /** The host's check before each tool call. */
+  beforeToolCall?: BeforeToolCall;
   scheduler?: Scheduler;
   refuseYields?: boolean;
   /** Sees each event the agent emits. */
@@ -350,12 +394,13 @@ export function agentContext(options: {
     outputType: null,
     retries: 0,
     maxToolIterations: -1,
-    toolset: new ToolSet(tools).forRun("r"),
+    toolset: new ToolSet(tools).withGate(options.beforeToolCall ?? null).forRun("r"),
     systemPrompt: DEFAULT_SYSTEM,
     skills: [],
     models: serving(options.model),
     sent: () => [],
-    steps: new NodeSteps(1, [], record),
+    // Each step's seq is its `n`.
+    steps: new NodeSteps(1, [], record, [], undefined, false, { seqOf: (n) => n }),
     steerInbox: options.steerInbox ?? steerInbox([]),
     background: options.background,
     backgroundTools: options.backgroundTools ?? true,
@@ -378,18 +423,34 @@ export async function runAgentWith(test: AgentTest) {
   }
 }
 
-/** A steer event a stand-in inbox (`steerInbox`) gets `at` milliseconds in: a text, or a person's action. */
-export type SteerAt = { readonly at: number; readonly text: string } | { readonly at: number; readonly action: true };
+/**
+ * A steer event a stand-in inbox (`steerInbox`) gets `at` milliseconds in: a text, a person's
+ * action, or a host interrupt.
+ */
+export type SteerAt =
+  | { readonly at: number; readonly text: string }
+  | { readonly at: number; readonly action: true }
+  | { readonly at: number; readonly interrupt: true };
+
+/** The seq a stand-in inbox's interrupt (`steerInbox`) reads as recorded at. */
+export const INTERRUPTED_AT = 99;
 
 /**
  * A stand-in steer inbox `m`: each of `events` lands `at` milliseconds in on `scheduler` (at once,
  * queued from the start, when `at` is 0), and `land(text)` lands a text now. An action never counts
- * as a steer.
+ * as a steer. An interrupt aborts the inbox's `interrupt`, recorded at `INTERRUPTED_AT`.
  */
 export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = virtualScheduler(0)): SteerInbox & { land(text: string): void } {
   const queue: { value: string; action: boolean }[] = [];
   const listeners = new Set<() => void>();
+  const interrupt = new AbortController();
+  let by: number | null = null;
   const land = (event: SteerAt) => {
+    if ("interrupt" in event) {
+      by = INTERRUPTED_AT;
+      interrupt.abort();
+      return;
+    }
     queue.push("text" in event ? { value: event.text, action: false } : { value: "(an action)", action: true });
     for (const listener of [...listeners]) listener();
   };
@@ -400,9 +461,9 @@ export function steerInbox(events: readonly SteerAt[], scheduler: Scheduler = vi
   return {
     land: (text) => land({ at: 0, text }),
     inbox: "m",
-    interrupt: new AbortController().signal,
-    interruptedBy: () => null,
-    interruptedSince: () => null,
+    interrupt: interrupt.signal,
+    interruptedBy: () => by,
+    interruptedSince: () => by,
     onSend: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
     queuedBesidesActions: () => queue.some((event) => !event.action),
     read: () => (queue.length === 0 ? null : { n: 0, from: queue.map((_, index) => 100 + index), values: queue.splice(0).map(({ value }) => value) }),

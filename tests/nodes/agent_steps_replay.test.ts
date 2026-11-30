@@ -345,8 +345,8 @@ test("the replay cursor takes the recorded replies in order and finds each resul
   expect(steps.replaying()).toBe(false);
   expect(steps.takeRecorded("chat", D1)).toBeNull();
   expect(steps.priorAttempts("chat", D1)).toBeNull();
-  expect(steps.recordedResult(2, "c1")).toEqual({ output: "one", isError: false, closed: null, n: 3 });
-  expect(steps.recordedResult(6, "c2")).toEqual({ output: "two", isError: false, closed: null, n: 7 });
+  expect(steps.recordedResult(2, "c1")).toEqual({ output: "one", isError: false, closed: null, n: 3, moved: false });
+  expect(steps.recordedResult(6, "c2")).toEqual({ output: "two", isError: false, closed: null, n: 7, moved: false });
   // A result belongs to the reply before it.
   expect(steps.recordedResult(6, "c1")).toBeNull();
   expect(steps.recordedResult(2, "c3")).toBeNull();

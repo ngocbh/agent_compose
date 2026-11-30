@@ -9,7 +9,7 @@
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
  * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), tools/background (label stems, abort reasons), tools/gate
+ * runtime/state (`DeliveryRefused`), tools/background (label rules, abort reasons), tools/gate
  * (`isThenable`), typesys.
  */
 
@@ -18,7 +18,7 @@ import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
-import { BackgroundCancelled, labelStem } from "../tools/background.ts";
+import { BackgroundCancelled, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { eventBytes } from "../typesys/json.ts";
@@ -202,33 +202,56 @@ export class LogOwner {
   }
 
   /**
-   * Claim a label of `stem` for a call of `tool` (the name the model sees) about to move:
-   * `<stem> <k>`, `k` the first number above the run's labels of that stem (`background`'s) that no
-   * open claim of this owner holds. Only the process moving a run writes its yields, so the claim
-   * is exact. A label that reads as another call's (`labelsAlike`) is signed `<tool> <k>` instead,
-   * `k` past each label that reads as it, with a warning in the caller's context. The claim holds
-   * until `committed()` or `drop()`; a dropped number is free again.
+   * Claim a label for a call of `tool` (the name the model sees) about to move: `label` as given
+   * when it ends in a number, else `<label> <k>`, `k` the first number above the run's labels of
+   * that stem (`background`'s) that no open claim of this owner holds. Only the process moving a run
+   * writes its yields, so the claim is exact. A label the run or a claim already holds, one that
+   * reads as another call's (`labelsAlike`), or one `labels` refuse for `tool` (`toolLabelRefusal`)
+   * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
+   * being the tool's own label, which the run checked at its start; `k` is the first number above
+   * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
+   * why it named no label. A fallback warns once, in the caller's context. The claim holds until
+   * `committed()` or `drop()`; a dropped number is free again.
+   *
+   * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
-  claimLabel(stem: string, background: BackgroundState, tool: string): LabelClaim {
-    const labels = [...background.calls.values()].map((call) => call.label);
-    const taken = [...labels, ...this.#claims];
-    /** `base` and its first number above the run's labels that no label holds, or with `apart`, reads as. */
-    const numbered = (base: string, apart: boolean) => {
-      const numbers = labels.filter((label) => labelStem(label) === base).map((label) => Number(label.slice(base.length + 1)));
+  claimLabel(
+    label: string,
+    background: BackgroundState,
+    tool: string,
+    stem: string,
+    labels: BackgroundLabels,
+    failed: string | null = null,
+  ): LabelClaim {
+    const used = [...background.calls.values()].map((call) => call.label);
+    const taken = [...used, ...this.#claims];
+    /** Why no call of `tool` may sign `candidate`, or `null` when it may. */
+    const refusal = (candidate: string): string | null => {
+      if (taken.includes(candidate)) return `a background call's label \`${candidate}\` is already used`;
+      const alike = taken.find((other) => labelsAlike(candidate, other) !== null);
+      if (alike !== undefined) return `a background call's label \`${candidate}\` reads as \`${alike}\`, another call's`;
+      return toolLabelRefusal(candidate, tool, labels);
+    };
+    /** `base` and its first number above the run's labels of that stem that `fits`. */
+    const numbered = (base: string, fits: (candidate: string) => boolean) => {
+      const numbers = used.filter((other) => labelStem(other) === base).map((other) => Number(other.slice(base.length + 1)));
       let k = 1 + Math.max(0, ...numbers);
-      while (taken.some((other) => (apart ? labelsAlike(`${base} ${k}`, other) !== null : other === `${base} ${k}`))) k++;
+      while (!fits(`${base} ${k}`)) k++;
       return `${base} ${k}`;
     };
-    let label = numbered(stem, false);
-    const alike = taken.find((other) => labelsAlike(label, other) !== null);
-    if (alike !== undefined) {
-      const fallback = numbered(tool, true);
-      yianWarn(`a background call's label \`${label}\` reads as \`${alike}\`, another call's, so it is signed \`${fallback}\``);
-      label = fallback;
+    let claimed = labelStem(label) === label ? numbered(label, (candidate) => !taken.includes(candidate)) : label;
+    const why = failed === null ? refusal(claimed) : null;
+    if (failed !== null || why !== null) {
+      // Only finitely many numbers of a base `labels` allow are refused, so the numbering ends.
+      const base = [tool, stem].find((each) => toolLabelRefusal(each, tool, labels) === null);
+      if (base === undefined) throw new YianRangeError(`tool ${reprText(tool)} has no label it may sign a background call with`);
+      const fallback = numbered(base, (candidate) => refusal(candidate) === null);
+      yianWarn(failed === null ? `${why}, so it is signed \`${fallback}\`` : `${failed}, so its call is signed \`${fallback}\``);
+      claimed = fallback;
     }
-    this.#claims.add(label);
-    const release = () => void this.#claims.delete(label);
-    return { label, committed: release, drop: release };
+    this.#claims.add(claimed);
+    const release = () => void this.#claims.delete(claimed);
+    return { label: claimed, committed: release, drop: release };
   }
 
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */

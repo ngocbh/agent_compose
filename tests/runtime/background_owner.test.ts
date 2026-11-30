@@ -264,17 +264,22 @@ function mapWith(labels: readonly string[]): BackgroundState {
   return map;
 }
 
+/** The labels of a run whose host names no one: `the user`, and no reserved stems. */
+const LABELS = { people: ["the user"], reserved: {} };
+
 test("labels are claimed at the yield: concurrent moves get distinct numbers, and a dropped move gives its back", () => {
   const log = owners().owners.forLog(LOG, SEGMENT);
   const map = mapWith(["build 1"]);
-  const a = log.claimLabel("build", map, "build");
-  const b = log.claimLabel("build", map, "build"); // before a's yield commits
+  const a = log.claimLabel("build", map, "build", "build", LABELS);
+  const b = log.claimLabel("build", map, "build", "build", LABELS); // before a's yield commits
   expect([a.label, b.label]).toEqual(["build 2", "build 3"]);
   a.drop();
-  const c = log.claimLabel("build", map, "build");
+  const c = log.claimLabel("build", map, "build", "build", LABELS);
   expect(c.label).toBe("build 2");
   b.committed();
-  expect(log.claimLabel("shell", map, "shell").label).toBe("shell 1");
+  expect(log.claimLabel("shell", map, "shell", "shell", LABELS).label).toBe("shell 1");
+  // A label that ends in a number is claimed as it is.
+  expect(log.claimLabel("shell 7", map, "shell", "shell", LABELS).label).toBe("shell 7");
 });
 
 test("a label that reads as another call's falls back to the tool's name, numbered past it, with a warning", () => {
@@ -283,13 +288,37 @@ test("a label that reads as another call's falls back to the tool's name, number
   const warned: string[] = [];
   const labels = withWarnings(
     (message) => void warned.push(message),
-    () => [log.claimLabel("Build", map, "deploy").label, log.claimLabel("buiӏd", map, "build").label, log.claimLabel("ｂｕｉｌｄ", map, "build").label],
+    () => [
+      log.claimLabel("Build", map, "deploy", "Build", LABELS).label,
+      log.claimLabel("buiӏd", map, "build", "buiӏd", LABELS).label,
+      log.claimLabel("ｂｕｉｌｄ", map, "build", "ｂｕｉｌｄ", LABELS).label,
+    ],
   );
   expect(labels).toEqual(["deploy 1", "build 2", "build 3"]);
   expect(warned).toEqual([
     "a background call's label `Build 1` reads as `build 1`, another call's, so it is signed `deploy 1`",
     "a background call's label `buiӏd 1` reads as `build 1`, another call's, so it is signed `build 2`",
     "a background call's label `ｂｕｉｌｄ 1` reads as `build 1`, another call's, so it is signed `build 3`",
+  ]);
+});
+
+test("a fallback label is checked against the run's people and reserved stems too", () => {
+  const log = owners().owners.forLog(LOG, SEGMENT);
+  const map = mapWith(["build 1"]);
+  const warned: string[] = [];
+  const labels = withWarnings(
+    (message) => void warned.push(message),
+    () => [
+      // `deploy 1` reads as a person, so the fallback numbers past it.
+      log.claimLabel("Build", map, "deploy", "Build", { people: ["Deploy 1"], reserved: {} }).label,
+      // The tool's own name takes a stem kept for another tool, so its declared label signs the fallback.
+      log.claimLabel("build 1", map, "shell", "sh", { people: [], reserved: { shell: ["terminal_run"] } }).label,
+    ],
+  );
+  expect(labels).toEqual(["deploy 2", "sh 1"]);
+  expect(warned).toEqual([
+    "a background call's label `Build 1` reads as `build 1`, another call's, so it is signed `deploy 2`",
+    "a background call's label `build 1` is already used, so it is signed `sh 1`",
   ]);
 });
 

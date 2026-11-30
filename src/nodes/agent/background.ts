@@ -1,54 +1,99 @@
 /**
  * An AGENT's calls in background mode: its tool declares `background:`, the agent sets
  * `background_tools: true`, and the run gives it a `NodeBackground` and a steer inbox that holds
- * `Message`s. Such a call runs in a window of its tool's `wait`. One that ends in it is an
- * ordinary result. One still running when the window ends moves to the background: its yield, a
- * `tool_result` the model reads as "still running", is recorded under a label claimed for it, and
- * the process adopts it, with its end as the agent renders it for the end note.
+ * `Message`s. The model sees yian's `wait` on such a tool, and such a call runs in a window of its
+ * `wait`, past the cap of open calls refused. One that ends in it is an ordinary result. One still
+ * running when the window ends, or when a steer or an interrupt lands, moves to the background:
+ * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
+ * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
+ * for the end note.
  *
- * Knows about: defaults, platform (`Scheduler`), tools (background, context, function tools),
- * nodes/base, and the peer AGENT modules context, flow_tools, live and results.
+ * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
+ * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
-import type { Scheduler } from "../../platform.ts";
-import { isBackgroundEnd, recordedBackground } from "../../tools/background.ts";
+import { type Scheduler, warn } from "../../platform.ts";
+import {
+  isBackgroundEnd,
+  type RecordedBackground,
+  recordedBackground,
+  waitSpec,
+  type YieldInfo,
+} from "../../tools/background.ts";
 import { type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
+import type { JsonObject } from "../../typesys/json.ts";
+import { isRecord } from "../../typesys/values.ts";
 import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
 import { reportedText, toolText } from "./results.ts";
 
+/**
+ * Return `tool`'s recorded background when the model sees yian's `wait` for it: the tool declares
+ * `background:` and the agent sets `background_tools: true`; else `null`.
+ */
+export function shownBackground(ctx: AgentRunContext, tool: FunctionTool): RecordedBackground | null {
+  return ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
+}
+
+/** Return the parameters the model sees for `tool`: its own, with yian's `wait` when `shownBackground` has one. */
+export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
+  const recorded = shownBackground(ctx, tool);
+  return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
+}
+
 /** A call in background mode, as its check plans it. */
 export interface WindowPlan {
   /** Its label's stem: the tool's declared label, else the name the model sees. */
   readonly stem: string;
-  /** How long it runs before it moves, in milliseconds: its tool's recorded wait. */
+  /** How long it runs before it moves, in milliseconds: its `wait`, or its tool's. */
   readonly waitMs: number;
+  /**
+   * Ask its tool's `onYield` hook, with the call's arguments and its context as it runs under
+   * `signal`; `null` for a tool without one.
+   */
+  readonly ask: ((signal: AbortSignal, context: BackgroundContext) => unknown) | null;
+  /** How long its move waits for the hook's answer, in milliseconds. */
+  readonly graceMs: number;
 }
 
 /**
- * Return how call `callId` of `tool`, shown to the model as `visible`, runs in background mode, or
- * `null` when it runs in the foreground: the tool declares no `background:`, the agent doesn't
- * set `background_tools`, or the run gives it no `NodeBackground`, steer inbox, steps or call id,
- * or a steer inbox that can't hold a call's notes.
+ * Return how call `callId` of `tool`, shown to the model as `visible`, runs in background mode
+ * after its `wait` of `waitS` seconds (`readWait`), its tool's hook asked through `ask`, or `null`
+ * when it runs in the foreground: the model saw no `wait` for it (`waitS` is `null`), or the run
+ * gives it no `NodeBackground`, steer inbox, steps or call id, or a steer inbox that can't hold a
+ * call's notes.
  */
 export function windowPlan(
   ctx: AgentRunContext,
   tool: FunctionTool,
   visible: string,
   callId: string | undefined,
+  waitS: number | null,
+  ask: NonNullable<WindowPlan["ask"]>,
 ): WindowPlan | null {
-  // A tool built by an older copy of yian has no `background` field.
-  const declared = tool.background ?? null;
   const { background, steerInbox, steps } = ctx;
-  if (declared === null || ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
+  if (waitS === null || background === undefined || steerInbox === undefined) return null;
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
-  return { stem: declared.label ?? visible, waitMs: recordedBackground(tool, current())!.wait_s * 1000 };
+  const { label, onYield } = tool.background!;
+  const graceMs = current().backgroundYieldGraceSeconds * 1000;
+  return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs };
+}
+
+/**
+ * Return what the model reads for a call in background mode checked with `open` calls open, which
+ * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused; `null` under the cap.
+ */
+export function capRefusal(open: number): string | null {
+  const most = current().backgroundMaxOpen;
+  if (open < most) return null;
+  const calls = most === 1 ? "call" : "calls";
+  return `At most ${most} background ${calls} may be open at once; wait for a note saying one ended before you start another.`;
 }
 
 /**
@@ -78,6 +123,8 @@ export interface WindowedCall {
   readonly startedAt: number;
   /** Aborted once its agent's steer inbox holds a steer, which moves it. */
   readonly steered: AbortSignal;
+  /** Aborted once its agent takes a host interrupt, which moves it too. */
+  readonly interrupted: AbortSignal;
 }
 
 /** What a call in background mode runs through. */
@@ -103,20 +150,29 @@ export class Moved {
 /** What `note` answers until a call can send notes. */
 const NO_NOTES = "a background call can't send notes in this version of yian";
 
+/** What the model reads after "still running" for a call that moved early, by what moved it. */
+const EARLY: Partial<Record<BackgroundMove, string>> = {
+  steer: "A new message came, so it moved early.",
+  interrupt: "The interrupt moved it to the background.",
+};
+
 /**
  * Run `call` in its window: under a signal of its own, which follows `group`'s, with its
  * `ToolContext.background`. Resolve with its value when it ends in the window (a `backgroundEnd`'s
  * `reply`), or reject with what it throws.
  *
- * When the window ends first (at once for a wait of 0), or a steer lands, the call moves: `moved`
- * aborts, a label is claimed, and the yield is written, with nothing awaited between, so the call
- * either ends in its window or moves, once. A steer lands inside its sender's `send`, so its move
- * runs a microtask later, in the window's own async context. Only once the yield is written does
- * the call's signal stop following `group`'s, so a call that didn't move dies with its group. Then
- * the process adopts it, its end rendered by `callEnd`, and this resolves with `Moved`. A call
- * whose signal aborted (a stop, or a sibling's failure) doesn't move. A label claim, an owner id or
- * a yield write that throws gives the label back and stops the window, and this rejects with what
- * it threw, the call still in its group; an adoption that throws aborts the call and rejects too.
+ * When the window ends first (at once for a wait of 0), or a steer or an interrupt lands, the call
+ * moves, never stopped: `moved` aborts, its tool's `onYield` hook is asked for its label and text
+ * for up to the plan's grace, then a label is claimed and the yield is written, with nothing
+ * awaited between. The call either ends in its window or moves, once: one that ends before its
+ * yield is written, the grace included, ends in the foreground. A steer or an interrupt lands
+ * inside its host's call, so its move runs a microtask later, in the window's own async context.
+ * Only once the yield is written does the call's signal stop following `group`'s, so a call that
+ * didn't move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and
+ * this resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) before
+ * its yield doesn't move. A label claim, an owner id or a yield write that throws gives the label
+ * back and stops the window, and this rejects with what it threw, the call still in its group; an
+ * adoption that throws aborts the call and rejects too.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -125,10 +181,19 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
   const moved = new AbortController();
   const timer = new AbortController();
   let progress: string | null = null;
+  let warned = false;
   const context: BackgroundContext = {
     handle: call.handle,
     moved: moved.signal,
-    progress: (text) => void (progress = String(text)),
+    progress: (text) => {
+      const shown = String(text);
+      // The yield records it, and a log holds only well-formed text.
+      if (shown.isWellFormed()) progress = shown;
+      else if (!warned) {
+        warned = true;
+        warn(`tool \`${call.tool}\`'s progress isn't well-formed text, so it is left out`);
+      }
+    },
     note: async () => ({ sent: false, reason: NO_NOTES }),
   };
   let state: "window" | "moving" | "moved" | "over" = "window";
@@ -143,21 +208,22 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       unlink();
       finish();
     };
-    const move = (how: BackgroundMove) => {
-      if (state !== "window" || own.signal.aborted) return;
-      // Before `moved` aborts: a listener of the tool's that steers its own agent moves nothing more.
-      state = "moving";
-      moved.abort();
+    /** Write the yield of a call that moved for `how`, with its hook's `answer` (`hookAnswer`), and hand it over. */
+    const commit = (how: BackgroundMove, answer: YieldInfo | string | null) => {
       const { background } = ports;
+      const failed = typeof answer === "string" ? answer : null;
+      const given = typeof answer === "string" ? null : answer;
       let claim: LabelClaim | null = null;
       let fields: YieldFields;
       let text: string;
       try {
-        claim = background.claimLabel(call.plan.stem, call.tool);
+        // A hook that failed leaves the label to the tool's name, and the claim warns of it.
+        const label = failed === null ? (given?.label ?? call.plan.stem) : call.tool;
+        claim = background.claimLabel(label, call.tool, call.plan.stem, failed);
         const { handle, inbox, tool } = call;
         fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
         const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
-        text = yieldText(fields, seconds, progress, how === "steer" ? "A new message came, so it moved early." : null);
+        text = yieldText(fields, seconds, given?.text ?? progress, EARLY[how] ?? null);
         ports.write(text, fields);
       } catch (error) {
         // The call never moved, so it stays in its group, whose failure this is.
@@ -181,6 +247,18 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       }
       resolve(new Moved(text));
     };
+    const move = (how: BackgroundMove) => {
+      if (state !== "window" || own.signal.aborted) return;
+      // Before `moved` aborts: a listener of the tool's that steers its own agent moves nothing more.
+      state = "moving";
+      moved.abort();
+      const { ask, graceMs } = call.plan;
+      if (ask === null) return commit(how, null);
+      void hookAnswer(() => ask(own.signal, context), call.tool, ports.scheduler, graceMs, timer.signal).then((answer) => {
+        // A call that ended meanwhile ended in the foreground; one whose group stopped or failed ends with it.
+        if (state === "moving" && !own.signal.aborted) commit(how, answer);
+      });
+    };
     let running: Promise<unknown>;
     try {
       running = ports.invoke(own.signal, context);
@@ -190,21 +268,67 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
     running.then(
       (value) => {
         if (state === "moved") end({ value });
-        else if (state === "window") over(() => resolve(isBackgroundEnd(value) ? value.reply : value));
+        else if (state !== "over") over(() => resolve(isBackgroundEnd(value) ? value.reply : value));
       },
       (error) => {
         if (state === "moved") end({ error });
-        else if (state === "window") over(() => reject(error));
+        else if (state !== "over") over(() => reject(error));
       },
     );
-    // A wait of 0, or a steer queued as the call starts, moves it before the tool's first await.
+    // A wait of 0, or an interrupt or a steer pending as the call starts, moves it before the
+    // tool's first await.
     if (call.plan.waitMs === 0) move("at_once");
+    else if (call.interrupted.aborted) move("interrupt");
     else if (call.steered.aborted) move("steer");
     else {
-      call.steered.addEventListener("abort", () => queueMicrotask(() => inWindow(() => move("steer"))), { once: true });
+      for (const [signal, how] of [[call.interrupted, "interrupt"], [call.steered, "steer"]] as const) {
+        signal.addEventListener("abort", () => queueMicrotask(() => inWindow(() => move(how))), { once: true });
+      }
       ports.scheduler.sleep(call.plan.waitMs, timer.signal).then(() => move("window"), () => {});
     }
   });
+}
+
+/**
+ * Ask a tool's `onYield` hook (`ask`) for its moving call's label and text, for up to `graceMs` on
+ * `scheduler` and until `stop` aborts. Resolve with what it gives, or with why it gave nothing
+ * usable: it threw or rejected, answered late, or gave anything but `{label?, text?}`, each
+ * well-formed text, the label not empty. Never rejects.
+ */
+async function hookAnswer(
+  ask: () => unknown,
+  tool: string,
+  scheduler: Scheduler,
+  graceMs: number,
+  stop: AbortSignal,
+): Promise<YieldInfo | string> {
+  const hook = `tool \`${tool}\`'s onYield`;
+  const late = Symbol("late");
+  try {
+    const answer = await Promise.race([Promise.resolve(ask()), scheduler.sleep(graceMs, stop).then(() => late)]);
+    if (answer === late) return `${hook} gave no answer within ${graceMs / 1000} s`;
+    return yieldInfo(answer) ?? `${hook} must give {label?, text?}, each well-formed text`;
+  } catch (error) {
+    let why: string;
+    try {
+      why = error instanceof Error ? error.message : String(error);
+    } catch {
+      why = typeof error;
+    }
+    return `${hook} failed (${why})`;
+  }
+}
+
+/** Return `value` as a hook's answer, `undefined` as an empty one; `null` when it is neither. */
+function yieldInfo(value: unknown): YieldInfo | null {
+  if (value === undefined) return {};
+  if (!isRecord(value) || Object.keys(value).some((key) => key !== "label" && key !== "text")) return null;
+  const { label, text } = value;
+  // The yield records both, and a log holds only well-formed text.
+  const fits = (given: unknown): given is string | undefined =>
+    given === undefined || (typeof given === "string" && given.isWellFormed());
+  if (!fits(label) || label === "" || !fits(text)) return null;
+  return { ...(label === undefined ? {} : { label }), ...(text === undefined ? {} : { text }) };
 }
 
 /** How a call ended: its value, or what it threw. */
@@ -232,11 +356,11 @@ export function callEnd(tool: string, outcome: Outcome): CallEnd {
 
 /**
  * The text the model reads for a call that moved: yian's fixed text, why it moved early when it
- * did, then the call's last progress.
+ * did, then its hook's text, else the call's last progress.
  */
-function yieldText(fields: YieldFields, seconds: number, progress: string | null, why: string | null): string {
+function yieldText(fields: YieldFields, seconds: number, shown: string | null, why: string | null): string {
   const fixed =
     `Still running in the background as \`${fields.label}\` (handle \`${fields.handle}\`, ${seconds} s so far). ` +
     `You'll be told when it ends; don't poll it.${why === null ? "" : ` ${why}`}`;
-  return progress === null || progress === "" ? fixed : `${fixed}\n\n${progress}`;
+  return shown === null || shown === "" ? fixed : `${fixed}\n\n${shown}`;
 }

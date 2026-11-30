@@ -13,6 +13,7 @@ import {
   isBackgroundDetached,
   isBackgroundEnd,
   isBackgroundTimedOut,
+  readWait,
   recordedBackground,
 } from "../../src/tools/background.ts";
 import { tool } from "../../src/tools/function_tools.ts";
@@ -95,4 +96,29 @@ test("the root entry exports the background tool API", async () => {
   const readers = [root.isBackgroundCancelled, root.isBackgroundTimedOut, root.isBackgroundDetached];
   expect(readers.map((reader) => reader(new root.BackgroundCancelled("model")))).toEqual([true, false, false]);
   expect(root.isBackgroundEnd(root.backgroundEnd({ reply: "r", note: "n" }))).toBe(true);
+});
+
+test("yian's wait is read from a call's arguments: absent, a number or an int of 0 or more, clamped; anything else is the call's error", () => {
+  const recorded = { wait_s: 5, max_wait_s: 60, time_limit_s: null, label: null, on_yield: false };
+  expect(readWait({ target: "a" }, recorded)).toEqual({ waitS: 5, args: { target: "a" } });
+  expect(readWait({ target: "a", wait: 2.5 }, recorded)).toEqual({ waitS: 2.5, args: { target: "a" } });
+  expect(readWait({ wait: 999 }, recorded)).toEqual({ waitS: 60, args: {} });
+  expect(readWait({ wait: 7n }, recorded)).toEqual({ waitS: 7, args: {} }); // an int token, as JSON reads it
+  expect(readWait({ wait: 10n ** 400n }, recorded)).toEqual({ waitS: 60, args: {} });
+  const zero = readWait({ wait: -0 }, recorded);
+  expect("waitS" in zero && Object.is(zero.waitS, 0)).toBe(true);
+  for (const wait of [Number.NaN, Number.POSITIVE_INFINITY, -1, -1n, "5", null, true, [1], { s: 1 }]) {
+    expect(readWait({ wait }, recorded)).toEqual({ error: "`wait` must be seconds, 0 or more" });
+  }
+});
+
+test("a tool that declares background may not require its own wait: yian gives the model one", () => {
+  const parameters = { type: "object", properties: { wait: { type: "integer" } }, required: ["wait"] };
+  const execute = () => "built";
+  expect(() => tool({ name: "build", description: "Build.", parameters, background: { wait: 0 }, execute })).toThrow(
+    new TypeError("FunctionTool 'build' declares background, so its parameters can't require wait: yian gives the model its own"),
+  );
+  expect(tool({ name: "build", description: "Build.", parameters, execute }).background).toBeNull();
+  const optional = { ...parameters, required: [] };
+  expect(tool({ name: "build", description: "Build.", parameters: optional, background: { wait: 0 }, execute }).background).not.toBeNull();
 });

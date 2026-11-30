@@ -46,9 +46,10 @@
  * closers, and the loop writes `interrupted {by}` and returns `Interrupted`. An interrupt never
  * aborts a running tool call's signal: it aborts the call's own `ToolContext.interrupted`, and the
  * loop honors it once the call returns, its result recorded as usual. A steer queued while a call
- * runs, or before it started, aborts the call's own `ToolContext.steered`; a call in background
- * mode moves to the background instead (`background.ts`), and its `ToolContext.steered` never
- * aborts. In the chat loop, a steer queued when the model gives its final answer gets one more
+ * runs, or before it started, aborts the call's own `ToolContext.steered`. A call in background
+ * mode moves to the background on either instead (`background.ts`), so the loop honors an
+ * interrupt once its yield is written, and its `ToolContext.interrupted` and `steered` never
+ * abort. In the chat loop, a steer queued when the model gives its final answer gets one more
  * model call, within `maxToolIterations`; a structured agent without tools or skills reads its
  * steers once, before its single call.
  *
@@ -74,6 +75,7 @@ import {
 import { realScheduler, warn } from "../../platform.ts";
 import { type Skill, SkillError } from "../../skills/catalog.ts";
 import { invokeLoadSkill, LOAD_SKILL, loadSkillTool } from "../../skills/tool.ts";
+import { readWait } from "../../tools/background.ts";
 import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
@@ -112,7 +114,16 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import {
+  capRefusal,
+  link,
+  Moved,
+  shownBackground,
+  shownParameters,
+  type WindowPlan,
+  windowed,
+  windowPlan,
+} from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -265,13 +276,18 @@ export async function runAgent(ctx: AgentRunContext): Promise<Output | Pending |
   const specOf = (each: GrantedTool) => {
     const tool = toolset.resolve([{ group: each.group, name: each.tool }])[0]!;
     const { name, description } = tool;
-    return new ToolSpec({ name, description, parameters: tool.parametersJsonSchema });
+    return new ToolSpec({ name, description, parameters: shownParameters(ctx, tool) });
   };
   const bound = requestToolSpecs(granted, specOf, skills.size > 0 ? loadSkillTool() : null)!;
   // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.
   const resumable = new Set(
     granted
       .filter((each) => toolset.resolve([{ group: each.group, name: each.tool }])[0]!.resumable === true)
+      .map((each) => each.visible),
+  );
+  const backgrounds = new Set(
+    granted
+      .filter((each) => shownBackground(ctx, toolset.resolve([{ group: each.group, name: each.tool }])[0]!) !== null)
       .map((each) => each.visible),
   );
   let iterations = 0;
@@ -344,7 +360,8 @@ export async function runAgent(ctx: AgentRunContext): Promise<Output | Pending |
 
     const pended = new Map<number, string>();
     const turn: ToolTurn = {
-      ctx, toolset, granted, resumable, skills, live, n, steps, messages, calls, interrupt, pended, waitingFrom: null,
+      ctx, toolset, granted, resumable, backgrounds, skills, live, n, steps, messages, calls, interrupt, pended, waitingFrom: null,
+      capped: new Set(), moved: new Set(), ended: new Set(), unsafe: new Set(),
     };
     if (capped || iterations === ctx.maxToolIterations) {
       // The model reads why its calls didn't run, then gives its answer.
@@ -579,6 +596,15 @@ interface ToolTurn {
   readonly granted: readonly GrantedTool[];
   /** The names the model sees of the granted tools that are resumable. */
   readonly resumable: ReadonlySet<string>;
+  /** The names the model sees of the granted tools it sees yian's `wait` for (`shownBackground`). */
+  readonly backgrounds: ReadonlySet<string>;
+  /** The calls this start refused at the cap, by index. */
+  readonly capped: Set<number>;
+  /** The calls this start saw move to the background, and end without moving, by index. */
+  readonly moved: Set<number>;
+  readonly ended: Set<number>;
+  /** The calls this start's checks planned to run alone, by index. */
+  readonly unsafe: Set<number>;
   readonly skills: ReadonlyMap<string, Skill>;
   readonly live: LiveSinks | null;
   /** The `n` of the reply's `model_call` step, which each call's idempotency key and brackets hold. */
@@ -611,6 +637,8 @@ type ToolOutcome = CallText | { readonly error: unknown } | { readonly pending: 
 interface CallText {
   readonly content: string;
   readonly reported: boolean;
+  /** Set for a call that moved to the background, whose text is its yield's. */
+  readonly moved?: true;
 }
 
 /** One started call of a group and how it ended. */
@@ -648,9 +676,9 @@ interface PlannedCall {
   /** 1, or more for a call a crash or a stop cut off after its reply, which a resume sends again. */
   readonly attempt: number;
   /**
-   * The call's own interrupt, which its tool reads as `ToolContext.interrupted`: made when the call
-   * is planned, and aborted by the agent's interrupt from before the host is asked about it until
-   * it settles.
+   * The call's own interrupt, which its tool reads as `ToolContext.interrupted`, but for a call in
+   * background mode, whose move it starts instead: made when the call is planned, and aborted by
+   * the agent's interrupt from before the host is asked about it until it settles.
    */
   readonly interrupted: AbortController;
   /**
@@ -664,6 +692,8 @@ interface PlannedCall {
   readonly window: WindowPlan | null;
   /** Run the call under `signal`, with `background` as its `ToolContext.background`. */
   readonly invoke: (signal: AbortSignal, background?: BackgroundContext | null) => Promise<unknown>;
+  /** What the model reads for a call in background mode refused at the cap (`capRefusal`). */
+  readonly capped?: string;
 }
 
 /** What a call the hook is asked about acts on, as its tool says, and what it reads when that fails. */
@@ -711,7 +741,7 @@ async function runToolCalls(
     checkNodeStopped(turn);
     // After the stop; nothing of `group` has started yet, so it is skipped whole.
     if (turn.interrupt?.aborted) return skipFrom(turn, group[0]?.index ?? index);
-    const check = await checkCall(turn, call, index, attemptSince);
+    const check = await checkCall(turn, call, index, attemptSince, "fresh");
     if ("error" in check) {
       const before = await runGroup(turn, group);
       return before === "ran" ? await failCall(turn, call, index, check.error) : before === "skipped";
@@ -1073,7 +1103,7 @@ async function runReleased(turn: ToolTurn, holds: ReplyHolds): Promise<ReadonlyM
   for (const [index, released] of members) {
     const call = turn.calls[index]!;
     if (!fresh(released) && !turn.resumable.has(call.name)) continue;
-    checks.set(index, await checkCall(turn, call, index, released));
+    checks.set(index, await checkCall(turn, call, index, released, "released"));
   }
   // A stop wins first, then the interrupt is read; nothing awaits from here to the starts but a
   // fault, which starts nothing.
@@ -1235,13 +1265,18 @@ function skipCall(turn: ToolTurn, call: ToolCallPart, index: number): string {
  * Check one call before it may start: that its arguments parsed, its grant, then its arguments and
  * whether it is safe to run beside others. A check the stop cut short throws the stop's reason.
  * The model's mistakes plan a call refused before its tool (`refused`), whose error result the
- * model reads: arguments that didn't parse, a name it wasn't granted, a bad `ask_user` timeout,
- * and arguments the schema or the validator refuses (the check's message, or the message of a
- * `ReportedToolError` the validator threw).
+ * model reads: arguments that didn't parse, a name it wasn't granted, a bad `ask_user` timeout or
+ * `wait` (`readWait`), and arguments the schema or the validator refuses (the check's message, or
+ * the message of a `ReportedToolError` the validator threw). So is a call in background mode once
+ * `YIAN_BACKGROUND_MAX_OPEN` calls are open (`openAtCheck`), unless the host released it: it
+ * passed the cap at its first check. It joins the calls before it, whose group writes its refusal
+ * before any of them starts (`runGroup`).
  *
  * @param attemptSince The step after which the call became runnable (the answer or release of a
  *   hold it waited for, or its own release), whose evaluations since are its attempt
  *   (`NodeSteps.evaluationsSince`); `null` for a call runnable since its reply.
+ * @param mode `fresh` for the call's first check, `released` for a call the host released after
+ *   holding it at its first, `again` for a check made again after a crash or a stop.
  * @returns The planned call, or the error of a check that failed otherwise (a validator that threw).
  */
 async function checkCall(
@@ -1249,6 +1284,21 @@ async function checkCall(
   call: ToolCallPart,
   index: number,
   attemptSince: number | null = null,
+  mode: "fresh" | "released" | "again" = "again",
+): Promise<CallCheck> {
+  const check = await planCall(turn, call, index, attemptSince, mode);
+  // A later call's check made again reads where the reply's groups began (`openAtCheck`).
+  if ("error" in check || !check.safe) turn.unsafe.add(index);
+  return check;
+}
+
+/** Plan call `index` of the turn's reply, as `checkCall` describes. */
+async function planCall(
+  turn: ToolTurn,
+  call: ToolCallPart,
+  index: number,
+  attemptSince: number | null,
+  mode: "fresh" | "released" | "again",
 ): Promise<CallCheck> {
   const { ctx, toolset, skills } = turn;
   const args = call.arguments;
@@ -1279,6 +1329,11 @@ async function checkCall(
   // A tool that must never run unchecked doesn't run without the hook, whatever its arguments.
   if (refusal !== null && toolset.gate === null) return refused(call, index, new ReportedToolError(refusal), true);
   const resumable = turn.resumable.has(call.name);
+  // The model saw yian's `wait` for the tool: it is checked, and the tool never gets it.
+  const shown = shownBackground(ctx, resolved);
+  const read = shown === null ? null : readWait(args, shown);
+  if (read !== null && "error" in read) return refused(call, index, new ReportedToolError(read.error), true);
+  const given = read?.args ?? args;
   // An ask's deadline is fixed before its handler runs, which gets it; the pending step records it.
   let deadline: string | null = null;
   if (call.name === ASK_USER && typeof args["timeout"] === "string") {
@@ -1289,7 +1344,7 @@ async function checkCall(
       return refused(call, index, new ReportedToolError(`ask_user timeout: ${error.message}`), resumable);
     }
   }
-  const inputs = deadline === null ? args : { ...args, deadline };
+  const inputs = deadline === null ? given : { ...given, deadline };
   try {
     // The schema check first, on its own: it reads only the model's arguments, so its failure is
     // the model's to read. The tool was resolved when the request was built, so it is there.
@@ -1327,9 +1382,23 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  const window = windowPlan(ctx, resolved, call.name, callId);
-  // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
-  const signals = { interrupted: interrupted.signal, steered: window === null ? steered.signal : new AbortController().signal };
+  // A steer or an interrupt moves a call in background mode instead of stopping it, so its tool's
+  // signals for them never abort; `ask`, its `onYield`, reads them only once the call moves.
+  let signals = { interrupted: interrupted.signal, steered: steered.signal };
+  const ask = (signal: AbortSignal, background: BackgroundContext) =>
+    toolset.askYield(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
+  const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null, ask);
+  // Before the hook is asked about it, and the same on a check made again after a crash.
+  const capped = window === null || mode === "released" ? null : capRefusal(openAtCheck(turn, index, mode === "fresh"));
+  if (capped !== null) {
+    turn.capped.add(index);
+    const { planned } = refused(call, index, new ReportedToolError(capped), true) as { readonly planned: PlannedCall };
+    return { planned: { ...planned, capped }, safe: true };
+  }
+  if (window !== null) {
+    const never = new AbortController().signal;
+    signals = { interrupted: never, steered: never };
+  }
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
     toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
@@ -1343,6 +1412,31 @@ async function checkCall(
   const gate = { source, target, attempt };
   const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
   return { planned, safe: toolset.isConcurrencySafe(checked) };
+}
+
+/**
+ * Return how many background calls are open for call `index` of the turn's reply at its check, so
+ * that a check made again after a crash counts as the first did: other replies' calls open on the
+ * agent's steer inbox at the reply's `model_call` step, and the reply's earlier calls of tools it
+ * may move that moved or are in the call's own group, which hasn't run. A first check (`fresh`)
+ * reads this start's results. One made again reads an earlier start's, and counts a call without
+ * one unless a call from it to this one ran alone (`ToolTurn.unsafe`), so ran before the first
+ * check: a cut before a refusal comes before its group starts. A call of an earlier group whose
+ * result the crash lost counts only once it moves again.
+ */
+function openAtCheck(turn: ToolTurn, index: number, fresh: boolean): number {
+  const { background, steerInbox, steps } = turn.ctx;
+  const others = background!.openAt(steerInbox!.inbox, steps!.seqOf(turn.n)).length;
+  const counts = (call: ToolCallPart, at: number) => {
+    if (!turn.backgrounds.has(call.name) || turn.capped.has(at)) return false;
+    const recorded = turn.steps.recordedResult(turn.n, call.id);
+    if (recorded !== null) return recorded.moved;
+    if (turn.moved.has(at)) return true;
+    if (fresh) return !turn.ended.has(at);
+    for (let each = at; each < index; each++) if (turn.unsafe.has(each)) return false;
+    return true;
+  };
+  return others + turn.calls.slice(0, index).filter(counts).length;
 }
 
 /**
@@ -1462,8 +1556,12 @@ async function runGroup(
   // asked to let it run again once the agent holds one.
   let end = interruptible || asking.length > 0 ? caught(turn, group, interruptible) : null;
   if (end !== null) return end;
+  // Before any call of the group starts, so a check made again after a crash finds the group's
+  // other calls as the first check did.
+  const capped = new Map(group.flatMap((planned) => (planned.capped === undefined ? [] : [[planned, planned.capped] as const])));
+  for (const [planned, text] of capped) refuse(turn, planned, text);
   const unlinks = new Map(group.map((planned) => [planned, linkCall(turn, planned)]));
-  let refusals: ReadonlyMap<PlannedCall, string> = NO_RULINGS;
+  let refusals: ReadonlyMap<PlannedCall, string> = capped;
   let notes: ReadonlyMap<PlannedCall, string> = NO_RULINGS;
   let holds: ReadonlySet<AskedCall> = NO_HOLDS;
   /** Whether `planned` is held. */
@@ -1487,7 +1585,7 @@ async function runGroup(
     const { call, index, callId, deadline } = planned;
     const note = notes.get(planned) ?? null;
     // A moved call's yield is written already.
-    if (value instanceof Moved) return { content: value.text, reported: false };
+    if (value instanceof Moved) return { content: value.text, reported: false, moved: true };
     try {
       // A flow call pends without a host: the run grows the flow's scope and answers it, so it
       // needs no durable log.
@@ -1540,9 +1638,11 @@ async function runGroup(
       if (wait !== null) await wait;
       // From here to the starts nothing awaits, so no stop or interrupt lands between the last
       // check and a start.
-      end = caught(turn, group, interruptible);
+      end = caught(turn, group, interruptible, capped);
       if (end !== null) return end;
-      ({ refusals, notes, holds } = decide(turn, asking, answers));
+      const ruled = decide(turn, asking, answers);
+      ({ notes, holds } = ruled);
+      refusals = new Map([...capped, ...ruled.refusals]);
       if (holds.size > 0 && turn.ctx.steps?.durable !== true) {
         const name = reprText([...holds][0]!.call.name);
         throw new AgentLoopError(
@@ -1556,7 +1656,7 @@ async function runGroup(
         return interruptGroup(turn, group, false);
       }
       for (const planned of group) {
-        const text = refusals.get(planned);
+        const text = ruled.refusals.get(planned);
         if (text !== undefined) refuse(turn, planned, text);
         else if (isAsked(planned) && holds.has(planned)) {
           hold(turn, planned, asking.find((each) => each.planned === planned)!.call.target, groupEnd);
@@ -1600,10 +1700,12 @@ async function runGroup(
           if (started && isReportedToolError(error)) return settle(planned, startedAt, error, true);
           // A tool that passed its interrupt or its steer signal on (to a timer, `fetch`, `spawn`)
           // rejects with its abort: the user's act, which the model reads, not the tool's failure.
-          if (started && abortOf(planned.interrupted.signal, error)) {
+          // A call in background mode never gets either signal.
+          const foreground = started && planned.window === null;
+          if (foreground && abortOf(planned.interrupted.signal, error)) {
             return settle(planned, startedAt, new ReportedToolError(TOOL_INTERRUPTED_OUTCOME), true);
           }
-          if (started && abortOf(planned.steered.signal, error)) {
+          if (foreground && abortOf(planned.steered.signal, error)) {
             return settle(planned, startedAt, new ReportedToolError(TOOL_STEERED_OUTCOME), true);
           }
           fail(error);
@@ -1627,6 +1729,7 @@ async function runGroup(
       const outcome = refusal === undefined ? outcomes.get(planned)! : { content: refusal, reported: true };
       // Neither has a pended call. No outcome is an error: a failure was thrown above.
       if (!("content" in outcome)) continue;
+      (outcome.moved === true ? turn.moved : turn.ended).add(planned.index);
       if (texts === null) pushToolMessage(turn, planned.call, outcome.content, outcome.reported);
       else texts.set(planned.index, outcome);
     }
@@ -1913,12 +2016,13 @@ async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
 /** Run `planned`, a call in background mode that started at `startedAt`, in its window under `group` (`windowed`). */
 function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, group: AbortSignal): Promise<unknown> {
   const { ctx } = turn;
-  const { window: plan, callId: handle, call, steered, invoke } = planned;
+  const { window: plan, callId: handle, call, steered, interrupted, invoke } = planned;
   const write = (output: string, background: YieldFields) => {
     turn.steps.toolResult({ callId: call.id, startedAt, output, isError: false, background }, { settled: true });
   };
   const inbox = ctx.steerInbox!.inbox;
-  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, steered: steered.signal };
+  const signals = { steered: steered.signal, interrupted: interrupted.signal };
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, ...signals };
   return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 

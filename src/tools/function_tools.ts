@@ -15,7 +15,7 @@ import { checkJsonValue, MessageFormatError } from "../llm/messages.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
-import { type BackgroundOptions, checkBackgroundOptions, type ToolBackground } from "./background.ts";
+import { type BackgroundOptions, checkBackgroundOptions, type ToolBackground, WAIT_ARGUMENT } from "./background.ts";
 import type { ToolContext } from "./context.ts";
 import { ReportedToolError } from "./errors.ts";
 import { checkGateText } from "./gate.ts";
@@ -89,8 +89,8 @@ export interface ToolOptions<
  *   `outputJsonSchema` is not a plain object or not JSON, `parametersValidator` or
  *   `outputValidator` is not a Standard Schema v1 validator, `execute` is not a function,
  *   `isConcurrencySafe` or `gateTarget` is neither a function nor `null`, `resumable` is not a
- *   boolean, `refuseUngated` is neither a string nor `null`, or `background` is not an object of
- *   known options with fields of the right types.
+ *   boolean, `refuseUngated` is neither a string nor `null`, `background` is not an object of
+ *   known options with fields of the right types, or is given with parameters that require `wait`.
  * @throws {RangeError} `name` is empty, `parametersJsonSchema`'s `type` is not `"object"`,
  *   `refuseUngated` is empty, has a lone surrogate or is over `GATE_TEXT_MAX_BYTES`, or a
  *   `background` field is out of range (`checkBackgroundOptions`).
@@ -225,6 +225,11 @@ export class FunctionTool {
     }
     if (refuseUngated !== undefined && refuseUngated !== null) checkGateText(refuseUngated, `${prefix} refuseUngated`);
     const background = checkBackgroundOptions(options.background, prefix);
+    const required = schema["required"];
+    // Under `background_tools: true` the model sees yian's `wait` in place of the tool's.
+    if (background !== null && Array.isArray(required) && required.includes(WAIT_ARGUMENT)) {
+      throw new YianTypeError(`${prefix} declares background, so its parameters can't require wait: yian gives the model its own`);
+    }
     this.name = name;
     this.description = description;
     this.parametersJsonSchema = schema;

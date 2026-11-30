@@ -12,7 +12,7 @@ import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
-import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
+import { applyBackgroundRecord, BackgroundState, openOnInbox, openOnInboxAt, settleAtEnd } from "../../src/runtime/background.ts";
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { prepareDelivery } from "../../src/runtime/engine.ts";
 import { type BackgroundSend, NodeStepRecord, PoolCommitRecord, readRunLog, type RecordEnvelope } from "../../src/runtime/log.ts";
@@ -445,4 +445,20 @@ test("an Inbox(Message) or Inbox(Any) holds a background call's notes; an Inbox(
     const state = new RunState(copyGraph(flow.compiled));
     expect([inboxHoldsMessages(state, "m"), inboxHoldsMessages(state, "other")]).toEqual([holds, false]);
   }
+});
+
+test("the calls open just before a seq: yielded before it, and settled after it or not at all", () => {
+  const map = new BackgroundState();
+  const call = (handle: string, yieldSeq: number, settledAt: number | null, inbox = "m") => {
+    const settled = settledAt === null ? { state: "open", outcome: null, delivered: null } : { state: "settled", outcome: "done", delivered: "note" };
+    const facts = { handle, inbox, tool: "build", label: handle, node: "chat", owner: "o1", startedAt: 0, yieldSeq, moved: "window" };
+    map.calls.set(handle, { ...facts, ...settled, settledAt } as never);
+  };
+  call("before, still open", 3, null);
+  call("before, settled after", 4, 12);
+  call("settled before", 5, 8);
+  call("after", 11, null);
+  call("another inbox", 3, null, "q");
+  expect(openOnInboxAt(map, "m", 10).map((each) => each.handle)).toEqual(["before, still open", "before, settled after"]);
+  expect(openOnInbox(map, "m").map((each) => each.handle)).toEqual(["before, still open", "after"]);
 });

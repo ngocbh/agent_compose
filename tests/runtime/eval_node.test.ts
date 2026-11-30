@@ -548,6 +548,7 @@ describe("the background capability", () => {
     const given: NodeBackground = {
       owner: () => "o1",
       open: () => [],
+      openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
@@ -562,7 +563,7 @@ describe("the background capability", () => {
     const { given, calls } = background();
     class Mover extends SteerReaderProbe {
       override forward(inputs: Record<string, unknown>, caps: NodeCaps): NodeResult {
-        caps.background!.claimLabel("build", "build");
+        caps.background!.claimLabel("build", "build", "build");
         caps.background!.adopt(CALL);
         return super.forward(inputs, caps);
       }
@@ -570,7 +571,7 @@ describe("the background capability", () => {
     await drive(new Mover("chat", seen), { background: given });
     expect(calls).toEqual(["claim build", "adopt r/chat/1/0"]);
     const kept = seen.get("chat")!.background!;
-    for (const late of [() => kept.claimLabel("build", "build"), () => kept.adopt(CALL)]) {
+    for (const late of [() => kept.claimLabel("build", "build", "build"), () => kept.adopt(CALL)]) {
       const error = thrown(late);
       expect(error).toBeInstanceOf(CapabilityFault);
       expect((error as CapabilityFault).original).toEqual(new Error("background capability is closed"));
@@ -586,7 +587,7 @@ describe("the background capability", () => {
       class Catcher extends SteerReaderProbe {
         override forward(inputs: Record<string, unknown>, caps: NodeCaps): NodeResult {
           try {
-            if (reach === "claimLabel") caps.background!.claimLabel("build", "build");
+            if (reach === "claimLabel") caps.background!.claimLabel("build", "build", "build");
             else caps.background!.adopt(CALL);
           } catch {
             // The node hides the fault; the evaluator still sees it.

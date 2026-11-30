@@ -1,7 +1,7 @@
 /**
  * Background tool calls: what a tool declares to let an agent's call to it keep running after
- * the model's turn moves on, the form a run records, the two texts a tool may end with, and the
- * reasons a moved call's signal aborts with.
+ * the model's turn moves on, the form a run records, the `wait` argument yian gives the model, the
+ * two texts a tool may end with, and the reasons a moved call's signal aborts with.
  *
  * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
  * and diagnostics.
@@ -11,6 +11,7 @@ import type { Defaults } from "../defaults.ts";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
 import { labelRefusal, labelsAlike } from "../labels.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
+import type { JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
 import type { ToolContext } from "./context.ts";
 import type { FunctionTool } from "./function_tools.ts";
@@ -164,6 +165,58 @@ export function recordedBackground(tool: FunctionTool, defaults: Defaults): Reco
     label: background.label,
     on_yield: background.onYield !== null,
   };
+}
+
+/** The argument yian gives each background tool under `background_tools: true`: how long a call waits before it moves. */
+export const WAIT_ARGUMENT = "wait";
+
+/**
+ * Return a copy of `parameters`, a tool's JSON Schema, that holds yian's `wait`, described by the
+ * tool's `recorded` background, in place of a `wait` the tool declares, and doesn't require it:
+ * the schema the model sees under `background_tools: true`.
+ */
+export function waitSpec(parameters: Readonly<JsonObject>, recorded: RecordedBackground): JsonObject {
+  const { wait_s: wait, max_wait_s: most } = recorded;
+  const spec = {
+    type: "number",
+    minimum: 0,
+    maximum: most,
+    description: `Seconds to wait before moving to the background (default ${wait}, at most ${most}); 0 runs it in the background at once.`,
+  };
+  const properties = isRecord(parameters["properties"]) ? parameters["properties"] : {};
+  const required = parameters["required"];
+  return {
+    ...parameters,
+    properties: { ...properties, [WAIT_ARGUMENT]: spec },
+    ...(Array.isArray(required) ? { required: required.filter((name) => name !== WAIT_ARGUMENT) } : {}),
+  };
+}
+
+/** What the model reads for a call whose `wait` isn't seconds. */
+const WAIT_ERROR = `\`${WAIT_ARGUMENT}\` must be seconds, 0 or more`;
+
+/**
+ * Read yian's `wait` off a call's arguments `args`, for a tool whose recorded background is
+ * `recorded`: when absent, the tool's `wait_s`; a finite number or an int of 0 or more, clamped to
+ * `max_wait_s`; anything else is the call's error. The tool gets the other arguments.
+ *
+ * @returns The seconds the call runs before it moves and the arguments without `wait`, or the
+ *   error the model reads.
+ */
+export function readWait(
+  args: Readonly<Record<string, unknown>>,
+  recorded: RecordedBackground,
+): { readonly waitS: number; readonly args: Record<string, unknown> } | { readonly error: string } {
+  const { [WAIT_ARGUMENT]: given, ...rest } = args;
+  if (!Object.hasOwn(args, WAIT_ARGUMENT)) return { waitS: recorded.wait_s, args: rest };
+  // An int token reads as a bigint; one too large for a number clamps as any long wait does.
+  const seconds =
+    typeof given === "bigint"
+      ? given >= 0n ? Number(given) : null
+      : typeof given === "number" && Number.isFinite(given) && given >= 0 ? given : null;
+  if (seconds === null) return { error: WAIT_ERROR };
+  // `Math.max` reads -0 as 0.
+  return { waitS: Math.min(Math.max(0, seconds), recorded.max_wait_s), args: rest };
 }
 
 /**

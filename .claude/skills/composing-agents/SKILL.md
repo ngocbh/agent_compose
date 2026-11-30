@@ -269,10 +269,12 @@ output:
   grants its tools the same way (`crm`, `{crm: [lookup]}`), or one export by its alias.
 - **`background_tools: true` lets an agent's host tools that declare `background:` run in the
   background.** It needs a `steer_inbox:` of `Inbox(Message)` (or another type a `Message` fits),
-  isn't allowed in a flow granted as a tool, and the run needs a log. A call still running after
-  its tool's `wait` moves to the background: the model reads "still running", and the call's end
-  comes back later as a message in the steer inbox, signed by the call's label (`build 1`), so
-  take that inbox in a loop to read it. The run's end cancels the calls still running. See
+  isn't allowed in a flow granted as a tool, and the run needs a log. The model may pass each such
+  tool a `wait` in seconds (0 moves the call at once). A call still running after its `wait`, or
+  when a steer or an interrupt lands, moves to the background: the model reads "still running",
+  and the call's end comes back later as a message in the steer inbox, signed by the call's label
+  (`build 1`), so take that inbox in a loop to read it. At most 8 calls are open per steer inbox.
+  The run's end cancels the calls still running. See
   [Background calls](https://yian.readthedocs.io/agents/#background-calls).
 - **An agent a host may interrupt needs an `Optional(...)` output.** An interrupted agent's
   output is null; with `str` or any other type it fails with `agent.interrupted`. This applies

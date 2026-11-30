@@ -1341,7 +1341,7 @@ export class AgentNode extends Node {
       tools: [...flows.tools, ...modules.tools],
       identities: modules.identities,
     };
-    const tools = caps.toolSpecs(grants, rendered.skills.length > 0 ? loadSkillTool() : null, own);
+    const tools = caps.toolSpecs(grants, rendered.skills.length > 0 ? loadSkillTool() : null, own, this.backgroundTools);
     const contract = this.outputContract;
     const structured = async () => {
       const models = caps.models;

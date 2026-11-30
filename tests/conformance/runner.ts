@@ -664,11 +664,22 @@ function checkStub(where: string, entry: Value | undefined): void {
     }
   }
   if (Object.hasOwn(tool, "background")) {
-    const background = keys(`${where}.background`, tool["background"], new Set(["wait", "max_wait", "time_limit", "label"]));
+    const backgroundKeys = new Set(["wait", "max_wait", "time_limit", "label", "on_yield"]);
+    const background = keys(`${where}.background`, tool["background"], backgroundKeys);
     for (const [key, value] of Object.entries(background)) {
+      if (key === "on_yield") continue;
       const seconds = typeof value === "bigint" || typeof value === "number";
       const fits = key === "label" ? typeof value === "string" : seconds || (key === "time_limit" && value === null);
       if (!fits) throw new Error(`\`${where}.background.${key}\` must be ${key === "label" ? "text" : "seconds"}`);
+    }
+    if (Object.hasOwn(background, "on_yield")) {
+      const at = `${where}.background.on_yield`;
+      const hook = keys(at, background["on_yield"], new Set(["label", "text", "late", "throw"]));
+      const names = Object.keys(hook);
+      const alone = names.length === 1 && (names[0] === "late" || names[0] === "throw");
+      const texts = Object.values(hook).every((value) => typeof value === "string");
+      const fits = hook["late"] === true ? alone : (alone || !names.some((name) => name === "late" || name === "throw")) && texts;
+      if (!fits) throw new Error(`\`${at}\` is \`{label?, text?}\` (texts), \`{late: true}\` or \`{throw: <text>}\``);
     }
   }
   const waits = Object.hasOwn(tool, "pending");
@@ -2656,7 +2667,10 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   };
 }
 
-/** A stub's `background` as `tool()` takes it, its keys camelCased and its ints numbers; `null` for none. */
+/**
+ * A stub's `background` as `tool()` takes it, its keys camelCased and its ints numbers, its
+ * `on_yield` a hook that gives it, never answers (`late`) or throws; `null` for none.
+ */
 function stubBackground(value: Value | undefined): BackgroundOptions | null {
   if (value === undefined) return null;
   const seconds = (given: Value | undefined) => (typeof given === "bigint" ? Number(given) : (given as number | null));
@@ -2664,6 +2678,17 @@ function stubBackground(value: Value | undefined): BackgroundOptions | null {
   const options: Record<string, unknown> = {};
   for (const [key, written] of fields) if (Object.hasOwn(value as Case, written)) options[key] = seconds((value as Case)[written]);
   if (Object.hasOwn(value as Case, "label")) options["label"] = (value as Case)["label"];
+  const hook = (value as Case)["on_yield"] as Case | undefined;
+  if (hook !== undefined) {
+    // A hook that never answers is late, past the grace on the run's clock.
+    options["onYield"] = hook["late"] === true
+      ? () => new Promise(() => {})
+      : Object.hasOwn(hook, "throw")
+        ? () => {
+            throw new Error(hook["throw"] as string);
+          }
+        : () => ({ ...hook });
+  }
   return options as BackgroundOptions;
 }
 
