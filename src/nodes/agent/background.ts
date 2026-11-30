@@ -1,13 +1,15 @@
 /**
  * An AGENT's calls in background mode: its tool declares `background:`, the agent sets
  * `background_tools: true`, and the run gives it a `NodeBackground` and a steer inbox that holds
- * `Message`s. Such a call runs in a window of its tool's `wait`. One that ends in it is an
- * ordinary result. One still running when the window ends moves to the background: its yield, a
- * `tool_result` the model reads as "still running", is recorded under a label claimed for it, and
- * the process adopts it, with its end as the agent renders it for the end note.
+ * `Message`s. The model sees yian's `wait` on such a tool, and such a call runs in a window of its
+ * `wait`, past the cap of open calls refused. One that ends in it is an ordinary result. One still
+ * running when the window ends, or when a steer or an interrupt lands, moves to the background:
+ * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
+ * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
+ * for the end note.
  *
- * Knows about: defaults, platform (`Scheduler`), tools (background, context, function tools),
- * nodes/base, and the peer AGENT modules context, flow_tools, live and results.
+ * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
+ * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -83,8 +85,12 @@ export function windowPlan(
   return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs };
 }
 
-/** What the model reads for a call in background mode refused at the cap, with `open` calls open. */
-export function capText(open: number): string {
+/**
+ * Return what the model reads for a call in background mode checked with `open` calls open, which
+ * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused; `null` under the cap.
+ */
+export function capRefusal(open: number): string | null {
+  if (open < current().backgroundMaxOpen) return null;
   const are = open === 1 ? "call is" : "calls are";
   return `${open} background ${are} open; wait for a note saying one ended before you start another.`;
 }
@@ -155,18 +161,17 @@ const EARLY: Partial<Record<BackgroundMove, string>> = {
  * `reply`), or reject with what it throws.
  *
  * When the window ends first (at once for a wait of 0), or a steer or an interrupt lands, the call
- * moves, never stopped: `moved`
- * aborts, its tool's `onYield` hook is asked for its label and text, for up to the plan's grace,
- * then a label is claimed and the yield is written, with nothing awaited between. The call either
- * ends in its window or moves, once: one that ends before its yield is written, the grace
- * included, ends in the foreground. A steer or an interrupt lands inside its host's call, so its
- * move runs a microtask later, in the window's own async context. Only once the yield is written does the
- * call's signal stop following `group`'s, so a call that didn't move dies with its group. Then the
- * process adopts it, its end rendered by `callEnd`, and this resolves with `Moved`. A call whose
- * signal aborted (a stop, or a sibling's failure) before its yield doesn't move. A label claim, an
- * owner id or a yield write that throws gives the label back and stops the window, and this
- * rejects with what it threw, the call still in its group; an adoption that throws aborts the call
- * and rejects too.
+ * moves, never stopped: `moved` aborts, its tool's `onYield` hook is asked for its label and text
+ * for up to the plan's grace, then a label is claimed and the yield is written, with nothing
+ * awaited between. The call either ends in its window or moves, once: one that ends before its
+ * yield is written, the grace included, ends in the foreground. A steer or an interrupt lands
+ * inside its host's call, so its move runs a microtask later, in the window's own async context.
+ * Only once the yield is written does the call's signal stop following `group`'s, so a call that
+ * didn't move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and
+ * this resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) before
+ * its yield doesn't move. A label claim, an owner id or a yield write that throws gives the label
+ * back and stops the window, and this rejects with what it threw, the call still in its group; an
+ * adoption that throws aborts the call and rejects too.
  */
 export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPorts): Promise<unknown> {
   const own = new AbortController();
@@ -203,7 +208,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       let text: string;
       try {
         // A hook that failed leaves the label to the tool's name.
-        claim = background.claimLabel(failed === null ? (given?.label ?? call.plan.stem) : call.tool, call.tool, call.plan.stem);
+        const label = failed === null ? (given?.label ?? call.plan.stem) : call.tool;
+        claim = background.claimLabel(label, call.tool, call.plan.stem);
         if (failed !== null) warn(`${failed}, so its call is signed \`${claim.label}\``);
         const { handle, inbox, tool } = call;
         fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
@@ -260,7 +266,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         else if (state !== "over") over(() => reject(error));
       },
     );
-    // A wait of 0, or an interrupt or a steer pending as the call starts, moves it before the tool's first await.
+    // A wait of 0, or an interrupt or a steer pending as the call starts, moves it before the
+    // tool's first await.
     if (call.plan.waitMs === 0) move("at_once");
     else if (call.interrupted.aborted) move("interrupt");
     else if (call.steered.aborted) move("steer");

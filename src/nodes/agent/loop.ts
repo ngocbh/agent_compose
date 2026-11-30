@@ -57,7 +57,6 @@
  *              nodes/contracts, skills, tools, typesys, peer AGENT modules.
  */
 
-import { current } from "../../defaults.ts";
 import { reprText } from "../../diagnostics.ts";
 import { ReplayDegraded } from "../../events.ts";
 import { ArgumentsTooDeepError, type ChatModel, parseDeepArguments } from "../../llm/events.ts";
@@ -116,7 +115,7 @@ import {
   sentCredentials,
 } from "./context.ts";
 import {
-  capText,
+  capRefusal,
   link,
   Moved,
   shownBackground,
@@ -1356,17 +1355,18 @@ async function checkCall(
   const interrupted = new AbortController();
   const steered = new AbortController();
   // A steer or an interrupt moves a call in background mode instead of stopping it, so its tool's
-  // signals for them never abort.
+  // signals for them never abort; `ask`, its `onYield`, reads them only once the call moves.
   let signals = { interrupted: interrupted.signal, steered: steered.signal };
   const ask = (signal: AbortSignal, background: BackgroundContext) =>
     toolset.askYield(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null, ask);
-  if (window !== null && !released) {
-    // Before the hook is asked about it, and the same on a check made again after a crash.
-    const open = openAtCheck(turn, index);
-    if (open >= current().backgroundMaxOpen) return refused(call, index, new ReportedToolError(capText(open)), true);
+  // Before the hook is asked about it, and the same on a check made again after a crash.
+  const capped = window === null || released ? null : capRefusal(openAtCheck(turn, index));
+  if (capped !== null) return refused(call, index, new ReportedToolError(capped), true);
+  if (window !== null) {
+    const never = new AbortController().signal;
+    signals = { interrupted: never, steered: never };
   }
-  if (window !== null) signals = { interrupted: new AbortController().signal, steered: new AbortController().signal };
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
     toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,

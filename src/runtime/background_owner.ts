@@ -9,7 +9,7 @@
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
  * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), tools/background (label stems, abort reasons), tools/gate
+ * runtime/state (`DeliveryRefused`), tools/background (label rules, abort reasons), tools/gate
  * (`isThenable`), typesys.
  */
 
