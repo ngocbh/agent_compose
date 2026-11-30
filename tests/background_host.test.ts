@@ -17,7 +17,7 @@ import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
-import { pending } from "../src/tools/context.ts";
+import { pending, type ToolContext } from "../src/tools/context.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
   type BackgroundCancelled,
@@ -534,4 +534,17 @@ test("a quiet note is an action signed by the label, and an action-only turn is 
   // The loop's take reads it, and the turn skips the agent: no model call.
   expect((await advance(drive)).status).toBe("waiting");
   expect(model.requests).toHaveLength(2);
+});
+
+test("a loud note moves the agent's other calls still in their window", async () => {
+  // `a` moves at once and sends a note just after; `b`, beside it, is still in its 30 s window.
+  const noteOnMove = (ctx: ToolContext) =>
+    ctx.background!.moved.addEventListener("abort", () => queueMicrotask(() => void ctx.background!.note("half way")), { once: true });
+  const a = slowTool({ wait: 0 }, {}, { name: "a", safe: true, onStart: noteOnMove });
+  const b = slowTool({ wait: 30 }, {}, { name: "b", safe: true });
+  const model = new ScriptedModel([callReply(["a", {}, "c1"], ["b", {}, "c2"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2, tools: ["a", "b"] }), { tools: { a: a.tool, b: b.tool }, models: serving(model) }, "go");
+  expect(sendsOf(log).at(-1)).toMatchObject({ key: `background:${handleOf(log, "c1")}:1` });
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c2")).toMatchObject({ label: "b 1", moved: "steer" });
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")).toContain("A new message came, so it moved early.");
 });
