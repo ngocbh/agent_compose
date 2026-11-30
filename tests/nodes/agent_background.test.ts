@@ -21,6 +21,7 @@ import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { backgroundEnd } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
+import type { GatedCall } from "../../src/tools/gate.ts";
 import { tool } from "../../src/tools/function_tools.ts";
 import {
   agentContext,
@@ -379,4 +380,32 @@ test("under background_tools a declared tool shows yian's wait, replacing its ow
   const off = new ScriptedModel([textReply("done")], CONFIG);
   await chat(chatLoop({ times: 1, background: false }), { tools: { build: build.tool }, models: serving(off) }, "go");
   expect((off.requests[0]!.tools[0]!.parameters["properties"] as Record<string, unknown>)["wait"]).toEqual({ type: "integer" });
+});
+
+test("yian's wait is checked, clamped and stripped before the tool, and kept for the gate", async () => {
+  const build = slowTool({ maxWait: 60 }, { target: { type: "string" } }, { endsAtOnce: true });
+  const gated: GatedCall[] = [];
+  const model = new ScriptedModel(
+    [
+      callReply(["build", { target: "a", wait: 999n }, "c1"], ["build", { target: "b", wait: "soon" }, "c2"], ["build", { target: "c", wait: 0n }, "c3"]),
+      textReply("done"),
+    ],
+    CONFIG,
+  );
+  const beforeToolCall = (call: GatedCall) => void gated.push(call);
+  const { log } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(model), beforeToolCall }, "go");
+  expect(build.calls.map((each) => each.args)).toEqual([{ target: "a" }, { target: "c" }]);
+  expect(gated.map((each) => each.arguments)).toEqual([{ target: "a", wait: 999n }, { target: "c", wait: 0n }]);
+  expect(toolResultText(model.requests[1]!, "c2")).toBe("`wait` must be seconds, 0 or more");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined(); // it ended in its window
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c3")).toMatchObject({ moved: "at_once" });
+});
+
+test("a call's wait sets its window, clamped to the tool's maxWait", async () => {
+  const scheduler = virtualScheduler(0);
+  const build = slowTool({ wait: 1, maxWait: 30 });
+  const model = new ScriptedModel([callReply(["build", { wait: 999n }, "c1"]), textReply("started")], CONFIG);
+  const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool }, background: fakeBackground(), scheduler }));
+  expect(resultText(steps, "c1")).toContain("30 s so far");
+  expect(build.calls[0]!.args).toEqual({});
 });

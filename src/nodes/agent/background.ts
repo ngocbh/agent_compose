@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
 import type { Scheduler } from "../../platform.ts";
-import { isBackgroundEnd, recordedBackground, waitSpec } from "../../tools/background.ts";
+import { isBackgroundEnd, type RecordedBackground, recordedBackground, waitSpec } from "../../tools/background.ts";
 import { type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
 import type { JsonObject } from "../../typesys/json.ts";
@@ -25,11 +25,16 @@ import { errorName } from "./live.ts";
 import { reportedText, toolText } from "./results.ts";
 
 /**
- * Return the parameters the model sees for `tool`: its own, or, under `background_tools: true` for
- * a tool that declares `background:`, its own with yian's `wait` (`waitSpec`).
+ * Return `tool`'s recorded background when the model sees yian's `wait` for it: the tool declares
+ * `background:` and the agent sets `background_tools: true`; else `null`.
  */
+export function shownBackground(ctx: AgentRunContext, tool: FunctionTool): RecordedBackground | null {
+  return ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
+}
+
+/** Return the parameters the model sees for `tool`: its own, with yian's `wait` when `shownBackground` has one. */
 export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
-  const recorded = ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
+  const recorded = shownBackground(ctx, tool);
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
 }
 
@@ -37,28 +42,27 @@ export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonO
 export interface WindowPlan {
   /** Its label's stem: the tool's declared label, else the name the model sees. */
   readonly stem: string;
-  /** How long it runs before it moves, in milliseconds: its tool's recorded wait. */
+  /** How long it runs before it moves, in milliseconds: its `wait`, or its tool's. */
   readonly waitMs: number;
 }
 
 /**
- * Return how call `callId` of `tool`, shown to the model as `visible`, runs in background mode, or
- * `null` when it runs in the foreground: the tool declares no `background:`, the agent doesn't
- * set `background_tools`, or the run gives it no `NodeBackground`, steer inbox, steps or call id,
- * or a steer inbox that can't hold a call's notes.
+ * Return how call `callId` of `tool`, shown to the model as `visible`, runs in background mode
+ * after its `wait` of `waitS` seconds (`readWait`), or `null` when it runs in the foreground: the
+ * model saw no `wait` for it (`waitS` is `null`), or the run gives it no `NodeBackground`, steer
+ * inbox, steps or call id, or a steer inbox that can't hold a call's notes.
  */
 export function windowPlan(
   ctx: AgentRunContext,
   tool: FunctionTool,
   visible: string,
   callId: string | undefined,
+  waitS: number | null,
 ): WindowPlan | null {
-  // A tool built by an older copy of yian has no `background` field.
-  const declared = tool.background ?? null;
   const { background, steerInbox, steps } = ctx;
-  if (declared === null || ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
+  if (waitS === null || background === undefined || steerInbox === undefined) return null;
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
-  return { stem: declared.label ?? visible, waitMs: recordedBackground(tool, current())!.wait_s * 1000 };
+  return { stem: tool.background!.label ?? visible, waitMs: waitS * 1000 };
 }
 
 /**

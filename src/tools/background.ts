@@ -192,6 +192,33 @@ export function waitSpec(parameters: Readonly<JsonObject>, recorded: RecordedBac
   };
 }
 
+/** What the model reads for a call whose `wait` isn't seconds. */
+const WAIT_ERROR = `\`${WAIT_ARGUMENT}\` must be seconds, 0 or more`;
+
+/**
+ * Read yian's `wait` off a call's arguments `args`, for a tool whose recorded background is
+ * `recorded`: when absent, the tool's `wait_s`; a finite number or an int of 0 or more, clamped to
+ * `max_wait_s`; anything else is the call's error. The tool gets the other arguments.
+ *
+ * @returns The seconds the call runs before it moves and the arguments without `wait`, or the
+ *   error the model reads.
+ */
+export function readWait(
+  args: Readonly<Record<string, unknown>>,
+  recorded: RecordedBackground,
+): { readonly waitS: number; readonly args: Record<string, unknown> } | { readonly error: string } {
+  const { [WAIT_ARGUMENT]: given, ...rest } = args;
+  if (!Object.hasOwn(args, WAIT_ARGUMENT)) return { waitS: recorded.wait_s, args: rest };
+  // An int token reads as a bigint; one too large for a number clamps as any long wait does.
+  const seconds =
+    typeof given === "bigint"
+      ? given >= 0n ? Number(given) : null
+      : typeof given === "number" && Number.isFinite(given) && given >= 0 ? given : null;
+  if (seconds === null) return { error: WAIT_ERROR };
+  // `Math.max` reads -0 as 0.
+  return { waitS: Math.min(Math.max(0, seconds), recorded.max_wait_s), args: rest };
+}
+
 /**
  * Whom a run's background calls may not sign as: its `people`, and the label stems it keeps for
  * some tools (`reserved`, by stem: the names, as the model sees them, of the tools that may take it).

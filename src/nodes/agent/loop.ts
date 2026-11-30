@@ -74,6 +74,7 @@ import {
 import { realScheduler, warn } from "../../platform.ts";
 import { type Skill, SkillError } from "../../skills/catalog.ts";
 import { invokeLoadSkill, LOAD_SKILL, loadSkillTool } from "../../skills/tool.ts";
+import { readWait } from "../../tools/background.ts";
 import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
@@ -112,7 +113,7 @@ import {
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
-import { link, Moved, shownParameters, type WindowPlan, windowed, windowPlan } from "./background.ts";
+import { link, Moved, shownBackground, shownParameters, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -1279,6 +1280,11 @@ async function checkCall(
   // A tool that must never run unchecked doesn't run without the hook, whatever its arguments.
   if (refusal !== null && toolset.gate === null) return refused(call, index, new ReportedToolError(refusal), true);
   const resumable = turn.resumable.has(call.name);
+  // The model saw yian's `wait` for the tool: it is checked, and the tool never gets it.
+  const shown = shownBackground(ctx, resolved);
+  const read = shown === null ? null : readWait(args, shown);
+  if (read !== null && "error" in read) return refused(call, index, new ReportedToolError(read.error), true);
+  const given = read?.args ?? args;
   // An ask's deadline is fixed before its handler runs, which gets it; the pending step records it.
   let deadline: string | null = null;
   if (call.name === ASK_USER && typeof args["timeout"] === "string") {
@@ -1289,7 +1295,7 @@ async function checkCall(
       return refused(call, index, new ReportedToolError(`ask_user timeout: ${error.message}`), resumable);
     }
   }
-  const inputs = deadline === null ? args : { ...args, deadline };
+  const inputs = deadline === null ? given : { ...given, deadline };
   try {
     // The schema check first, on its own: it reads only the model's arguments, so its failure is
     // the model's to read. The tool was resolved when the request was built, so it is there.
@@ -1327,7 +1333,7 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  const window = windowPlan(ctx, resolved, call.name, callId);
+  const window = windowPlan(ctx, resolved, call.name, callId, read?.waitS ?? null);
   // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
   const signals = { interrupted: interrupted.signal, steered: window === null ? steered.signal : new AbortController().signal };
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
