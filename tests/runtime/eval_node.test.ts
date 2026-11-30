@@ -13,10 +13,12 @@ import { RouteModel } from "../../src/llm/executor.ts";
 import { Message, replayRecord, Request, TextPart } from "../../src/llm/messages.ts";
 import { defaultModelAccess, type ModelAccess } from "../../src/llm_clients/factory.ts";
 import {
+  type AdoptedCall,
   CapabilityFault,
   Grow,
   Node,
   NodeAssertFailed,
+  type NodeBackground,
   type NodeCaps,
   NodeKind,
   type NodeResult,
@@ -533,6 +535,69 @@ describe("the steer inbox capability", () => {
     const error = await rejected(drive(new Catcher("chat", new Map()), { steerInbox: open, onFault: (e) => faults.push(e) }));
     expect(error).toBe(original);
     expect(faults).toEqual([original]);
+  });
+});
+
+describe("the background capability", () => {
+  /** A stand-in whose `claimLabel` and `adopt` record their calls, and throw `fault` when given. */
+  function background(fault: unknown = null) {
+    const calls: string[] = [];
+    const refuse = () => {
+      if (fault !== null) throw fault;
+    };
+    const given: NodeBackground = {
+      owner: () => "o1",
+      open: () => [],
+      labels: { people: ["the user"], reserved: {} },
+      holdsMessages: () => true,
+      claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
+      adopt: (call) => void (calls.push(`adopt ${call.handle}`), refuse()),
+    };
+    return { given, calls };
+  }
+  const CALL: AdoptedCall = { handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt: 0, ended: new Promise(() => {}), abort: () => {} };
+
+  test("claimLabel and adopt reach the owner while the node runs, and are refused once it settled", async () => {
+    const seen = new Map<string, NodeCaps>();
+    const { given, calls } = background();
+    class Mover extends SteerReaderProbe {
+      override forward(inputs: Record<string, unknown>, caps: NodeCaps): NodeResult {
+        caps.background!.claimLabel("build", "build");
+        caps.background!.adopt(CALL);
+        return super.forward(inputs, caps);
+      }
+    }
+    await drive(new Mover("chat", seen), { background: given });
+    expect(calls).toEqual(["claim build", "adopt r/chat/1/0"]);
+    const kept = seen.get("chat")!.background!;
+    for (const late of [() => kept.claimLabel("build", "build"), () => kept.adopt(CALL)]) {
+      const error = thrown(late);
+      expect(error).toBeInstanceOf(CapabilityFault);
+      expect((error as CapabilityFault).original).toEqual(new Error("background capability is closed"));
+    }
+    expect(calls).toHaveLength(2);
+    expect(kept.owner()).toBe("o1");
+  });
+
+  test("a fault of claimLabel or adopt reaches onFault and rejects the evaluation, even when the node catches it", async () => {
+    for (const reach of ["claimLabel", "adopt"] as const) {
+      const original = new RangeError(`${reach} refused`);
+      const faults: unknown[] = [];
+      class Catcher extends SteerReaderProbe {
+        override forward(inputs: Record<string, unknown>, caps: NodeCaps): NodeResult {
+          try {
+            if (reach === "claimLabel") caps.background!.claimLabel("build", "build");
+            else caps.background!.adopt(CALL);
+          } catch {
+            // The node hides the fault; the evaluator still sees it.
+          }
+          return super.forward(inputs, caps);
+        }
+      }
+      const options = { background: background(original).given, onFault: (fault: unknown) => void faults.push(fault) };
+      expect(await rejected(drive(new Catcher("chat", new Map()), options))).toBe(original);
+      expect(faults).toEqual([original]);
+    }
   });
 });
 

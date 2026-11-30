@@ -516,7 +516,7 @@ test("the engine gives its background capability to steer-inbox readers only", a
     adopt: () => {},
   };
   const seen = await capsSeenByNodes({ background });
-  expect(seen.get("chat")!.background).toBe(background);
+  expect(seen.get("chat")!.background!.owner()).toBe("o1");
   expect(seen.get("code")!.background).toBeUndefined();
   expect((await capsSeenByNodes({})).get("chat")!.background).toBeUndefined();
 });
