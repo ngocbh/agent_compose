@@ -979,6 +979,8 @@ export class AgentNode extends Node {
       scheduler: caps.scheduler,
       random: caps.random,
       runDir: caps.runDir ?? null,
+      background: caps.background,
+      backgroundTools: this.backgroundTools,
     };
   }
 

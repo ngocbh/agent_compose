@@ -46,10 +46,11 @@
  * closers, and the loop writes `interrupted {by}` and returns `Interrupted`. An interrupt never
  * aborts a running tool call's signal: it aborts the call's own `ToolContext.interrupted`, and the
  * loop honors it once the call returns, its result recorded as usual. A steer queued while a call
- * runs, or before it started, aborts the call's own `ToolContext.steered`. In the chat loop, a steer
- * queued when the model gives its final answer gets one more model call, within
- * `maxToolIterations`; a structured agent without tools or skills reads its steers once, before
- * its single call.
+ * runs, or before it started, aborts the call's own `ToolContext.steered`; a call in background
+ * mode moves to the background instead (`background.ts`), and its `ToolContext.steered` never
+ * aborts. In the chat loop, a steer queued when the model gives its final answer gets one more
+ * model call, within `maxToolIterations`; a structured agent without tools or skills reads its
+ * steers once, before its single call.
  *
  * Knows about: diagnostics, events, llm, llm_clients connection, platform, nodes/base,
  *              nodes/contracts, skills, tools, typesys, peer AGENT modules.
@@ -73,7 +74,7 @@ import {
 import { realScheduler, warn } from "../../platform.ts";
 import { type Skill, SkillError } from "../../skills/catalog.ts";
 import { invokeLoadSkill, LOAD_SKILL, loadSkillTool } from "../../skills/tool.ts";
-import { ASK_USER, isPending } from "../../tools/context.ts";
+import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
   type BeforeToolCall,
@@ -106,10 +107,12 @@ import {
   checkStopped,
   type HoldFields,
   interruptRequested,
+  type YieldFields,
   recordedResponse,
   RequestDigest,
   sentCredentials,
 } from "./context.ts";
+import { link, Moved, type WindowPlan, windowed, windowPlan } from "./background.ts";
 import { flowFailureText, isFlowCall } from "./flow_tools.ts";
 import { Interrupted, ReplyInterrupted } from "./interrupts.ts";
 import {
@@ -651,13 +654,16 @@ interface PlannedCall {
    */
   readonly interrupted: AbortController;
   /**
-   * The call's own steer signal, which its tool reads as `ToolContext.steered`: made when the call
-   * is planned, and aborted once the agent's steer inbox holds a steer (`watchSteers`), from before
-   * the host is asked about it until it settles.
+   * The call's own steer signal: made when the call is planned, and aborted once the agent's steer
+   * inbox holds a steer (`watchSteers`), from before the host is asked about it until it settles.
+   * Its tool reads it as `ToolContext.steered`, but for a call in background mode, whose move it
+   * starts instead.
    */
   readonly steered: AbortController;
-  /** Run the call under its group's signal. */
-  readonly invoke: (signal: AbortSignal) => Promise<unknown>;
+  /** How it runs in background mode (`windowPlan`); `null` for a call that runs to its end. */
+  readonly window: WindowPlan | null;
+  /** Run the call under `signal`, with `background` as its `ToolContext.background`. */
+  readonly invoke: (signal: AbortSignal, background?: BackgroundContext | null) => Promise<unknown>;
 }
 
 /** What a call the hook is asked about acts on, as its tool says, and what it reads when that fails. */
@@ -1258,7 +1264,7 @@ async function checkCall(
         throw error;
       }
     };
-    const planned = { call, index, callId: undefined, deadline: null, resumable: false, refused: false };
+    const planned = { call, index, callId: undefined, deadline: null, resumable: false, refused: false, window: null };
     const gate = { source: null, target: null, attempt: 1, interrupted: new AbortController(), steered: new AbortController() };
     return { planned: { ...planned, ...gate, invoke }, safe: true };
   }
@@ -1267,8 +1273,9 @@ async function checkCall(
   if (grant === undefined) return refused(call, index, new ReportedToolError(unavailableText(call.name)), true);
   // The call names the tool as the model saw it; the grant names it in its group.
   const ref = { group: grant.group, name: grant.tool };
+  const resolved = toolset.resolve([ref])[0]!;
   // `??`: a tool built by an older copy of yian has no `refuseUngated` field.
-  const refusal = toolset.resolve([ref])[0]!.refuseUngated ?? null;
+  const refusal = resolved.refuseUngated ?? null;
   // A tool that must never run unchecked doesn't run without the hook, whatever its arguments.
   if (refusal !== null && toolset.gate === null) return refused(call, index, new ReportedToolError(refusal), true);
   const resumable = turn.resumable.has(call.name);
@@ -1320,8 +1327,11 @@ async function checkCall(
   const attempt = attemptSince === null ? 1 + (ctx.steps?.resumesSince(turn.n) ?? 0) : evaluationsSince(turn, attemptSince);
   const interrupted = new AbortController();
   const steered = new AbortController();
-  const signals = { interrupted: interrupted.signal, steered: steered.signal };
-  const invoke = (signal: AbortSignal) => toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals });
+  const window = windowPlan(ctx, resolved, call.name, callId);
+  // A steer moves a call in background mode instead of stopping it, so its tool's never aborts.
+  const signals = { interrupted: interrupted.signal, steered: window === null ? steered.signal : new AbortController().signal };
+  const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
+    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
   // which waits for a person already. The tool the name resolves to decides, not the name: a
   // node's own tool comes first, under any name.
@@ -1331,7 +1341,7 @@ async function checkCall(
   const failed = refusal ?? GATE_FAILED_TEXT;
   const target = source === null ? null : { read: () => toolset.gateTarget(checked, options), failed };
   const gate = { source, target, attempt };
-  const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, invoke };
+  const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
   return { planned, safe: toolset.isConcurrencySafe(checked) };
 }
 
@@ -1352,7 +1362,7 @@ function asksUser(source: ToolSource): boolean {
  */
 function refused(call: ToolCallPart, index: number, error: unknown, resumable: boolean): CallCheck {
   const invoke = () => Promise.reject(error);
-  const planned = { call, index, callId: undefined, deadline: null, resumable, refused: true };
+  const planned = { call, index, callId: undefined, deadline: null, resumable, refused: true, window: null };
   const gate = { source: null, target: null, attempt: 1, interrupted: new AbortController(), steered: new AbortController() };
   return { planned: { ...planned, ...gate, invoke }, safe: false };
 }
@@ -1476,6 +1486,8 @@ async function runGroup(
   const settle = (planned: PlannedCall, startedAt: number | null, value: unknown, reported: boolean): ToolOutcome => {
     const { call, index, callId, deadline } = planned;
     const note = notes.get(planned) ?? null;
+    // A moved call's yield is written already.
+    if (value instanceof Moved) return { content: value.text, reported: false };
     try {
       // A flow call pends without a host: the run grows the flow's scope and answers it, so it
       // needs no durable log.
@@ -1571,14 +1583,15 @@ async function runGroup(
           started = true;
           if (!planned.refused) startedAt = turn.steps.now();
           try {
-            return await planned.invoke(controller.signal);
+            if (planned.window === null) return await planned.invoke(controller.signal);
+            return await runInWindow(turn, planned, startedAt!, controller.signal);
           } finally {
             // A call that returned never learns of a later interrupt or steer.
             unlinks.get(planned)!();
           }
         },
         identityOf(turn, call, index),
-        { signal, text: (value) => toolText(call.name, value) },
+        { signal, text: (value) => (value instanceof Moved ? value.text : toolText(call.name, value)) },
       );
       const outcome = running.then(
         (value): ToolOutcome => settle(planned, startedAt, value, false),
@@ -1897,16 +1910,16 @@ async function resendCall(turn: ToolTurn, planned: PlannedCall): Promise<void> {
   await runGroup(turn, [planned], { interruptible: false });
 }
 
-/**
- * Abort `to` with `from`'s reason once `from` aborts, at once when it has; return a function that
- * unlinks them, so `to` never learns of a later abort. Without `from` it does nothing.
- */
-function link(from: AbortSignal | undefined, to: AbortController): () => void {
-  if (from === undefined) return () => {};
-  const relay = () => to.abort(from.reason);
-  if (from.aborted) relay();
-  else from.addEventListener("abort", relay, { once: true });
-  return () => from.removeEventListener("abort", relay);
+/** Run `planned`, a call in background mode that started at `startedAt`, in its window under `group` (`windowed`). */
+function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, group: AbortSignal): Promise<unknown> {
+  const { ctx } = turn;
+  const { window: plan, callId: handle, call, steered, invoke } = planned;
+  const write = (output: string, background: YieldFields) => {
+    turn.steps.toolResult({ callId: call.id, startedAt, output, isError: false, background }, { settled: true });
+  };
+  const inbox = ctx.steerInbox!.inbox;
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, steered: steered.signal };
+  return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 
 /**

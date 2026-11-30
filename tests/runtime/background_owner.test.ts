@@ -8,7 +8,8 @@ import { expect, test } from "bun:test";
 
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
-import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
+import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
+import { BackgroundState } from "../../src/runtime/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
@@ -248,4 +249,57 @@ test("a lone surrogate in a call's text or result is made U+FFFD, so the note ca
   expect(note.text.endsWith("\n\na�b")).toBe(true);
   expect(note.result).toBe("c�");
   expect(eventSize(note.message)).toBeGreaterThan(0);
+});
+
+/** A run's calls signed `labels`, the first `r/chat/1/0`, all open. */
+function mapWith(labels: readonly string[]): BackgroundState {
+  const map = new BackgroundState();
+  labels.forEach((label, index) => {
+    const handle = `r/chat/1/${index}`;
+    const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null });
+  });
+  return map;
+}
+
+test("labels are claimed at the yield: concurrent moves get distinct numbers, and a dropped move gives its back", () => {
+  const log = owners().owners.forLog(LOG, SEGMENT);
+  const map = mapWith(["build 1"]);
+  const a = log.claimLabel("build", map, "build");
+  const b = log.claimLabel("build", map, "build"); // before a's yield commits
+  expect([a.label, b.label]).toEqual(["build 2", "build 3"]);
+  a.drop();
+  const c = log.claimLabel("build", map, "build");
+  expect(c.label).toBe("build 2");
+  b.committed();
+  expect(log.claimLabel("shell", map, "shell").label).toBe("shell 1");
+});
+
+test("a label that reads as another call's falls back to the tool's name, numbered past it, with a warning", () => {
+  const log = owners().owners.forLog(LOG, SEGMENT);
+  const map = mapWith(["build 1"]);
+  const warned: string[] = [];
+  const labels = withWarnings(
+    (message) => void warned.push(message),
+    () => [log.claimLabel("Build", map, "deploy").label, log.claimLabel("buiӏd", map, "build").label, log.claimLabel("ｂｕｉｌｄ", map, "build").label],
+  );
+  expect(labels).toEqual(["deploy 1", "build 2", "build 3"]);
+  expect(warned).toEqual([
+    "a background call's label `Build 1` reads as `build 1`, another call's, so it is signed `deploy 1`",
+    "a background call's label `buiӏd 1` reads as `build 1`, another call's, so it is signed `build 2`",
+    "a background call's label `ｂｕｉｌｄ 1` reads as `build 1`, another call's, so it is signed `build 3`",
+  ]);
+});
+
+test("warnOnce warns of each topic once per log, in the caller's context", () => {
+  const { owners: background } = owners({ warn: () => { throw new Error("not the owner's sink"); } });
+  const log = background.forLog(LOG, SEGMENT);
+  const warned: string[] = [];
+  withWarnings((message) => void warned.push(message), () => {
+    log.warnOnce("inbox m", "first");
+    log.warnOnce("inbox m", "again");
+    log.warnOnce("inbox n", "other");
+    background.forLog(LOG, SEGMENT).warnOnce("inbox m", "a later segment");
+  });
+  expect(warned).toEqual(["first", "other"]);
 });

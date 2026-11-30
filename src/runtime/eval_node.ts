@@ -190,6 +190,36 @@ function steerInboxCapability(
   };
 }
 
+/**
+ * Wrap the engine's background capability for one evaluation: once the evaluation ended,
+ * `claimLabel` and `adopt` throw a `CapabilityFault`; whatever either throws reaches `onFault` as a
+ * capability fault before it is thrown, so a node that catches it can't hide it.
+ */
+function backgroundCapability(
+  background: NodeBackground,
+  onFault: (fault: CapabilityFault) => void,
+  isClosed: () => boolean,
+): NodeBackground {
+  const guarded = <T>(run: () => T): T => {
+    if (isClosed()) throw new CapabilityFault(new Error("background capability is closed"));
+    try {
+      return run();
+    } catch (error) {
+      const fault = capabilityFault(error);
+      onFault(fault);
+      throw fault;
+    }
+  };
+  return {
+    owner: () => background.owner(),
+    open: (inbox) => background.open(inbox),
+    labels: background.labels,
+    holdsMessages: (inbox) => background.holdsMessages(inbox),
+    claimLabel: (stem, tool) => guarded(() => background.claimLabel(stem, tool)),
+    adopt: (call) => guarded(() => background.adopt(call)),
+  };
+}
+
 /** The closed raw worker result the append-only dispatcher consumes. */
 export type WorkerOutcome = Output | Route | Grow | Pending | EvaluationFailure;
 
@@ -456,7 +486,9 @@ async function evaluateNode(
   if (steerInbox !== null && node.readsSteerInbox === true) {
     caps.openSteerInbox = steerInboxCapability(steerInbox, onFault, isClosed);
   }
-  if (context.background !== null && node.readsSteerInbox === true) caps.background = context.background;
+  if (context.background !== null && node.readsSteerInbox === true) {
+    caps.background = backgroundCapability(context.background, onFault, isClosed);
+  }
 
   let result: unknown;
   let rejection: { error: unknown } | null = null;

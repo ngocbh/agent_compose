@@ -694,6 +694,15 @@ export interface AdoptedCall {
   abort(reason: Error): void;
 }
 
+/** A label claimed for a call about to move, until its yield is written or isn't. */
+export interface LabelClaim {
+  readonly label: string;
+  /** The yield that records the label landed. */
+  committed(): void;
+  /** The yield wasn't written: the label's number is free again. */
+  drop(): void;
+}
+
 /**
  * What a steer-inbox reader's calls in background mode reach this process through
  * (`NodeCaps.background`): the process that runs them, and the run's calls that already moved.
@@ -705,6 +714,10 @@ export interface NodeBackground {
   open(inbox: string): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */
   readonly labels: BackgroundLabels;
+  /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */
+  holdsMessages(inbox: string): boolean;
+  /** Claim the next free label of `stem` for a call of `tool` (the name the model sees) about to move. */
+  claimLabel(stem: string, tool: string): LabelClaim;
   /** Hand this process a call that moved, once its yield committed. */
   adopt(call: AdoptedCall): void;
 }
