@@ -2716,7 +2716,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["run_failed", [null, ["failure"]]],
   ["node_started", ["node_id", []]],
   ["node_step", ["node_id", ["n", "step", "by"]]],
-  ["pool_commit", ["node_id", ["key", "value", "from", "inbox", "events", "closed", "steps", "by"]]],
+  ["pool_commit", ["node_id", ["key", "value", "from", "inbox", "events", "closed", "steps", "by", "background"]]],
   ["node_succeeded", ["node_id", ["commit", "messages"]]],
   ["node_routed", ["node_id", ["handle", "terminal_failure"]]],
   ["node_expanded", ["spawner_id", ["prune_ids"]]],
@@ -2767,8 +2767,29 @@ function llm(config: Case): Case {
   return kept;
 }
 
+/**
+ * Return each owner id the yields among `records` (run log records, parsed) name, as `o<k>`, `k`
+ * its order of first appearance: a process's owner id is random.
+ */
+function ownerNames(records: readonly Case[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const record of records) {
+    const step = record["kind"] === "node_step" ? ((record["payload"] as Case)["step"] as Case) : null;
+    const owner = (get(step ?? {}, "background") as Case | undefined)?.["owner"];
+    if (typeof owner === "string" && !names.has(owner)) names.set(owner, `o${names.size + 1}`);
+  }
+  return names;
+}
+
+/** Write a yield's owner id in `step` as `owners` names it. */
+function nameOwner(step: Case, owners: ReadonlyMap<string, string>): void {
+  const background = get(step, "background");
+  if (isMapping(background)) background["owner"] = owners.get(background["owner"] as string) ?? background["owner"]!;
+}
+
 /** Return the run log's `lines` projected to SPEC.md's trace. */
 export function trace(lines: readonly string[], flow: ComposedFlow): Value[][] {
+  const owners = ownerNames(lines.map((line) => parseJson(line, "codec") as Case));
   const failure = (payload: Case): Case => {
     const origins = (payload["trace"] as Case[]).map(
       (origin) => new OriginRef(origin["key"] as string),
@@ -2828,6 +2849,7 @@ export function trace(lines: readonly string[], flow: ComposedFlow): Value[][] {
       if (Object.hasOwn(step, "retry_in") && step["retry_in"] !== null) step["retry_in"] = Number(step["retry_in"]);
       // Step times are times.
       for (const time of STEP_TIMES) delete step[time];
+      nameOwner(step, owners);
       if ((get(step, "effective_llm_config") ?? null) !== null) {
         step["effective_llm_config"] = llm(step["effective_llm_config"] as Case);
       }
@@ -3303,12 +3325,14 @@ function checkResults(
  * its time (`at`), the seeded clock values (the `value` of the `system.now` and `system.today`
  * commits), a step's times (`started_at` and `first_token_at` when set), a set `deadline` of a
  * `node_waiting` wait entry or a `pending` step, the recorded flow's folder (`flow.dir`) and the
- * yian version (`yian_version`) replaced by `<masked>`, written again with the log's own encoder.
- * The times and the seeded values come from the case's virtual clock, which starts at the real
- * time; the folder is the case's temporary one; the version changes with each release.
+ * yian version (`yian_version`) replaced by `<masked>`, and each yield's owner id by `o<k>`, `k` its
+ * order of first appearance, written again with the log's own encoder. The times and the seeded
+ * values come from the case's virtual clock, which starts at the real time; the folder is the
+ * case's temporary one; the version changes with each release, and an owner id is random.
  */
 export function masked(text: string): string {
   const lines = text.split("\n").filter((line) => line !== "");
+  const owners = ownerNames(lines.map((line) => parseJson(line, "codec") as Case));
   const mask = (value: unknown): void => {
     if (Array.isArray(value)) value.forEach(mask);
     if (!isMapping(value)) return;
@@ -3331,6 +3355,7 @@ export function masked(text: string): string {
       if (record["kind"] === "node_step") {
         const step = payload["step"] as Case;
         for (const time of STEP_TIMES) if ((step[time] ?? null) !== null) step[time] = "<masked>";
+        nameOwner(step, owners);
       }
       for (const holder of deadlineHolders(record["kind"] as string, payload)) {
         if ((holder["deadline"] ?? null) !== null) holder["deadline"] = "<masked>";

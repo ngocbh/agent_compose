@@ -566,7 +566,7 @@ they are, except as the rules below say), and an empty payload is left out.
 | `run_failed` | null | `failure` |
 | `node_started` | `node_id` | none |
 | `node_step` | `node_id` | `n` (the step's number within the node), `step`, `by` |
-| `pool_commit` | `node_id` | `key` (only when it differs from the node), `value` (left out for `system.now` and `system.today`), `from` (a derived commit's sources), `inbox`, `events`, `closed` (a take commit's), `steps` (a messages commit's), `by` (a send's) |
+| `pool_commit` | `node_id` | `key` (only when it differs from the node), `value` (left out for `system.now` and `system.today`), `from` (a derived commit's sources), `inbox`, `events`, `closed` (a take commit's), `steps` (a messages commit's), `by` (a send's), `background` (a background call's note's) |
 | `node_succeeded` | `node_id` | `commit` (the seq of the `pool_commit` it accepts), `messages` (the seq of its messages commit) |
 | `node_routed` | `node_id` | `handle`, `terminal_failure` |
 | `node_expanded` | `spawner_id` | `prune_ids` |
@@ -810,7 +810,9 @@ the comparison, every `traceback` value, each record's time (`at`), the seeded c
 the recorded flow's folder (`run_started`'s
 `flow.dir`) and the yian version (`yian_version`) are replaced by `"<masked>"`, since the times
 come from the virtual clock, which starts at the real time, the folder is the case's temporary one,
-and the version changes with each release; each line is then written again with the log's own
+and the version changes with each release. A yield's `owner`, a random id, is written `o<k>`, `k`
+its order of first appearance in the log, in the golden log and the trace alike. Each line is then
+written again with the log's own
 encoder, which gives back the line as written. When the log format changes, regenerate the
 golden logs with `--write-logs`, naming each case that has one, and check the diff holds only the
 change. Bun and Node write the same bytes. A golden log goes

@@ -2965,3 +2965,33 @@ host:
 `)["host"] as Case;
   expect(scriptLabel(spec, "chat", name)).toBe(label);
 });
+
+describe("background calls in golden logs and the trace", () => {
+  const AT_TIME = "2026-10-20T14:00:00.000Z";
+  /** A yield of call `r/chat/<n>/0` by owner `owner`. */
+  const yieldRecord = (n: number, owner: string) =>
+    new NodeStepRecord("chat", n, {
+      kind: "tool_result",
+      call_id: `c${n}`,
+      started_at: AT_TIME,
+      output: "Still running",
+      is_error: false,
+      background: { handle: `r/chat/${n}/0`, inbox: "m", tool: "build", label: `build ${n}`, owner, moved: "at_once", cancelled: false },
+    });
+  const note = new PoolCommitRecord("__start__", "__start__.m", { kind: "object", value: { role: "user", parts: [] } }, {
+    sendKey: "background:r/chat/1/0:end",
+    by: { kind: "tool", name: "build", run: "r", node: "chat" },
+    background: { handle: "r/chat/1/0", outcome: "done", result: "built" },
+  });
+  const records = [yieldRecord(1, "3f9c"), yieldRecord(2, "a17e"), yieldRecord(3, "3f9c"), note];
+  const lines = records.map((record, seq) => encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r", seq + 1, record, AT_TIME)));
+
+  test("golden logs and the trace write owner ids by their first appearance, and the trace keeps a note's background", async () => {
+    expect(masked(lines.join("\n")).match(/"owner":"[^"]+"/g)).toEqual(['"owner":"o1"', '"owner":"o2"', '"owner":"o1"']);
+    const flow = await loadFlow("id: f\nname: f\nnodes:\n  v: !str x\noutput: ${v.output}\n");
+    const entries = trace(lines, flow);
+    const owners = entries.slice(0, 3).map((entry) => (((entry[2] as Case)["step"] as Case)["background"] as Case)["owner"]);
+    expect(owners).toEqual(["o1", "o2", "o1"]);
+    expect(entries[3]).toMatchObject(["pool_commit", "__start__", { background: { handle: "r/chat/1/0", outcome: "done", result: "built" } }]);
+  });
+});
