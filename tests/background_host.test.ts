@@ -15,6 +15,7 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { advance, cancel, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
+import { isActionMessage } from "../src/nodes/base.ts";
 import { NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending } from "../src/tools/context.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -503,4 +504,34 @@ test("a loud note is numbered, keyed and signed, and refused before the move, af
   build.finish("done");
   await until(() => settled(log, handle));
   expect(await ctx.background!.note("late")).toEqual({ sent: false, reason: "the call has ended" });
+});
+
+/** `chatLoop()`, but a turn whose messages are all actions skips the agent, as `yian chat` does. */
+const SKIPS_ACTION_ONLY_TURNS = chatLoop({ times: 3 }).replace(
+  "      chat:\n",
+  `      route:
+        kind: case
+        cases:
+          - when: \${not all([len(e.parts) > 0 and all([p.type == "action" for p in e.parts]) for e in heard.output.events])}
+            then: chat
+      chat:\n`,
+);
+
+test("a quiet note is an action signed by the label, and an action-only turn is skipped", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, drive } = await chat(SKIPS_ACTION_ONLY_TURNS, { tools: { build: build.tool }, models: serving(model) }, "go");
+  const ctx = build.calls[0]!.ctx;
+  const handle = ctx.background!.handle;
+  expect(await ctx.background!.note("checkpoint saved", { quiet: true })).toEqual({ sent: true });
+  const value = sendsOf(log).at(-1)!.value;
+  expect(value).toMatchObject({
+    role: "user",
+    author: "build 1",
+    parts: [{ type: "action", tool: "background", summary: "checkpoint saved", arguments: { handle, tool: "build" } }],
+  });
+  expect(isActionMessage(value)).toBe(true);
+  // The loop's take reads it, and the turn skips the agent: no model call.
+  expect((await advance(drive)).status).toBe("waiting");
+  expect(model.requests).toHaveLength(2);
 });
