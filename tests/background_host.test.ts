@@ -675,3 +675,28 @@ test("a hold withholds each unread note by its seq and its own by, and one that 
   expect(callOf(log, H)!.owed).toEqual([noteSeq, later]);
   await hold.release();
 });
+
+test("the last release sends each owed note again, once; a held end goes as its end note", async () => {
+  const { log, ctx, build, notes, H } = await movedCallWithNotes();
+  await ctx.background!.note("50%");
+  const noteSeq = sendsOf(log).at(-1)!.seq;
+  const [outer, inner] = [await holdNotes(log), await holdNotes(log)];
+  build.finish("done");
+  await until(() => settled(log, H));
+  const endSeq = readRunLog(log).at(-1)!.seq; // background_settled{held}
+  await inner.release(); // the outer hold still stands
+  expect(sendsOf(log).at(-1)!.seq).toBe(noteSeq);
+  await outer.release();
+  const again = sendsOf(log).slice(-2);
+  expect(again.map((send) => [send.key, send.background])).toEqual([
+    [`background:${H}:end:again:${noteSeq}`, { handle: H, again: noteSeq }],
+    [`background:${H}:end:again:${endSeq}`, { handle: H, again: endSeq }],
+  ]);
+  expect(again[0]!.value).toMatchObject({ parts: [{ text: `build 1 (handle \`${H}\`) is still running.\n\n50%` }] });
+  expect(again[1]!.value).toMatchObject({ parts: [{ text: expect.stringContaining(`build 1 (handle \`${H}\`) ended after`) }] });
+  expect(callOf(log, H)!.owed).toEqual([]);
+  expect(notes.map((note) => [note.kind, note.seq])).toEqual([["note", noteSeq], ["held", endSeq], ["note", again[0]!.seq], ["end", again[1]!.seq]]);
+  const count = sendsOf(log).length;
+  await outer.release();
+  expect(sendsOf(log)).toHaveLength(count);
+});

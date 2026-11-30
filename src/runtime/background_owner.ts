@@ -154,7 +154,8 @@ export class BackgroundOwners {
   /**
    * Hold the notes of this process's calls of the log at `key` (its real path), whether or not it
    * has an owner yet, until the returned hold is released: a call that ends meanwhile settles
-   * `held`, and each note still unread, or that lands meanwhile, is withheld and owed. Holds nest.
+   * `held`, and each note still unread, or that lands meanwhile, is withheld and owed. Holds nest:
+   * the last release sends what is owed.
    */
   async hold(key: string): Promise<NoteHold> {
     this.#holds.set(key, (this.#holds.get(key) ?? 0) + 1);
@@ -165,8 +166,9 @@ export class BackgroundOwners {
         if (released) return;
         released = true;
         const left = this.#holds.get(key)! - 1;
-        if (left > 0) this.#holds.set(key, left);
-        else this.#holds.delete(key);
+        if (left > 0) return void this.#holds.set(key, left);
+        this.#holds.delete(key);
+        await this.#logs.get(key)?.sendOwed();
       },
     };
   }
@@ -479,6 +481,33 @@ export class LogOwner {
     }
     if (delivered === "held") this.#owed.set(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome });
     this.#tell(call, { kind: delivered, quiet: false, seq, outcome: end.outcome });
+    // The hold may have ended while the settle was sent.
+    if (delivered === "held" && !this.#ports.held(this.key)) await this.sendOwed();
+  }
+
+  /**
+   * Send each owed note again, in seq order, until notes are held again: keyed
+   * `background:<handle>:end:again:<seq>`, saying what it said. One the run refuses is dropped,
+   * warned of unless the run ended, the inbox closed or the note went already.
+   */
+  async sendOwed(): Promise<void> {
+    for (const [seq, sent] of [...this.#owed].sort(([a], [b]) => a - b)) {
+      if (this.#ports.held(this.key)) return;
+      // Another release may have sent it meanwhile.
+      if (!this.#owed.delete(seq)) continue;
+      const { call } = sent;
+      const background: BackgroundSend = { handle: call.handle, again: seq };
+      const op: DeliveryOp = { kind: "send", inbox: call.inbox, event: sent.event, key: `background:${call.handle}:end:again:${seq}`, by: this.#by(call), background };
+      let again: number;
+      try {
+        again = (await this.#send(op)).seq!;
+      } catch (error) {
+        const dropped = error instanceof DeliveryRefused && ["ended", "settled", "inbox_closed"].includes(error.reason);
+        if (!dropped) this.#warn(`background call ${call.label} (handle ${reprText(call.handle)})'s owed note wasn't sent`, error);
+        continue;
+      }
+      await this.#landed(again, sent);
+    }
   }
 
   /** The send of `event`, a note of `call`, to its agent's inbox under `key`, for `background`. */

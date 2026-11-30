@@ -976,37 +976,38 @@ const BACKGROUND_END_OUTCOMES: readonly BackgroundEndOutcome[] = ["done", "faile
 
 /**
  * The background call a send speaks for: its end note (`outcome`, with the call's whole `result`),
- * which settles it; a note `n` it sent while it ran; or the note that it was lost.
+ * which settles it; a note `n` it sent while it ran; a note it owed under seq `again`, sent again;
+ * or the note that it was lost.
  */
 export type BackgroundSend =
   | { readonly handle: string; readonly outcome: BackgroundEndOutcome; readonly result: string }
   | { readonly handle: string; readonly note: number }
+  | { readonly handle: string; readonly again: number }
   | { readonly handle: string; readonly lost: true };
 
 /** The keys of each form of `BackgroundSend`, sorted. */
-const BACKGROUND_SEND_FORMS = [["handle", "outcome", "result"], ["handle", "note"], ["handle", "lost"]] as const;
+const BACKGROUND_SEND_FORMS = [["handle", "outcome", "result"], ["handle", "note"], ["again", "handle"], ["handle", "lost"]] as const;
 
 /**
  * Return a frozen copy of a send's `background`, or `null` for `null` or `undefined`.
  *
  * @throws TypeError when it isn't an object, or its result isn't a string.
  * @throws RangeError when it holds no form's keys, its handle is empty, its outcome is unknown, its
- *   result holds a lone surrogate, its note isn't a positive int, or its `lost` isn't `true`.
+ *   result holds a lone surrogate, its note or `again` isn't a positive int, or its `lost` isn't `true`.
  */
 function validatedBackgroundSend(value: unknown): BackgroundSend | null {
   if (value === null || value === undefined) return null;
-  const shape = "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}";
+  const shape = "background must be {handle, outcome, result}, {handle, note}, {handle, again} or {handle, lost: true}";
   if (!isRecord(value)) throw new YianTypeError(shape);
   const keys = Object.keys(value).sort(compareCodeUnits);
   const form = BACKGROUND_SEND_FORMS.find((names) => names.length === keys.length && names.every((name, at) => name === keys[at]));
   if (form === undefined || (form[1] === "lost" && value["lost"] !== true)) throw new YianRangeError(shape);
   const handle = requireName(value["handle"], "background handle");
-  if (form[1] === "note") {
-    const note = value["note"];
-    if (typeof note !== "number" || !Number.isSafeInteger(note) || note < 1) {
-      throw new YianRangeError("background note must be a positive int");
-    }
-    return Object.freeze({ handle, note });
+  const counted = form.find((name) => name === "note" || name === "again");
+  if (counted !== undefined) {
+    const n = value[counted];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) throw new YianRangeError(`background ${counted} must be a positive int`);
+    return Object.freeze({ handle, [counted]: n } as BackgroundSend);
   }
   if (form[1] === "lost") return Object.freeze({ handle, lost: true });
   const { outcome, result } = value;
@@ -3882,18 +3883,20 @@ function fromFromPayload(value: unknown, label: string): Map<string, number> {
 
 /** A send's `background` as its payload holds it, its note an int token. */
 function backgroundPayload(background: BackgroundSend): JsonObject {
-  return "note" in background ? { ...background, note: BigInt(background.note) } : { ...background };
+  if ("note" in background) return { ...background, note: BigInt(background.note) };
+  return "again" in background ? { ...background, again: BigInt(background.again) } : { ...background };
 }
 
 /**
- * Decode a send's `background` as the record takes it, its note an int; the record checks the rest.
+ * Decode a send's `background` as the record takes it, its note or `again` an int; the record checks the rest.
  *
- * @throws TypeError when it isn't an object, or its note isn't an int token.
- * @throws RangeError when its note is beyond ±(2^53 - 1).
+ * @throws TypeError when it isn't an object, or its note or `again` isn't an int token.
+ * @throws RangeError when its note or `again` is beyond ±(2^53 - 1).
  */
 function backgroundFromPayload(value: unknown, label: string): BackgroundSend {
-  const wire = wireObject(value, label);
-  return (Object.hasOwn(wire, "note") ? { ...wire, note: wireInt(wire["note"], `${label} note`) } : wire) as BackgroundSend;
+  const wire: Record<string, unknown> = { ...wireObject(value, label) };
+  for (const key of ["note", "again"]) if (Object.hasOwn(wire, key)) wire[key] = wireInt(wire[key], `${label} ${key}`);
+  return wire as BackgroundSend;
 }
 
 /** The fields of each `pool_commit` form besides `node_id` and `key`. */

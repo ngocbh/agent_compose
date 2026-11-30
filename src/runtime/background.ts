@@ -261,6 +261,7 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     call.sent.push(seq);
     if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq });
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
+    else if ("again" in send) call.owed = call.owed.filter((seq) => seq !== send.again);
     return;
   }
   if (record instanceof BackgroundSettledRecord) {
@@ -286,7 +287,7 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
 /**
  * Return why the run refuses a send to `inbox` that speaks for the background call `send` names,
  * or `null`: no call of the inbox has its handle (`unknown_call`), or the call already settled
- * (`settled`).
+ * (`settled`); a note sent again, settled or not, unless the call owes it (`settled`).
  */
 export function backgroundSendRefusal(
   b: BackgroundState,
@@ -297,6 +298,7 @@ export function backgroundSendRefusal(
   const handle = reprText(send.handle);
   if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
   if (call.inbox !== inbox) return { reason: "unknown_call", message: `background call ${handle} isn't a call of inbox ${reprText(inbox)}` };
+  if ("again" in send) return call.owed.includes(send.again) ? null : { reason: "settled", message: `background call ${handle} owes no note ${send.again}` };
   if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
   return null;
 }
