@@ -1,7 +1,7 @@
-# `build` declares `background: {wait: 3, max_wait: 60}` and its own required `wait` argument.
-# Under `background_tools: true` the request shows yian's `wait` in its place: a number from 0 to
-# the tool's `max_wait`, described with the tool's default, and no longer required. The model
-# answers without calling it.
+# `build` declares `background: {wait: 3, max_wait: 60}` and its own `wait` argument, which it
+# may not require. Under `background_tools: true` the request shows yian's `wait` in its place: a
+# number from 0 to the tool's `max_wait`, described with the tool's default. The model answers
+# without calling it.
 kind: run
 flow: |
   id: bg
@@ -28,7 +28,7 @@ host:
       parameters:
         type: object
         properties: {target: {type: string}, wait: {type: integer}}
-        required: [target, wait]
+        required: [target]
       results: []
   models:
     chat:
