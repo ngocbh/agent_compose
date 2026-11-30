@@ -10,6 +10,7 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundCancelled } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
@@ -328,4 +329,21 @@ test("onNote hears each note that lands; the last given for the log wins, one le
   log.adopt(buildCall(Promise.resolve(END)));
   await log.settledAll();
   expect([loud.sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: deaf"]]);
+});
+
+test("a call the run's end cancelled is aborted, and its end sends nothing", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  const reasons: unknown[] = [];
+  log.adopt({ ...buildCall(ended.promise), abort: (reason) => void reasons.push(reason) });
+  const map = mapWith(["build 1"]);
+  log.sawState(map); // still open: nothing is aborted
+  map.calls.get(H)!.state = "settled";
+  map.calls.get(H)!.outcome = "cancelled";
+  log.sawState(map);
+  expect(reasons).toEqual([new BackgroundCancelled("run_end")]);
+  ended.resolve(END);
+  await log.settledAll();
+  expect([sent, log.live()]).toEqual([[], []]);
 });

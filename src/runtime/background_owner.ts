@@ -149,6 +149,8 @@ export class LogOwner {
   readonly #claims = new Set<string>();
   /** What this owner warned of once. */
   readonly #warned = new Set<string>();
+  /** The live calls the run's end cancelled, whose ends it would refuse. */
+  readonly #cancelled = new Set<string>();
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -180,6 +182,7 @@ export class LogOwner {
     this.#live.set(call.handle, call);
     const ending: Promise<void> = this.#end(call).finally(() => {
       this.#live.delete(call.handle);
+      this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
@@ -224,17 +227,26 @@ export class LogOwner {
     yianWarn(message);
   }
 
-  /** Abort each call this owner still runs that `background` (the run's calls) settled `cancelled`, as the run's end does. */
+  /**
+   * Abort each call this owner still runs that `background` (the run's calls) settled `cancelled`,
+   * as the run's end does; its end then sends nothing.
+   */
   sawState(background: BackgroundState): void {
     for (const call of this.#live.values()) {
-      if (background.calls.get(call.handle)?.outcome === "cancelled") call.abort(new BackgroundCancelled("run_end"));
+      if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call);
     }
   }
 
   /** Abort every call this owner still runs when `record`, appended outside a segment, ends the run. */
   sawRecord(record: RunRecord): void {
-    if (!(record instanceof RunCancelledRecord)) return;
-    for (const call of this.#live.values()) call.abort(new BackgroundCancelled("run_end"));
+    if (record instanceof RunCancelledRecord) for (const call of this.#live.values()) this.#cancel(call);
+  }
+
+  /** Abort `call`, which the run's end cancelled, once. */
+  #cancel(call: AdoptedCall): void {
+    if (this.#cancelled.has(call.handle)) return;
+    this.#cancelled.add(call.handle);
+    call.abort(new BackgroundCancelled("run_end"));
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
@@ -248,14 +260,16 @@ export class LogOwner {
   }
 
   /**
-   * Wait for `call` to end, then send its end note; never rejects. A note the run refuses as
-   * `ended` or `settled` is dropped, since no one waits for it; any other failure leaves the call
-   * open, with a warning.
+   * Wait for `call` to end, then send its end note; never rejects. A call the run's end cancelled
+   * sends none. A note the run refuses as `ended` or `settled` is dropped, since no one waits for
+   * it; any other failure leaves the call open, with a warning.
    */
   async #end(call: AdoptedCall): Promise<void> {
     let note: NoteEvent;
     try {
       const end = await call.ended;
+      // The run would refuse it as ended, after a pointless open of its log.
+      if (this.#cancelled.has(call.handle)) return;
       const seq = await this.#send(this.#endOp(call, end));
       note = { log: this.#segment.log, handle: call.handle, kind: "end", quiet: false, seq, outcome: end.outcome };
     } catch (error) {
