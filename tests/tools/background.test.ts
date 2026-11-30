@@ -111,3 +111,14 @@ test("yian's wait is read from a call's arguments: absent, a number or an int of
     expect(readWait({ wait }, recorded)).toEqual({ error: "`wait` must be seconds, 0 or more" });
   }
 });
+
+test("a tool that declares background may not require its own wait: yian gives the model one", () => {
+  const parameters = { type: "object", properties: { wait: { type: "integer" } }, required: ["wait"] };
+  const execute = () => "built";
+  expect(() => tool({ name: "build", description: "Build.", parameters, background: { wait: 0 }, execute })).toThrow(
+    new TypeError("FunctionTool 'build' declares background, so its parameters can't require wait: yian gives the model its own"),
+  );
+  expect(tool({ name: "build", description: "Build.", parameters, execute }).background).toBeNull();
+  const optional = { ...parameters, required: [] };
+  expect(tool({ name: "build", description: "Build.", parameters: optional, background: { wait: 0 }, execute }).background).not.toBeNull();
+});
