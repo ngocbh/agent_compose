@@ -619,3 +619,13 @@ test("a hook's text or a progress that isn't well-formed text is left out, with 
     "tool `deploy`'s progress isn't well-formed text, so it is left out",
   ]);
 });
+
+test("a hook that fails warns once, even when its fallback label is refused too", async () => {
+  const build = slowTool({ wait: 0, onYield: () => { throw new Error("no shell"); } });
+  const background = fakeBackground({ labels: { people: ["Build 1"], reserved: {} } });
+  const warnings: string[] = [];
+  const test0 = agentContext({ model: oneCall("build"), tools: { build: build.tool }, background });
+  const { steps } = await withWarnings((message) => void warnings.push(message), () => runAgentWith(test0));
+  expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
+  expect(warnings).toEqual(["tool `build`'s onYield failed (no shell), so its call is signed `build 2`"]);
+});

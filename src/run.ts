@@ -622,7 +622,7 @@ function segmentBackground(
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
-    claimLabel: (label, tool, stem) => owner.claimLabel(label, state.background, tool, stem, labels),
+    claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
   };
   return { capability, owner };

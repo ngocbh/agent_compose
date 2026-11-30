@@ -208,7 +208,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       unlink();
       finish();
     };
-    /** Write the yield of a call that moved for `how`, with its hook's `answer` (`askYield`), and hand it over. */
+    /** Write the yield of a call that moved for `how`, with its hook's `answer` (`hookAnswer`), and hand it over. */
     const commit = (how: BackgroundMove, answer: YieldInfo | string | null) => {
       const { background } = ports;
       const failed = typeof answer === "string" ? answer : null;
@@ -217,10 +217,9 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       let fields: YieldFields;
       let text: string;
       try {
-        // A hook that failed leaves the label to the tool's name.
+        // A hook that failed leaves the label to the tool's name, and the claim warns of it.
         const label = failed === null ? (given?.label ?? call.plan.stem) : call.tool;
-        claim = background.claimLabel(label, call.tool, call.plan.stem);
-        if (failed !== null) warn(`${failed}, so its call is signed \`${claim.label}\``);
+        claim = background.claimLabel(label, call.tool, call.plan.stem, failed);
         const { handle, inbox, tool } = call;
         fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
         const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
@@ -255,7 +254,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       moved.abort();
       const { ask, graceMs } = call.plan;
       if (ask === null) return commit(how, null);
-      void askYield(() => ask(own.signal, context), call.tool, ports.scheduler, graceMs, timer.signal).then((answer) => {
+      void hookAnswer(() => ask(own.signal, context), call.tool, ports.scheduler, graceMs, timer.signal).then((answer) => {
         // A call that ended meanwhile ended in the foreground; one whose group stopped or failed ends with it.
         if (state === "moving" && !own.signal.aborted) commit(how, answer);
       });
@@ -296,7 +295,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
  * usable: it threw or rejected, answered late, or gave anything but `{label?, text?}`, each
  * well-formed text, the label not empty. Never rejects.
  */
-async function askYield(
+async function hookAnswer(
   ask: () => unknown,
   tool: string,
   scheduler: Scheduler,

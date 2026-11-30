@@ -329,8 +329,8 @@ export function fakeBackground(
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
     },
-    claimLabel: (label, tool, stem) => {
-      const claim = owner.claimLabel(label, run, tool, stem, labels);
+    claimLabel: (label, tool, stem, failed) => {
+      const claim = owner.claimLabel(label, run, tool, stem, labels, failed);
       claimed.add(claim.label);
       return {
         label: claim.label,

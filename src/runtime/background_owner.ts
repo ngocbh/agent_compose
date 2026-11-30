@@ -209,12 +209,20 @@ export class LogOwner {
    * reads as another call's (`labelsAlike`), or one `labels` refuse for `tool` (`toolLabelRefusal`)
    * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
    * being the tool's own label, which the run checked at its start; `k` is the first number above
-   * the run's labels of it that none of these refuse. A fallback warns in the caller's context. The
-   * claim holds until `committed()` or `drop()`; a dropped number is free again.
+   * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
+   * why it named no label. A fallback warns once, in the caller's context. The claim holds until
+   * `committed()` or `drop()`; a dropped number is free again.
    *
    * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
-  claimLabel(label: string, background: BackgroundState, tool: string, stem: string, labels: BackgroundLabels): LabelClaim {
+  claimLabel(
+    label: string,
+    background: BackgroundState,
+    tool: string,
+    stem: string,
+    labels: BackgroundLabels,
+    failed: string | null = null,
+  ): LabelClaim {
     const used = [...background.calls.values()].map((call) => call.label);
     const taken = [...used, ...this.#claims];
     /** Why no call of `tool` may sign `candidate`, or `null` when it may. */
@@ -232,13 +240,13 @@ export class LogOwner {
       return `${base} ${k}`;
     };
     let claimed = labelStem(label) === label ? numbered(label, (candidate) => !taken.includes(candidate)) : label;
-    const why = refusal(claimed);
-    if (why !== null) {
+    const why = failed === null ? refusal(claimed) : null;
+    if (failed !== null || why !== null) {
       // Only finitely many numbers of a base `labels` allow are refused, so the numbering ends.
       const base = [tool, stem].find((each) => toolLabelRefusal(each, tool, labels) === null);
       if (base === undefined) throw new YianRangeError(`tool ${reprText(tool)} has no label it may sign a background call with`);
       const fallback = numbered(base, (candidate) => refusal(candidate) === null);
-      yianWarn(`${why}, so it is signed \`${fallback}\``);
+      yianWarn(failed === null ? `${why}, so it is signed \`${fallback}\`` : `${failed}, so its call is signed \`${fallback}\``);
       claimed = fallback;
     }
     this.#claims.add(claimed);

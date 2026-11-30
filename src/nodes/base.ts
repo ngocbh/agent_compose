@@ -722,9 +722,10 @@ export interface NodeBackground {
   /**
    * Claim a label for a call of `tool` (the name the model sees) about to move: `label`, its hook's
    * or else `stem`, the tool's own (numbered when it ends in no number), unless the run's labels or
-   * its other calls' refuse it; then a fallback, with a warning.
+   * its other calls' refuse it, or its hook `failed`, which says why; then a fallback, with one
+   * warning.
    */
-  claimLabel(label: string, tool: string, stem: string): LabelClaim;
+  claimLabel(label: string, tool: string, stem: string, failed?: string | null): LabelClaim;
   /** Hand this process a call that moved, once its yield committed. */
   adopt(call: AdoptedCall): void;
 }
