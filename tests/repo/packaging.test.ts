@@ -48,6 +48,9 @@ import type {
 import type {
   Applied,
   Author,
+  BackgroundContext,
+  BackgroundEnd,
+  BackgroundOptions,
   BeforeToolCall,
   ChangeEntry,
   Erased,
@@ -68,13 +71,16 @@ import type {
   Message as RootMessage,
   ToolSource,
   VectorDBMemoryOptions,
+  YieldInfo,
 } from "../../src/index.ts";
 import type {
+  BackgroundCallInfo,
   JsonMode,
   JsonObject,
   JsonValue,
   Message,
   MessagePart,
+  NoteEvent,
   RecordedMemoryTool as RunRecordedMemoryTool,
   BeforeToolCall as RunBeforeToolCall,
   FlowCallScope as RunFlowCallScope,
@@ -466,6 +472,12 @@ describe("entry points", () => {
       ToolsGateDecision?,
       ToolsToolSource?,
       ToolsFlowCallScope?,
+      BackgroundContext?,
+      BackgroundEnd?,
+      BackgroundOptions?,
+      YieldInfo?,
+      BackgroundCallInfo?,
+      NoteEvent?,
     ];
     expect(names).toEqual([]);
   });

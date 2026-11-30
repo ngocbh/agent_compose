@@ -12,7 +12,11 @@
  * - `evaluateWhen` and `ExpressionError` (`expr/expressions`), and `registerTemplateFn`
  *   (`expr/builtins`);
  * - tools: `ToolContext` and `pending` (`tools/context`), the marker a host tool returns when its
- *   answer comes later; `FunctionTool` and `tool` (`tools/function_tools`); `PermanentToolError`,
+ *   answer comes later, and `BackgroundContext`, what a call in the background gets;
+ *   `backgroundEnd`, `isBackgroundEnd`, the abort reasons `BackgroundCancelled`,
+ *   `BackgroundTimedOut` and `BackgroundDetached` with their `is…` readers, and the types
+ *   `BackgroundOptions`, `BackgroundEnd` and `YieldInfo` (`tools/background`); `FunctionTool` and
+ *   `tool` (`tools/function_tools`); `PermanentToolError`,
  *   `TransientToolError` and `ReportedToolError` (`tools/errors`), and `ToolAttemptsFailed`
  *   (`nodes/tool/node`);
  * - the host calls on a run log, `send`, `withdraw` (with `WithdrawOptions`, `Withdrawal` and
@@ -102,7 +106,20 @@ export {
   type WithdrawnEvent,
   type WithdrawOptions,
 } from "./run.ts";
-export { pending, ToolContext } from "./tools/context.ts";
+export {
+  BackgroundCancelled,
+  BackgroundDetached,
+  type BackgroundEnd,
+  backgroundEnd,
+  type BackgroundOptions,
+  BackgroundTimedOut,
+  isBackgroundCancelled,
+  isBackgroundDetached,
+  isBackgroundEnd,
+  isBackgroundTimedOut,
+  type YieldInfo,
+} from "./tools/background.ts";
+export { type BackgroundContext, pending, ToolContext } from "./tools/context.ts";
 export { PermanentToolError, ReportedToolError, TransientToolError } from "./tools/errors.ts";
 export { FunctionTool, tool } from "./tools/function_tools.ts";
 export type {

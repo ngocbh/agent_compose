@@ -33,6 +33,16 @@ import * as base from "../../src/nodes/base.ts";
 import { ToolAttemptsFailed } from "../../src/nodes/tool/node.ts";
 import * as run from "../../src/run.ts";
 import { FlowEngine } from "../../src/runtime/engine.ts";
+import {
+  BackgroundCancelled,
+  BackgroundDetached,
+  backgroundEnd,
+  BackgroundTimedOut,
+  isBackgroundCancelled,
+  isBackgroundDetached,
+  isBackgroundEnd,
+  isBackgroundTimedOut,
+} from "../../src/tools/background.ts";
 import { pending, ToolContext } from "../../src/tools/context.ts";
 import { PermanentToolError, ReportedToolError, TransientToolError } from "../../src/tools/errors.ts";
 import { FunctionTool, tool } from "../../src/tools/function_tools.ts";
@@ -195,6 +205,14 @@ test("the package root exports exactly its documented root list plus ToolAttempt
     MemoryRef,
     authoredText,
     escapeAuthorTags,
+    backgroundEnd,
+    isBackgroundEnd,
+    BackgroundCancelled,
+    BackgroundTimedOut,
+    BackgroundDetached,
+    isBackgroundCancelled,
+    isBackgroundTimedOut,
+    isBackgroundDetached,
   };
   expect(Object.keys(yian).sort()).toEqual(Object.keys(expected).sort());
   const exported = yian as Record<string, unknown>;

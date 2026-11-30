@@ -87,3 +87,12 @@ test("backgroundEnd carries a reply and a note, and the abort reasons say why, a
   ]);
   expect(reasons.slice(0, 3).every((reason) => reason instanceof Error)).toBe(true);
 });
+
+test("the root entry exports the background tool API", async () => {
+  const root = await import("../../src/index.ts");
+  const values = [root.backgroundEnd, root.isBackgroundEnd, root.BackgroundCancelled, root.BackgroundTimedOut, root.BackgroundDetached];
+  expect(values.map((value) => typeof value)).toEqual(["function", "function", "function", "function", "function"]);
+  const readers = [root.isBackgroundCancelled, root.isBackgroundTimedOut, root.isBackgroundDetached];
+  expect(readers.map((reader) => reader(new root.BackgroundCancelled("model")))).toEqual([true, false, false]);
+  expect(root.isBackgroundEnd(root.backgroundEnd({ reply: "r", note: "n" }))).toBe(true);
+});
