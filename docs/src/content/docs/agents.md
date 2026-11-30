@@ -633,7 +633,8 @@ background**:
 - A call still running when its process exits is lost, as is a note still being sent again while
   another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
   and it counts toward the cap. So does a call whose end note can't be sent at all (a disk error,
-  say), which is only warned of.
+  say), which is only warned of. A note a [hold](/embedding/#hold-background-notes) withheld stays
+  owed, and no later process sends it.
 
 ## Skills
 
