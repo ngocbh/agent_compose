@@ -90,9 +90,10 @@ export function windowPlan(
  * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused; `null` under the cap.
  */
 export function capRefusal(open: number): string | null {
-  if (open < current().backgroundMaxOpen) return null;
-  const are = open === 1 ? "call is" : "calls are";
-  return `${open} background ${are} open; wait for a note saying one ended before you start another.`;
+  const most = current().backgroundMaxOpen;
+  if (open < most) return null;
+  const calls = most === 1 ? "call" : "calls";
+  return `At most ${most} background ${calls} may be open at once; wait for a note saying one ended before you start another.`;
 }
 
 /**

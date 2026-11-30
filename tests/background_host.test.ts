@@ -418,7 +418,7 @@ test("two agents on one steer inbox share its calls and its cap", async () => {
   );
   const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_OPEN: "1" }) };
   const { log } = await chat(TWO_AGENTS_ONE_INBOX, options, "go");
-  expect(resultText(stepsOf(log, "b"), "c1")).toBe("1 background call is open; wait for a note saying one ended before you start another.");
+  expect(resultText(stepsOf(log, "b"), "c1")).toBe("At most 1 background call may be open at once; wait for a note saying one ended before you start another.");
   expect(backgroundOfLog(log).map((call) => [call.node, call.inbox, call.state])).toEqual([["a", "m", "open"]]);
   expect(build.calls).toHaveLength(1);
 });
@@ -463,7 +463,7 @@ test("the cap counts another reply's calls as they stood at the reply, so a resu
   await until(() => build.calls.length === 2);
   build.finish("A done"); // its note steers turn 2's first call, which moves
   await running;
-  const refusal = "2 background calls are open; wait for a note saying one ended before you start another.";
+  const refusal = "At most 2 background calls may be open at once; wait for a note saying one ended before you start another.";
   expect(resultText(stepsOf(log, "loop#1/chat"), "c2")).toBe(refusal);
   // Cut after the first call's yield, before the refusal: a resume checks the second call again.
   const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "");

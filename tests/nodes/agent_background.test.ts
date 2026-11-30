@@ -543,7 +543,7 @@ test("over the cap a background-mode call is refused before the gate, with a tex
   const background = fakeBackground({ open: ["build 1"] }); // one already open on m
   const { steps } = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: build.tool }, background, beforeToolCall }));
   expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
-  expect(resultText(steps, "c2")).toBe("2 background calls are open; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c2")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
   expect(gated).toEqual(["r/chat/1/0"]);
   expect(build.calls).toHaveLength(1);
 });
@@ -555,7 +555,7 @@ test("the cap counts a group's earlier background-mode calls from their check, b
   const model = callsTo(["build", "lookup", "build", "build"]);
   const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool, lookup: lookup.tool }, background: fakeBackground() }));
   expect(["c1", "c2", "c3"].map((id) => yieldOf(steps, id)?.["label"] ?? null)).toEqual(["build 1", null, "build 2"]);
-  expect(resultText(steps, "c4")).toBe("2 background calls are open; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c4")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
 });
 
 test("the cap leaves out a reply's earlier calls that ended in their window or were refused", async () => {
