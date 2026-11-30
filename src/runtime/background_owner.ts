@@ -124,7 +124,8 @@ export class BackgroundOwners {
 
   /**
    * Return the owner of the log at `key` (its real path), made on first use, and take `segment`'s
-   * delivery options, clock and limits for it: the segment that moved the run last wins.
+   * delivery options, clock, limits and `onNote` for it: the segment that moved the run last wins,
+   * and one that leaves `onNote` out keeps the last.
    */
   forLog(key: string, segment: OwnerSegment): LogOwner {
     let log = this.#logs.get(key);

@@ -10,7 +10,7 @@ import { buildGrow } from "../../src/compile/expand.ts";
 import { copyGraph } from "../../src/compile/model.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
-import { virtualScheduler } from "../../src/platform.ts";
+import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
 import { applyBackgroundRecord, BackgroundState, openOnInbox, settleAtEnd } from "../../src/runtime/background.ts";
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
@@ -428,7 +428,10 @@ output: \${step.output}
 `;
 
 test("a yield is checked against the run's own inbox, whatever type a def's input gives it", async () => {
-  const { flow, log, result } = await ranToEnd(THROUGH_A_DEF);
+  // The agent's calls stay in the foreground, with a warning that its steer inbox can't hold a note.
+  const warned: string[] = [];
+  const { flow, log, result } = await withWarnings((message) => void warned.push(message), () => ranToEnd(THROUGH_A_DEF));
+  expect(warned).toHaveLength(1);
   expect(result.status).toBe("succeeded");
   expect(inboxHoldsMessages(replayLog(log, flow), "m")).toBe(false);
   yieldIntoLog(log, "r/step/chat/1/0", { inbox: "m", label: "build 1" });

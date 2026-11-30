@@ -608,7 +608,8 @@ function segmentBackground(
   const { backgroundNoteChars: noteChars, maxEventBytes } = state.runDefaults;
   const { log, delivery, scheduler, options } = segment;
   const limits = { noteChars, maxEventBytes };
-  const owner = BACKGROUND.forLog(key, { runId: state.runId!, log, delivery, scheduler, limits, onNote: options?.onNote });
+  const runId = requiredStateRunId(state);
+  const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, onNote: options?.onNote });
   const capability: NodeBackground = {
     owner: () => owner.owner(),
     open: (inbox) => openOnInbox(state.background, inbox),
@@ -5254,8 +5255,9 @@ function resultFromState(
   if (terminal === null && state.waits.waiting.size > 0) {
     const live = new Set(owner?.live().map((call) => call.handle));
     const open = [...state.background.calls.values()].filter((call) => call.state === "open");
-    const background = open.map(({ yieldSeq: _seq, moved: _moved, settledAt: _at, ...call }) => {
-      return { ...call, live: live.has(call.handle) };
+    const background = open.map((call): BackgroundCallInfo => {
+      const { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered } = call;
+      return { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered, live: live.has(handle) };
     });
     return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits), background });
   }
