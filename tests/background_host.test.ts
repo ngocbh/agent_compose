@@ -16,7 +16,7 @@ import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
 import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send, withdraw } from "../src/run.ts";
-import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { BackgroundSettledRecord, InboxWithdrawnRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -771,6 +771,25 @@ test("onNote runs in the owner's process for each note; an advance that omits it
   expect(warned).toEqual(["a host's onNote for background call build 1 threw: host bug"]);
 });
 
+test("a note withheld while the host lets the notes go is sent again, and the agent reads it once", async () => {
+  const { log, drive, ctx, build, H, model } = await movedCallWithNotes();
+  const hold = await holdNotes(log);
+  // The host releases as the withhold's withdraw is about to land.
+  const sent = await withAppendHook(
+    (_log, record) => void (record instanceof InboxWithdrawnRecord && hold.release()),
+    () => ctx.background!.note("50%"),
+  );
+  expect(sent).toEqual({ sent: true });
+  await until(() => sendsOf(log).some((send) => send.key?.startsWith(`background:${H}:end:again:`) === true));
+  expect(callOf(log, H)!.owed).toEqual([]);
+  build.finish("done");
+  await until(() => settled(log, H));
+  await advance(drive);
+  const reads = model.requests.filter((request) => JSON.stringify(request).includes("50%"));
+  expect(reads.length).toBeGreaterThan(0);
+  expect(sendsOf(log).filter((send) => JSON.stringify(send.value).includes("50%"))).toHaveLength(2); // the note and its resend
+});
+
 test("an end withheld twice, whose second resend a host takes, reads withdrawn", async () => {
   const { log, env, build, notes, H } = await movedCallWithNotes();
   build.finish("done");
@@ -786,4 +805,14 @@ test("an end withheld twice, whose second resend a host takes, reads withdrawn",
   // The run's own fold, on replay, reads the same.
   expect(replayLog(log, await loadFlow(chatLoop({ times: 3 }))).background.calls.get(H)).toEqual(callOf(log, H));
   expect(notes.at(-1)).toMatchObject({ kind: "taken", seq: second.seq });
+});
+
+test("a withdraw by the call's own by outside a hold owes the note, and it goes again at once", async () => {
+  const { log, env, ctx, H } = await movedCallWithNotes();
+  await ctx.background!.note("50%");
+  const note = sendsOf(log).at(-1)!;
+  const taken = await withdraw(log, "m", { env, by: note.by });
+  expect(taken.map((event) => event.seq)).toEqual([note.seq]);
+  await until(() => sendsOf(log).at(-1)!.key === `background:${H}:end:again:${note.seq}`);
+  expect(callOf(log, H)!.owed).toEqual([]);
 });
