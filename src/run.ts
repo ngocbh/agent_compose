@@ -1990,6 +1990,9 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     const locator = resolve(log);
     // The registry's key: the file itself, however the path names it (throws ENOENT when missing).
     const key = realpathSync(locator);
+    // Taken whether or not the run moves: the last `onNote` given for the run wins.
+    const onNote = options.background?.onNote;
+    if (onNote !== undefined) BACKGROUND.ownerOf(key)?.listen(onNote);
     const scheduler = options.scheduler ?? realScheduler;
     const clock = () => scheduler.now();
     // Resolved before the hold is awaited, like the log.

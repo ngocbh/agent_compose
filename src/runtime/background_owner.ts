@@ -163,7 +163,12 @@ export class LogOwner {
   /** @internal Take `segment`'s delivery options, clock, limits and `onNote` from now on. */
   refresh(segment: OwnerSegment): void {
     this.#segment = segment;
-    if (segment.onNote !== undefined) this.#onNote = segment.onNote;
+    if (segment.onNote !== undefined) this.listen(segment.onNote);
+  }
+
+  /** Call `onNote` once each note lands from now on; `null` for no one. */
+  listen(onNote: ((note: NoteEvent) => void) | null): void {
+    this.#onNote = onNote;
   }
 
   /** This process's owner id in the run: made at the first call, then kept for the log. */

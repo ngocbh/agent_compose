@@ -321,3 +321,19 @@ output: \${chat.output}
   expect(sendsOf(log).at(-1)).toMatchObject({ by: { kind: "tool", name: "build", run: "r", node: "chat" } });
   expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters" }] });
 });
+
+test.each(["a new listener", "null"] as const)("an advance that can't move the run still takes its onNote (%s)", async (second) => {
+  const build = slowTool({ wait: 0 });
+  const heard: string[] = [];
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const first = { tools: { build: build.tool }, models: serving(model), background: { onNote: () => void heard.push("first") } };
+  const { log, env: runEnv, result } = await chat(chatLoop({ times: 2 }), first, "go");
+  // Nothing can move, so this advance returns at once.
+  const onNote = second === "null" ? null : () => void heard.push("second");
+  const again = await advance({ log, env: runEnv, tools: { build: build.tool }, models: serving(model), background: { onNote } });
+  expect([result.status, again.status]).toEqual(["waiting", "waiting"]);
+  build.finish("exit 0");
+  await until(() => settled(log, handleOf(log, "c1")));
+  await settleTicks();
+  expect(heard).toEqual(second === "null" ? [] : ["second"]);
+});
