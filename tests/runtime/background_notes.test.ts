@@ -27,16 +27,16 @@ test("the end note names its label, handle, outcome and time, and is cut to fit 
   // Cut at the note's characters, which a surrogate pair counts as one; the result stays whole.
   const cut = endNote(call, { outcome: "done", text: "x".repeat(20), result: "x".repeat(20) }, { ...limits, noteChars: 10 });
   // The cut points to background_wait, which returns the whole result.
-  expect(cut.text.endsWith("\n\nxxxxxxxxxx\n… cut at 10 characters; background_wait returns all of it")).toBe(true);
+  expect(cut.text.endsWith("\n\nxxxxxxxxxx\n… cut at 10 characters; background_wait with its handle returns all of it")).toBe(true);
   expect(cut.result).toBe("x".repeat(20));
   const faces = endNote(call, { outcome: "done", text: "😀".repeat(20), result: "😀" }, { ...limits, noteChars: 10 });
-  expect(faces.text.endsWith(`\n\n${"😀".repeat(10)}\n… cut at 10 characters; background_wait returns all of it`)).toBe(true);
+  expect(faces.text.endsWith(`\n\n${"😀".repeat(10)}\n… cut at 10 characters; background_wait with its handle returns all of it`)).toBe(true);
   // Cut further until the message fits the run's events, as long as fits; the result too.
   const wide = endNote(call, { outcome: "done", text: "é".repeat(5000), result: "é".repeat(5000) }, { ...limits, maxEventBytes: 2_000 });
   expect(eventSize(wide.message)).toBeLessThanOrEqual(2_000);
-  const kept = Number(/… cut at (\d+) characters; background_wait returns all of it$/.exec(wide.text)![1]);
+  const kept = Number(/… cut at (\d+) characters; background_wait with its handle returns all of it$/.exec(wide.text)![1]);
   const head = wide.text.slice(0, wide.text.indexOf("é"));
-  const cutAfter = (chars: number) => `${head}${"é".repeat(chars)}\n… cut at ${chars} characters; background_wait returns all of it`;
+  const cutAfter = (chars: number) => `${head}${"é".repeat(chars)}\n… cut at ${chars} characters; background_wait with its handle returns all of it`;
   expect(wide.text).toBe(cutAfter(kept));
   expect(eventSize({ ...wide.message, parts: [{ type: "text", text: cutAfter(kept + 1) }] })).toBeGreaterThan(2_000);
   expect(wide.result.length).toBeLessThan(5000);

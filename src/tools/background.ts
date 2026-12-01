@@ -43,7 +43,7 @@ export function builtinSpecs(maxWaitS: number): ToolSpec[] {
     new ToolSpec({
       name: BACKGROUND_WAIT,
       description:
-        "Wait for one of your background calls to end and read its result, or a call that has ended to read all of it. It returns early when a new message comes.",
+        "Wait for one of your background calls to end and read its result, or a call that has ended to read all of it. It returns early when a new message comes. A call whose end it returns gets no note.",
       parameters: {
         type: "object",
         properties: {

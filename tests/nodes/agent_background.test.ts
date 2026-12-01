@@ -716,6 +716,7 @@ test("under background_tools the three built-ins are granted after the tools, ne
   const { log, env } = await chat(chatLoop({ times: 1 }), { tools: { build: slowTool().tool }, models: serving(on), beforeToolCall }, "go");
   expect(on.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build", "background_list", "background_wait", "background_cancel"]);
   expect(on.requests[0]!.tools[2]!.parameters["properties"]).toMatchObject({ seconds: { type: "number", minimum: 0, maximum: 120 } });
+  expect(on.requests[0]!.tools[2]!.description).toEndWith("A call whose end it returns gets no note.");
   expect(gated).toEqual([]);
   expect((await agentCall(log, { nodeId: "loop#0/chat", n: 1 }, { env })).digestMismatch).toBe(false);
   const off = new ScriptedModel([textReply("ok")], CONFIG);

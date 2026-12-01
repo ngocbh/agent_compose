@@ -47,8 +47,8 @@ export interface EndNote {
  * `limits.noteChars` characters (code points), then further until the message fits
  * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
  * `maxEventBytes`. A cut text ends with where it was cut, and a cut of the agent's text says that
- * `background_wait` returns all of it. A lone surrogate in the text or the result is replaced by
- * U+FFFD.
+ * `background_wait` with the call's handle returns all of it. A lone surrogate in the text or the
+ * result is replaced by U+FFFD.
  */
 export function endNote(
   call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
@@ -58,7 +58,7 @@ export function endNote(
   const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
   const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
   const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
-  const text = noteText(head, end.text, limits, message, "; background_wait returns all of it");
+  const text = noteText(head, end.text, limits, message, "; background_wait with its handle returns all of it");
   // A lone surrogate can't be written to the log, so it reads as U+FFFD.
   const result = fitted(end.result.toWellFormed(), Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
   return { text, message: message(text), result };

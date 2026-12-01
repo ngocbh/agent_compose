@@ -555,7 +555,7 @@ output: \${chat.output}
   build.finish("exit 0");
   await until(() => settled(log, "r/chat/1/0"));
   expect(sendsOf(log).at(-1)).toMatchObject({ by: { kind: "tool", name: "build", run: "r", node: "chat" } });
-  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters; background_wait returns all of it" }] });
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters; background_wait with its handle returns all of it" }] });
 });
 
 test.each(["a new listener", "null"] as const)("an advance that can't move the run still takes its onNote (%s)", async (second) => {
@@ -1086,7 +1086,7 @@ test("background_wait reads an end note's whole result from the run log", async 
   const { log, drive } = await chat(chatLoop({ times: 2 }), { runId: "r", tools: { build: build.tool }, models: serving(model), env }, "go");
   build.finish("x".repeat(20));
   await until(() => settled(log, handle));
-  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: expect.stringContaining("… cut at 5 characters; background_wait returns all of it") }] });
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: expect.stringContaining("… cut at 5 characters; background_wait with its handle returns all of it") }] });
   await advance(drive);
   expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe(`build 1 (handle \`${handle}\`) has ended: done.\n\n${"x".repeat(20)}`);
 });
@@ -1388,4 +1388,17 @@ test("two agents on one steer inbox wait on one call: the second reads that anot
   );
   expect(resultText(stepsOf(log, "a"), "w1")).toStartWith(`build 1 (handle \`${handle}\`) ended after`);
   expect(callOf(log, handle)!.delivered).toBe("shown");
+});
+
+test("a cut end note says background_wait with the call's handle returns all of it; a wait with none finds nothing open", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), textReply("started"), callReply(["background_wait", {}, "w1"]), textReply("read it")];
+  const env = hostEnv(dir, { YIAN_BACKGROUND_NOTE_CHARS: "5" });
+  const { log, drive } = await chat(chatLoop({ times: 2 }), { runId: "r", tools: { build: build.tool }, models: serving(new ScriptedModel(replies, CONFIG)), env }, "go");
+  build.finish("x".repeat(20));
+  await until(() => settled(log, handle));
+  expect((sendsOf(log).at(-1)!.value["parts"] as { text: string }[])[0]!.text).toEndWith("… cut at 5 characters; background_wait with its handle returns all of it");
+  await advance(drive);
+  expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe("No background calls are open.");
 });
