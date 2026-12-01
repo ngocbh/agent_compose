@@ -15,8 +15,11 @@ export function filled(template: string, fills: ReadonlyMap<string, Fill>): Sour
   return parseSourceDocument(template, "t.yaml", undefined, undefined, fills);
 }
 
-/** Load `template` filled with `fills`, as the loader loads a filled flow, its CODE refs against `dir`. */
-export function loadFilled(template: string, fills: ReadonlyMap<string, Fill>, dir: string): Promise<ComposedFlow> {
+/**
+ * Load `template` filled with `fills`, as the loader loads a filled flow, its CODE refs against
+ * `dir`; an error in pass 2 rejects, as a load's does.
+ */
+export async function loadFilled(template: string, fills: ReadonlyMap<string, Fill>, dir: string): Promise<ComposedFlow> {
   return loadFlowFile(filled(template, fills), null, null, new LoadCtx(), dir);
 }
 

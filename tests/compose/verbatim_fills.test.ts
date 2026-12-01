@@ -11,9 +11,11 @@ import { join } from "node:path";
 
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
+import type { AgentNode } from "../../src/nodes/agent/node.ts";
+import type { CodeNode } from "../../src/nodes/code/node.ts";
 import { runFlow } from "../../src/run.ts";
 import { loadErrorAsync } from "../helpers/declarations.ts";
-import { fillsOf, loadFilled } from "../helpers/fills.ts";
+import { fillsOf, IN_CODE, IN_DIRECTIVE, loadFilled, P5 } from "../helpers/fills.ts";
 import { NO_ENV, serving, textReply } from "../helpers/run_state_fixtures.ts";
 
 let tmp: string;
@@ -125,5 +127,94 @@ describe("expression fields", () => {
   test("a lone list prompt item a host gives names the fix without !include", async () => {
     const error = await loadErrorAsync(loadFilled(agent("    prompt: [{{m}}]\n"), host("  m: hi\n"), tmp));
     expect(error.message).toContain("put the text under `user:`");
+  });
+});
+
+describe("every fillable field", () => {
+  const V = "VB a $$ b $${x}";
+  const HOST_V = host("  v: 'VB a $$ b $${x}'\n");
+
+  /** The text of the last message `f`'s agent sent. */
+  const lastSent = async (f: ComposedFlow) => (await sent(f)).at(-1)![1];
+  /** The text of the first message `f`'s agent sent: its system prompt. */
+  const firstSent = async (f: ComposedFlow) => (await sent(f))[0]![1];
+  /** `f`'s output, run with `q: Q`. */
+  const output = (f: ComposedFlow) => outputOf(f, { q: "Q" });
+  /** `f`'s output, run with no input. */
+  const bare = (f: ComposedFlow) => outputOf(f);
+  /** Field `k` of `f`'s output, a record. */
+  const outputK = async (f: ComposedFlow) => ((await outputOf(f)) as { k: string }).k;
+  /** The first item of `f`'s output, a list. */
+  const firstOutput = async (f: ComposedFlow) => ((await outputOf(f, { q: "Q" })) as string[])[0];
+  /** The model `f`'s agent `a` is configured with. */
+  const model = (f: ComposedFlow) => (f.compiled.nodes.get("a") as AgentNode).llmConfig?.["model"];
+  /** The code node `c` of `f`. */
+  const codeNode = (f: ComposedFlow) => f.compiled.nodes.get("c") as CodeNode;
+
+  /**
+   * A flow whose map node `m` calls the def `echo` once, its `input:` binding `x` written `binding`;
+   * its output is the list of what `echo` returns. A map reads its `input:` the same way whichever
+   * callable it runs, a tool or a def.
+   */
+  const mapped = (binding: string) =>
+    "id: f\nname: f\ninput:\n  q: !str\ndefs:\n  echo:\n    input:\n      x: !str\n    nodes:\n      v:\n        kind: code\n" +
+    "        input:\n          x: ${input.x}\n        output: !str\n        code: return inputs.x\n    output: ${v.output}\n" +
+    `nodes:\n  m:\n    kind: map\n    over: [1]\n    call: echo\n    input:\n      x: ${binding}\noutput: \${m.output}\n`;
+
+  test.each([
+    ["prompt", agent("    prompt: {{v}}\n"), lastSent, V],
+    ["prompt, spliced", agent('    prompt: "<{{v}}>"\n'), lastSent, `<${V}>`],
+    ["system_prompt", agent("    system_prompt: {{v}}\n    prompt: hi\n"), firstSent, V],
+    ["system_prompt, spliced", agent('    system_prompt: "<{{v}}>"\n    prompt: hi\n'), firstSent, `<${V}>`],
+    ["a list prompt's user:", agent("    prompt:\n      - user: {{v}}\n"), lastSent, V],
+    ["a list prompt's user:, spliced", agent('    prompt:\n      - user: "<{{v}}>"\n'), lastSent, `<${V}>`],
+    ["a binding", code("    input:\n      x: {{v}}\n", "inputs.x"), output, V],
+    ["a binding, spliced", code('    input:\n      x: "<{{v}}>"\n', "inputs.x"), output, `<${V}>`],
+    ["a tagged binding", code("    input:\n      x: !str {{v}}\n", "inputs.x"), output, V],
+    ["a tagged binding, spliced", code('    input:\n      x: !str "<{{v}}>"\n', "inputs.x"), output, `<${V}>`],
+    ["a map node's input:", mapped("{{v}}"), firstOutput, V],
+    ["a map node's input:, spliced", mapped('"<{{v}}>"'), firstOutput, `<${V}>`],
+    ["the flow's output", "id: f\nname: f\nnodes: {}\noutput: {{v}}\n", bare, V],
+    ["the flow's output, spliced", 'id: f\nname: f\nnodes: {}\noutput: "<{{v}}>"\n', bare, `<${V}>`],
+    ["a field of the flow's output:", "id: f\nname: f\nnodes: {}\noutput: {k: {{v}}}\n", outputK, V],
+    ["a field of the flow's output:, spliced", 'id: f\nname: f\nnodes: {}\noutput: {k: "<{{v}}>"}\n', outputK, `<${V}>`],
+    ["a value entry", "id: f\nname: f\nnodes:\n  e: !str {{v}}\noutput: ${e.output}\n", bare, V],
+    ["a value entry, spliced", 'id: f\nname: f\nnodes:\n  e: !str "<{{v}}>"\noutput: ${e.output}\n', bare, `<${V}>`],
+    ["an llm_config field", agent("    llm_config: {provider: openai, model: {{v}}}\n    prompt: hi\n"), model, V],
+    ["an llm_config field, spliced", agent('    llm_config: {provider: openai, model: "<{{v}}>"}\n    prompt: hi\n'), model, `<${V}>`],
+    ["an env value", code("    env: {note: {{v}}}\n", '"x"'), (f: ComposedFlow) => codeNode(f).env?.["note"], V],
+    ["an env value, spliced", code('    env: {note: "<{{v}}>"}\n', '"x"'), (f: ComposedFlow) => codeNode(f).env?.["note"], `<${V}>`],
+    ["description", "id: f\nname: f\ndescription: {{v}}\nnodes: {}\noutput: x\n", (f: ComposedFlow) => f.description, V],
+    ["description, spliced", 'id: f\nname: f\ndescription: "<{{v}}>"\nnodes: {}\noutput: x\n', (f: ComposedFlow) => f.description, `<${V}>`],
+    ["an input default", "id: f\nname: f\ninput:\n  x: !str {{v}}\nnodes: {}\noutput: ${input.x}\n", bare, V],
+    ["an input default, spliced", 'id: f\nname: f\ninput:\n  x: !str "<{{v}}>"\nnodes: {}\noutput: ${input.x}\n', bare, `<${V}>`],
+    ["a variable", agent("    variables:\n      w: !str {{v}}\n    prompt: ${w}\n"), lastSent, V],
+    ["a variable, spliced", agent('    variables:\n      w: !str "<{{v}}>"\n    prompt: ${w}\n'), lastSent, `<${V}>`],
+    ["node_name", code("    node_name: {{v}}\n", '"x"'), (f: ComposedFlow) => codeNode(f).title, V],
+    ["node_name, spliced", code('    node_name: "<{{v}}>"\n', '"x"'), (f: ComposedFlow) => codeNode(f).title, `<${V}>`],
+  ] as [string, string, (f: ComposedFlow) => unknown, string][])("%s reads a host's value as given", async (_, template, read, want) => {
+    expect(await read(await loadFilled(template, HOST_V, tmp))).toBe(want);
+  });
+
+  test.each([
+    ["code, whole", "id: f\nname: f\nnodes:\n  c:\n    kind: code\n    output: !str\n    code: {{v}}\noutput: ${c.output}\n"],
+    ["code, spliced", "id: f\nname: f\nnodes:\n  c:\n    kind: code\n    output: !str\n    code: 'return \"<{{v}}>\"'\noutput: ${c.output}\n"],
+  ])("%s refuses a host's value: host data never becomes code", async (_, template) => {
+    expect((await loadErrorAsync(loadFilled(template, HOST_V, tmp))).message).toBe(IN_CODE);
+  });
+});
+
+describe("probe p5: a plain call(...) with a text hole", () => {
+  test("a host's value is refused at load; it never writes the call's arguments", async () => {
+    expect((await loadErrorAsync(loadFilled(P5, host('  v: "one, b=two"\n'), tmp))).message).toBe(IN_DIRECTIVE);
+  });
+
+  test("an authored fill is typed in, so it does write them, as the flow author's own text", async () => {
+    expect(await outputOf(await loadFilled(P5, fillsOf('  v: "one, b=two"\n'), tmp))).toBe("a=one b=two");
+  });
+
+  test("quoted, the call is text, and a host's value fills it as text", async () => {
+    const quoted = P5.replace("x: call(helper, a={{v}})", 'x: "call(helper, a={{v}})"');
+    expect(await outputOf(await loadFilled(quoted, host('  v: "one, b=two"\n'), tmp))).toBe("call(helper, a=one, b=two)");
   });
 });
