@@ -15,7 +15,7 @@ import { type Fill, SourceDocument } from "../../src/compose/source/document.ts"
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 import { loadErrorAsync } from "../helpers/declarations.ts";
-import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, loadFilled, P5 } from "../helpers/fills.ts";
+import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, IN_USES, loadFilled, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -306,6 +306,14 @@ describe("host values at code: fields", () => {
     expect(code(fillsOf("  v: return 1\n"))).toBe("return 1");
     const layer = SourceDocument.parseFilling("fill:\n  v: !include(str) body.ts\n", "f.yaml", new Map([["body.ts", "return 2"]]));
     expect(code(layer.fills("fill"))).toBe("return 2");
+  });
+
+  test.each([
+    ["a whole uses: entry", 'id: f\nname: f\nuses:\n  t: "{{v}}"\nnodes: {}\noutput: x\n', "  v: ./x.ts\n"],
+    ["a uses: entry spliced into", "id: f\nname: f\nuses:\n  t: ./{{v}}.ts\nnodes: {}\noutput: x\n", "  v: x\n"],
+  ])("%s refuses a host's value, which would pick the code that runs; an authored fill fills it", (_, template, lines) => {
+    expect(() => filled(template, fillsOf(lines, { verbatim: true }))).toThrow(IN_USES);
+    expect(filled(template, fillsOf(lines)).root.child("uses").child("t").value).toStartWith("./x");
   });
 
   test("a field named code in a binding is data, so a host's value fills it", () => {

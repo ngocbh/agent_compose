@@ -12,7 +12,7 @@ import {
   HOLE_ESCAPE,
   holePlaceError,
   type HoleSite,
-  isCodeField,
+  codeField,
   readHoles,
   SCAN_MARK,
   verbatimSyntax,
@@ -527,18 +527,22 @@ describe("verbatimSyntax, directives", () => {
   });
 });
 
-describe("isCodeField", () => {
+describe("codeField", () => {
   test.each([
-    [["nodes", "c", "code"], true],
-    [["nodes", "l", "nodes", "c", "code"], true],
-    [["defs", "d", "code"], true],
-    [["defs", "d", "nodes", "c", "code"], true],
-    [["nodes", "c", "input", "code"], false],
-    [["nodes", "c", "env", "code"], false],
-    [["typedefs", "T", "code"], false],
-    [["nodes", "c", "prompt"], false],
-    [["nodes", "c", "tools", 0], false],
-  ] as [(string | number)[], boolean][])("%j: %p", (path, want) => {
-    expect(isCodeField(path)).toBe(want);
+    [["nodes", "c", "code"], "code"],
+    [["nodes", "l", "nodes", "c", "code"], "code"],
+    [["defs", "d", "code"], "code"],
+    [["defs", "d", "nodes", "c", "code"], "code"],
+    [["uses", "t"], "uses"],
+    [["uses", "t", "path"], "uses"],
+    [["defs", "d", "uses", "t"], "uses"],
+    [["nodes", "c", "uses", "t"], null],
+    [["nodes", "c", "input", "code"], null],
+    [["nodes", "c", "env", "code"], null],
+    [["typedefs", "T", "code"], null],
+    [["nodes", "c", "prompt"], null],
+    [["nodes", "c", "tools", 0], null],
+  ] as [(string | number)[], "code" | "uses" | null][])("%j: %p", (path, want) => {
+    expect(codeField(path)).toBe(want);
   });
 });

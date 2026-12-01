@@ -49,8 +49,8 @@ import {
   holeName,
   holePlaceError,
   type HoleSite,
+  codeField,
   hostCodeError,
-  isCodeField,
   QUOTE_HINT,
   QUOTED_ESCAPE_HINT,
   type ReadHoles,
@@ -932,14 +932,16 @@ function checkHolePlaces(
 
 /**
  * Refuse a host's value (from code or `--fill`) that any path, through aliases and merges, reaches
- * at a code field (`isCodeField`), whole or spliced into one: host data never becomes code.
+ * in a field that holds or picks code (`codeField`), whole or spliced into it: host data never
+ * becomes code.
  * `hostFilled` names, for each definition a host's value reached, the hole it filled.
  *
  * @throws HoleError at the hole, with a frame at the fill.
  */
 function checkHostCode(definitions: readonly Definition[], hostFilled: ReadonlyMap<number, string>): void {
   eachPathTo(definitions, hostFilled, (id, keyPath) => {
-    if (isCodeField(keyPath)) throw new HoleError(hostCodeError(hostFilled.get(id)!), definitions[id]!.range);
+    const field = codeField(keyPath);
+    if (field !== null) throw new HoleError(hostCodeError(hostFilled.get(id)!, field), definitions[id]!.range);
   });
 }
 

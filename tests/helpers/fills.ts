@@ -35,6 +35,10 @@ export const P5 =
 export const IN_DIRECTIVE =
   "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{v}} sits in an unquoted `call(...)`, whose arguments are flow syntax; fill it from a filling file or --fill-file, or quote the text if it isn't a call";
 
+/** The refusal of a host's value at `{{v}}` in a `uses:` entry. */
+export const IN_USES =
+  "a fill from code or --fill is data, and {{v}} is in a `uses:` entry, which picks the flow or tool module that runs; fill it from a filling file or --fill-file";
+
 /** The refusal of a host's value at `{{v}}` in a `code:` field. */
 export const IN_CODE =
   "a fill from code or --fill is data, and {{v}} is in a `code:` field, which runs as code; fill it from a filling file or --fill-file";
