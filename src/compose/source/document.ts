@@ -626,6 +626,12 @@ const HOLE_KEY = "a hole can't be a mapping key: a flow template's keys are fixe
 const ANCHOR_ON_HOLE =
   "an anchor can't go on a hole; repeat the hole instead: every place a name appears takes the same fill";
 
+/** Return a scalar's definition: read as written, its lines not located, neither included nor verbatim. */
+function scalarDefinition(value: Value, range: SourceRange, raw: string, style: ScalarStyle, tag: string | null): ScalarDef {
+  const written = { kind: "scalar", value, range, raw, constructedLineRanges: null, style, tag } as const;
+  return Object.freeze({ ...written, included: false, verbatim: false });
+}
+
 /** The message for core tag `tag` on a hole. */
 function coreTagOnHole(tag: string): string {
   return `a core tag (\`${writtenTag(tag)}\`) can't go on a hole; put a local tag on it, as in \`!str {{x}}\``;
@@ -1090,17 +1096,7 @@ function build(
   const internPathHole = (node: Scalar.Parsed, read: ReadHoles, tag: string, range: SourceRange): number => {
     if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
     const id = reserve(node, read.text);
-    definitions[id] = Object.freeze({
-      kind: "scalar",
-      value: read.text,
-      range,
-      raw: node.source,
-      constructedLineRanges: null,
-      style: STYLES[node.type!],
-      tag,
-      included: false,
-      verbatim: false,
-    });
+    definitions[id] = scalarDefinition(read.text, range, node.source, STYLES[node.type!], tag);
     holeDefs.set(id, { holes: read.holes, whole: read.whole, path: true });
     return id;
   };
@@ -1289,17 +1285,7 @@ function build(
     holeNodes.add(node);
     const value = shape === "escape" ? "{{" : written;
     const id = reserve(node, value);
-    definitions[id] = Object.freeze({
-      kind: "scalar",
-      value,
-      range,
-      raw: written,
-      constructedLineRanges: null,
-      style: "plain",
-      tag,
-      included: false,
-      verbatim: false,
-    });
+    definitions[id] = scalarDefinition(value, range, written, "plain", tag);
     if (shape === "hole") {
       const path = tag === INCLUDE_TAG || includedType(tag) !== null;
       holeDefs.set(id, { holes: [{ name: holeName(written)!, start: 0, end: value.length }], whole: true, path });

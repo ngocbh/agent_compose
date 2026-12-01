@@ -1,4 +1,4 @@
-/** Flow templates on the command line: `yian run` refuses one, naming its holes. */
+/** Flow templates on the command line: `yian run` and `yian check` refuse one, naming its holes. */
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -47,6 +47,17 @@ test("yian run refuses a flow template, naming its holes", async () => {
   expect(await main(["run", join(tmp, "greet.yaml"), "-w", "0", "--log", join(tmp, "run.jsonl")], io)).toBe(1);
   expect(stderr()).toContain("greet.yaml is a flow template; fill who");
   expect(FLOW_TEMPLATE).toBe("compose.flow_template");
+});
+
+test("yian check refuses a flow template, naming its holes, with the code hosts tell it by", async () => {
+  writeFileSync(join(tmp, "greet.yaml"), GREET);
+  const plain = testIo();
+  expect(await main(["check", join(tmp, "greet.yaml")], plain.io)).toBe(1);
+  expect(plain.stderr() + plain.stdout()).toContain("greet.yaml is a flow template; fill who");
+  const json = testIo();
+  expect(await main(["check", "--json", join(tmp, "greet.yaml")], json.io)).toBe(1);
+  const [diagnostic] = JSON.parse(json.stdout()).flows[0].diagnostics;
+  expect([diagnostic.code, diagnostic.message]).toEqual([FLOW_TEMPLATE, "greet.yaml is a flow template; fill who"]);
 });
 
 test("yian check --json reports a bad {{ holding a lone surrogate as a clean diagnostic", async () => {
