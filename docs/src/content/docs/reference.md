@@ -283,13 +283,13 @@ compact JSON with its keys sorted:
 | `node_failed` | A node failed, with its failure. The run is over, unless the node is inside an AGENT's flow call (`call_id`, `scope`): that call fails and its scope's other nodes end |
 | `inbox_closed` | An inbox was closed; it takes no more messages |
 | `inbox_withdrawn` | Messages nobody had read yet were taken back from an inbox; `events` lists them. With `by`, they were sent with that `by`. `chosen: true` when the host named them, else they were all the unread ones |
-| `interrupted` | The agents reading an inbox were interrupted. `standing: false` when it left no Stop for an agent that opens the inbox later |
+| `interrupted` | The agents reading an inbox were interrupted. With `nodes` empty, the first agent to open the inbox before the next take is |
 
 A record a host call made holds `by` when the call passed one: who made it, as
 `{kind, name, run?, node?}`, its kind `user` (a person), `agent`, `tool`, `host` or `run`. These are
 a send's `pool_commit`, the `node_step` of a `complete` or `release` (beside its `step`),
 `inbox_closed`, `inbox_withdrawn`, `interrupted` and `run_cancelled`. An `interrupted` record that
-stops an agent opening the inbox after a Stop copies that Stop's `by`. No model reads it. The
+stops the agent opening the inbox after an empty one copies that one's `by`. No model reads it. The
 payload's `by` is an author; an agent's `interrupted` step holds a different `by`, the seq of the
 `interrupted` record it honors.
 
@@ -314,9 +314,9 @@ its release sends it again, keyed `background:<handle>:end:again:<seq>` and hold
 withdraw by any other `by` that takes the send of a call's end leaves it `delivered: withdrawn`.
 
 `background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
-one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`),
-`interrupt` (an interrupt that cancels, when it appends no `interrupted`) or `stop` (a host stop,
-whose record names every open call and no inbox).
+one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`, or
+an interrupt that cancels whose turn was over), `interrupt` (an interrupt that cancels, when it
+appends no `interrupted`) or `stop` (a host stop, whose record names every open call and no inbox).
 An `interrupted` record with `cancel_background: true` settles every open call of its inbox
 `cancelled`. A yield whose inbox has such an interrupt recorded after its reply's `model_call`
 holds `cancelled: true`: it opens and settles the call at once.

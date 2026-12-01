@@ -301,8 +301,9 @@ Your program reaches a waiting run by its log path:
 | `close(log, inbox)` | the seq, or `null` if already closed | Refuses later sends; takes still read what is queued |
 | `complete(log, callId, result)` | the seq, or `null` for the same answer twice by the same `by` | Answers a pending host call (see [Pending host calls](#pending-host-calls)) or a held one. The same answer by another `by` is refused `call_settled` |
 | `release(log, callId, { note })` | the seq, or `null` if released before by the same `by` | Runs a held call (see [Gate tool calls](#gate-tool-calls)). A release after one by another `by` is refused `call_settled` |
-| `interrupt(log, inbox)` | `{seq, nodes, calls, released}` | Stops the agents steered by that inbox |
-| `interrupt(log, inbox, { standing: false })` | `{seq, nodes, calls, released}` | Stops only the agents steered by that inbox now; none that starts later |
+| `interrupt(log, inbox)` | `{seq, nodes, calls, released}` | Stops the turn's agents steered by that inbox |
+| `interrupt(log, inbox, { until: "now" })` | `{seq, nodes, calls, released}` | Stops only the agents steered by that inbox now; none that starts later |
+| `interrupt(log, inbox, { seen })` | `{seq, nodes, calls, released, turnOver}` | Stops nothing when a take was recorded after `seen` |
 | `cancel(log)` | the open host calls it closed | Ends the run as `cancelled` |
 | `pendingCalls(log)` | `PendingCall[]` | Lists open host calls; reads without the lock |
 
@@ -498,12 +499,19 @@ succeeds with `null`, any other fails with `agent.interrupted`. A later `complet
 calls it closes (`calls`) is refused, the calls of the agents' running
 [flow calls](/agents/#flows-as-tools) included, which end with it. A waiting agent's released
 calls that hadn't run are closed too (`released`). A running tool call learns of it through
-`ctx.interrupted` (see [Tools and skills](#tools-and-skills)). An agent that starts reading the inbox
-soon after is stopped too, before its first model call. `interrupt` appends nothing
-(`seq: null`) when the run is waiting for the next message on the inbox, or is already stopping.
-Queued steers stay; `withdraw` takes them back.
+`ctx.interrupted` (see [Tools and skills](#tools-and-skills)). When no agent reads the inbox, the
+first to open it before the next take is stopped, before its first model call. The interrupt lasts
+the turn, the work between two takes (see [Turns and interrupts](/inboxes/#turns-and-interrupts)):
+the first agent it cuts uses it up, and the next take from any inbox ends one that cut no one.
+`interrupt` appends nothing (`seq: null`) when the run is waiting for the next message on the
+inbox, or is already stopping. Queued steers stay; `withdraw` takes them back.
 
-With `standing: false`, `interrupt` stops only the agents reading the inbox now. An agent that
+Pass `seen`, the seq of the last record your view showed when the person pressed Stop. When a take
+was recorded after it, the turn they meant is over: nothing is cut, and `turnOver` is `true`.
+Without `seen`, `interrupt` stops the turn current when it lands, which may already be the next
+one, answering a message the person queued.
+
+With `until: "now"`, `interrupt` stops only the agents reading the inbox now. An agent that
 starts reading it later isn't stopped, and with none reading it, nothing is appended. When your
 process isn't running the run, only waiting agents count: an agent a crash or a stop left mid-step
 isn't stopped when the run resumes. Use it when others share the inbox: otherwise a turn that has
@@ -514,12 +522,13 @@ already taken another sender's message could be stopped before it answers.
 (`cancel_background`), and lists them in `cancelled`. A call one of their replies is still moving
 then is cancelled as it moves. When the interrupt alone would append nothing (the agent waits at its
 take, or is already stopping), one `background_cancelled` cancels them instead, if one is open or an
-agent reading the inbox is still running. `cancelBackground(log, inbox, {handles?})` cancels the
-named calls, or every open one, without an interrupt, and returns the seq (`null` when none was
-open) and the handles it cancelled; a handle of no call of the inbox is refused `unknown_call`. A
+agent reading the inbox is still running. When `seen` finds the turn over, it still cancels the
+open calls, as `cancelBackground` does, but none the next turn's reply moves.
+`cancelBackground(log, inbox, {handles?})` cancels the named calls, or every open one, without an
+interrupt, and returns the seq (`null` when none was open) and the handles it cancelled; a handle of no call of the inbox is refused `unknown_call`. A
 cancelled call settles `cancelled`, the process that runs it aborts it, and no note follows. Either
 works from any process, so it also settles the calls of a process that exited. A host whose Esc may
-land while notes are queued passes `standing: false`, so the Stop can't swallow one.
+land after a note has started a turn passes `seen`, so the Esc can't swallow it.
 
 `cancel` ends the run with no output, and closes its open calls. If your process
 is running the run, its running nodes are stopped at once. Otherwise `cancel` reads only the
@@ -796,7 +805,7 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   1. It takes back the model's own unread sends to that inbox (`withdraw` with the owner's
      `by`), never anyone else's. `by` names no node, so two agents of one owner run take back
      each other's sends.
-  2. It [interrupts](#interrupt-and-cancel) the inbox with `standing: false`: the agents reading
+  2. It [interrupts](#interrupt-and-cancel) the inbox with `until: "now"`: the agents reading
      it as their steer inbox now stop their current step, and their open calls close, held calls
      and released calls not yet run among them. The run goes on; `stop` ends it. With no agent
      reading it now, nothing is cut, and the run's next step runs as it would have.

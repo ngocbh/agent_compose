@@ -185,6 +185,18 @@ condition [Agents](/agents/#steering-and-interrupts) gives, and keeps its action
 turn, as `yian chat`'s `noted` does; otherwise each starts a turn, or, skipped and not kept, is
 lost.
 
+### Turns and interrupts
+
+A turn is the run's work between two takes: a take picks up messages (or waits for them), and the
+next take, from any inbox, ends the turn.
+
+A host's `interrupt(log, inbox)` stops the turn. It cuts the agents reading `inbox` as their
+`steer_inbox:` now. When none is, the first agent to open the inbox before the next take is
+stopped before its first model call. The first agent it cuts uses it up, so a later agent of the
+same turn runs, and the next take ends an interrupt that cut no one. A host passes `seen`, the seq
+of the last record it showed the person: when a take came after it, the turn they stopped is over,
+and nothing is cut. See [Interrupt and cancel](/embedding/#interrupt-and-cancel).
+
 ## Sleep
 
 A `sleep` waits until a time. Give exactly one of `until:` and `for:`:
