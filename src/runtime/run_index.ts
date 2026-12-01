@@ -391,7 +391,7 @@ export function scanStatus(scan: RunScan): "succeeded" | "failed" | "cancelled" 
  * Return the scanned run's background calls, in yield order. Once `scanStatus` reads the run as
  * ended (`succeeded`, `failed` or `cancelled`), each call still open reads as the run's end
  * settled it: `cancelled`, `delivered: none`, `settledAt: null`, since the scan doesn't know the
- * seq. It shares `scanStatus`'s gap: a run whose END succeeded while a node was still ready reads
+ * seq, and owing nothing, as a cancelled call does. It shares `scanStatus`'s gap: a run whose END succeeded while a node was still ready reads
  * as ended. The scan itself is never changed.
  */
 export function backgroundOf(scan: RunScan): readonly BackgroundCall[] {
@@ -399,7 +399,7 @@ export function backgroundOf(scan: RunScan): readonly BackgroundCall[] {
   const ended = status === "succeeded" || status === "failed" || status === "cancelled";
   return [...scan.background.calls.values()].map((call) =>
     ended && call.state === "open"
-      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null, why: "run_end" }
+      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null, why: "run_end", owed: [] }
       : { ...call },
   );
 }
