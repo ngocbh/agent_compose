@@ -592,7 +592,8 @@ output: ${turns.output.said}
     returns at the first end, which its result shows in full in place of the end note, at a new
     message, or after `seconds` (at most and by default `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, 120). A
     named call that has ended returns its whole result at once, read from the log; one that runs in
-    another process says its note will come. An interrupt ends it as it ends any call.
+    another process says its note will come, and one a cancel ends while it waits, that it was
+    cancelled. An interrupt ends it as it ends any call.
   - `background_cancel(handle)` cancels the call: `Cancelled build 1.`, or how it ended when it
     already had.
 

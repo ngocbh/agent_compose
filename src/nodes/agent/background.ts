@@ -31,7 +31,7 @@ import {
   waitSpec,
   type YieldInfo,
 } from "../../tools/background.ts";
-import { type BackgroundCallsContext, type BackgroundContext, isPending } from "../../tools/context.ts";
+import { type BackgroundCallsContext, type BackgroundClaim, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { ReportedToolError } from "../../tools/errors.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
@@ -134,21 +134,20 @@ async function waitBuiltin(
     const texts = ended.map((call) => [`${nameOf(call)} has ended: ${call.outcome}.`, background.result(call.handle)]);
     return texts.map((parts) => parts.filter((part) => part !== null).join("\n\n")).join("\n\n");
   }
-  // A call this process's owner no longer runs ended here; its note is on its way.
-  const elsewhere = named.filter((call) => !call.here).map((call) =>
-    `${nameOf(call)} ${call.owner === background.owner() ? "has ended" : "is running in another process"}; its note will come.`,
-  );
-  const here = named.filter((call) => call.here);
-  if (here.length === 0) return elsewhere.length === 0 ? NONE_OPEN : elsewhere.join("\n");
-  const claims = here.map((call) => {
+  const elsewhere = named.filter((call) => !call.here).map((call) => `${nameOf(call)} is running in another process; its note will come.`);
+  const here: BackgroundCallFacts[] = [];
+  const claims: BackgroundClaim[] = [];
+  for (const call of named.filter((each) => each.here)) {
     try {
-      return ports.claims!.claim(call.handle);
+      claims.push(ports.claims!.claim(call.handle));
+      here.push(call);
     } catch (error) {
-      // Another call's claim holds it.
-      if (error instanceof RangeError) throw new ReportedToolError(error.message, { cause: error });
-      throw error;
+      if (!(error instanceof RangeError)) throw error;
+      // The wait runs alone, so no other call's claim holds it: its end came, and its note is on its way.
+      elsewhere.push(`${nameOf(call)} has ended; its note will come.`);
     }
-  });
+  }
+  if (here.length === 0) return elsewhere.length === 0 ? NONE_OPEN : elsewhere.join("\n");
   const done = new AbortController();
   /** Resolve once `signal` aborts; never once the wait is done. */
   const aborted = (signal: AbortSignal) =>
@@ -162,7 +161,8 @@ async function waitBuiltin(
     ]);
     if (first === "steer") return `A new message came; ${callsAre(here.length)} still running.`;
     if (first === "time") return `Still running after ${seconds} s: ${here.map((call) => call.label).join(", ")}.`;
-    first.claim.show();
+    // A cancelled call's end can't be shown: the cancel settled it.
+    if (first.end.outcome !== "cancelled") first.claim.show();
     return first.end.text;
   } finally {
     done.abort();

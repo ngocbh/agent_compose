@@ -833,3 +833,11 @@ test("background_cancel cancels one call, says how a settled one ended, and refu
   const { log: second } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(bad) }, "go");
   expect(resultText(stepsOf(second, "loop#0/chat"), "x1")).toBe("`handle` must be a call's handle");
 });
+
+test("background_wait says a call whose end came here, its note on its way, has ended, and claims the others", async () => {
+  const background = fakeBackground({ open: ["build 1", "build 2"], here: { "build 1": null, "build 2": null }, ended: ["build 1"] });
+  const model = new ScriptedModel([callReply(["background_wait", { handles: ["r/earlier/0/0"] }, "w1"]), textReply("done")], CONFIG);
+  const { steps } = await runAgentWith(agentContext({ model, background }));
+  expect(resultText(steps, "w1")).toBe("build 1 (handle `r/earlier/0/0`) has ended; its note will come.");
+  expect(background.claimed).toEqual([]);
+});

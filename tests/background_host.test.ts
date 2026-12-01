@@ -1326,3 +1326,19 @@ test("a crash between background_cancel's record and its result: the resend find
   expect(resultText(stepsOf(log, "loop#0/chat"), "x1")).toBe("build 1 has already ended: cancelled.");
   expect(readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord)).toHaveLength(1);
 });
+
+test("background_wait on a call a host cancels while it waits reads that it was cancelled, and shows nothing", async () => {
+  const build = slowTool({ wait: 0 });
+  const { log, env, drive } = await waitingChat(
+    { build: build.tool },
+    [callReply(["build", {}, "c1"]), callReply(["background_wait", { seconds: 30 }, "w1"]), textReply("ok")],
+  );
+  const running = advance(drive);
+  const waits = () => stepsOf(log, "loop#0/chat").some((step) => JSON.stringify(step["output"] ?? null).includes("background_wait"));
+  await until(waits);
+  await settleTicks();
+  await cancelBackground(log, "m", { env, handles: [handleOf(log, "c1")] });
+  await running;
+  const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "w1")!;
+  expect([step["output"], step["shows"] ?? null]).toEqual([`build 1 (handle \`${handleOf(log, "c1")}\`) was cancelled.`, null]);
+});
