@@ -2436,12 +2436,11 @@ async function deliverTo(
     if (root !== null) checkCodeRoot(log, readStart(locator, null), root);
     const found = await liveOrHold(key, (engine) => {
       before(engine.state);
-      return engine.deliver(op);
+      const delivered = engine.deliver(op);
+      if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record, engine.state.background);
+      return delivered;
     });
-    if ("delivered" in found) {
-      if (found.delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(found.delivered.record);
-      return found.delivered;
-    }
+    if ("delivered" in found) return found.delivered;
     const runHold = found.hold;
     let authority: JsonlRunLog | null = null;
     let primary: { error: unknown } | null = null;
@@ -2458,7 +2457,8 @@ async function deliverTo(
       if (kept === null && fromRecords !== null) {
         const delivered = fromRecords(opened, by);
         appended = delivered.record !== null;
-        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record);
+        // Only a run's cancel delivers from the records alone.
+        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record, null);
         return delivered;
       }
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
@@ -2472,7 +2472,7 @@ async function deliverTo(
       if (!(prepared instanceof PreparedTransition)) return { seq: prepared.repeatOf, events: [], record: null };
       const events = commitPrepared(authority, state, prepared);
       appended = true;
-      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record);
+      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record, state.background);
       return { seq: prepared.expectedSequence, events, record: prepared.record };
     } catch (error) {
       primary = { error };

@@ -5,7 +5,8 @@
  *
  * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
- * only on its own timers. It aborts a call the run's end cancelled.
+ * only on its own timers. It aborts a call a record cancelled (a cancel, or the run's end), and
+ * waits no longer for it.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
  * runtime/background, runtime/background_notes (the notes' texts), runtime/engine (`DeliveryOp`),
@@ -19,14 +20,14 @@ import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
-import { BackgroundCancelled, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote } from "./background_notes.ts";
 import type { DeliveryOp } from "./engine.ts";
-import { type BackgroundSend, InboxWithdrawnRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
+import { BackgroundCancelledRecord, type BackgroundSend, InboxWithdrawnRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 import { type WaitsState, withdrawableEvents } from "./waits.ts";
 
@@ -187,11 +188,13 @@ export class BackgroundOwners {
   }
 }
 
-/** A call an owner adopted: the notes it numbered, and whether its function returned. */
+/** A call an owner adopted: the notes it numbered, whether its function returned, and how its end stops being waited for. */
 interface LiveCall {
   readonly call: AdoptedCall;
   notes: number;
   over: boolean;
+  /** Resolves once a record cancelled the call, which then sends nothing. */
+  readonly dropped: PromiseWithResolvers<null>;
 }
 
 /** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
@@ -218,7 +221,7 @@ export class LogOwner {
   readonly #claims = new Set<string>();
   /** What this owner warned of once. */
   readonly #warned = new Set<string>();
-  /** The live calls the run's end cancelled, whose ends it would refuse. */
+  /** The live calls a record cancelled, whose ends the run would refuse. */
   readonly #cancelled = new Set<string>();
   /** The notes this owner sent that may be unread, by seq; read ones are dropped as the run is seen. */
   readonly #unread = new Map<number, Sent>();
@@ -257,7 +260,7 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live: LiveCall = { call, notes: 0, over: false };
+    const live: LiveCall = { call, notes: 0, over: false, dropped: Promise.withResolvers() };
     this.#live.set(call.handle, live);
     const ending: Promise<void> = this.#end(live).finally(() => {
       this.#live.delete(call.handle);
@@ -365,22 +368,26 @@ export class LogOwner {
    */
   sawState(background: BackgroundState, waits: WaitsState): void {
     for (const { call } of this.#live.values()) {
-      if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call);
+      if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call, "run_end");
     }
     for (const [seq, { call }] of this.#unread) if (!withdrawableEvents(waits, call.inbox).includes(seq)) this.#unread.delete(seq);
   }
 
   /**
-   * Take in `record`, a host's delivery: a cancel aborts every call this owner still runs and
-   * forgets its notes. A withdraw that took notes of this owner's makes them owed when its `by` is
-   * a tool's, as a hold's is, and they go again at once unless a hold stands; any other `by` took
-   * them for good, which the host hears of as `taken`.
+   * Take in `record`, a delivery the run took, and `background`, the run's calls after it (`null`
+   * only for a run's cancel). A record that cancels calls (a `background_cancelled`, or the run's
+   * cancel, which also forgets the notes) aborts each call this owner still runs that it settled
+   * `cancelled`, with the record's reason. A withdraw that took notes of this owner's makes them
+   * owed when its `by` is a tool's, as a hold's is, and they go again at once unless a hold stands;
+   * any other `by` took them for good, which the host hears of as `taken`.
    */
-  sawRecord(record: RunRecord): void {
-    if (record instanceof RunCancelledRecord) {
-      for (const { call } of this.#live.values()) this.#cancel(call);
-      this.#forget();
+  sawRecord(record: RunRecord, background: BackgroundState | null): void {
+    const why = record instanceof RunCancelledRecord ? "run_end" : record instanceof BackgroundCancelledRecord ? record.why : null;
+    for (const { call } of this.#live.values()) {
+      const cancelled = why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled";
+      if (why !== null && cancelled) this.#cancel(call, why);
     }
+    if (record instanceof RunCancelledRecord) this.#forget();
     if (!(record instanceof InboxWithdrawnRecord)) return;
     const owes = record.by?.kind === "tool";
     for (const seq of record.events) {
@@ -400,11 +407,12 @@ export class LogOwner {
     this.#owed.clear();
   }
 
-  /** Abort `call`, which the run's end cancelled, once. */
-  #cancel(call: AdoptedCall): void {
+  /** Abort `call`, which a record cancelled as `why` says, once, and wait no longer for its end. */
+  #cancel(call: AdoptedCall, why: BackgroundCancelWhy): void {
     if (this.#cancelled.has(call.handle)) return;
     this.#cancelled.add(call.handle);
-    call.abort(new BackgroundCancelled("run_end"));
+    call.abort(new BackgroundCancelled(why));
+    this.#live.get(call.handle)?.dropped.resolve(null);
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
@@ -418,8 +426,8 @@ export class LogOwner {
   }
 
   /**
-   * Wait for `call` to end, then send its end note; never rejects. A call the run's end cancelled
-   * sends none, and one that ends while notes are held settles `held`. A note the run refuses as
+   * Wait for `call` to end, then send its end note; never rejects. A call a record cancelled sends
+   * none, and isn't waited for; one that ends while notes are held settles `held`. A note the run refuses as
    * `ended` or `settled` is dropped, since no one waits for it. Any other refusal settles the call
    * `refused` with its result, warned of unless the inbox closed, so its handle never stays open;
    * any other failure leaves it open, with a warning.
@@ -432,10 +440,11 @@ export class LogOwner {
     let note!: EndNote;
     let seq: number;
     try {
-      end = await call.ended;
+      const ended = await Promise.race([call.ended, live.dropped.promise]);
       live.over = true;
-      // The run would refuse it as ended, after a pointless open of its log.
-      if (this.#cancelled.has(call.handle)) return;
+      // The run would refuse it, after a pointless open of its log.
+      if (ended === null || this.#cancelled.has(call.handle)) return;
+      end = ended;
       note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };

@@ -21,6 +21,8 @@ import {
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
 import {
+  BackgroundCancelledRecord,
+  BackgroundSettledRecord,
   canonicalTyped,
   InboxWithdrawnRecord,
   NodeWaitingRecord,
@@ -30,6 +32,7 @@ import {
 } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
+import { settleTicks } from "../helpers/background_flows.ts";
 
 /** A call's handle. */
 const H = "r/chat/1/0";
@@ -377,6 +380,31 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   expect([sent, log.live()]).toEqual([[], []]);
 });
 
+/** `map` with call `handle` settled as `outcome`. */
+function settledIn(map: BackgroundState, handle: string, outcome: "cancelled" | "done"): BackgroundState {
+  Object.assign(map.calls.get(handle)!, { state: "settled", outcome, delivered: outcome === "done" ? "held" : "none", settledAt: 30 });
+  return map;
+}
+
+test("the owner aborts a live call only when a record settles it cancelled, with the record's why, and waits no longer for it", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const aborts: [string, unknown][] = [];
+  const never = (handle: string): AdoptedCall => ({ ...buildCall(new Promise(() => {})), handle, abort: (reason) => void aborts.push([handle, reason]) });
+  const [h1, h2] = ["r/chat/1/0", "r/chat/1/1"];
+  log.adopt(never(h1));
+  log.adopt(never(h2));
+  const map = mapWith(["build 1", "build 2"]);
+  log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [h1], why: "host" }), settledIn(map, h1, "cancelled"));
+  log.sawRecord(new BackgroundSettledRecord({ handle: h2, outcome: "done", delivered: "held", result: "x" }), settledIn(map, h2, "done"));
+  expect(aborts.map(([handle, reason]) => [handle, (reason as BackgroundCancelled).why])).toEqual([[h1, "host"]]);
+  // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.
+  await settleTicks();
+  expect(log.live().map((call) => call.handle)).toEqual([h2]);
+  expect(await log.note(h1, "still here", false)).toEqual({ sent: false, reason: "the call has ended" });
+  expect(sent).toEqual([]);
+});
+
 test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
   const warned: string[] = [];
   const { owners: background, sent } = owners({ warn: (message) => void warned.push(message) });
@@ -514,7 +542,7 @@ test("the run's end forgets what the owner owes and may withhold, and a refused 
   const cancelled = holding();
   const hold = await cancelled.owners.hold(LOG);
   await cancelled.log.note(H, "n1", false); // owed
-  cancelled.log.sawRecord(new RunCancelledRecord());
+  cancelled.log.sawRecord(new RunCancelledRecord(), null);
   await hold.release();
   await (await cancelled.owners.hold(LOG)).release();
   expect(cancelled.ops).toEqual(["send background:H:1", "withdraw [21]"]);
