@@ -100,6 +100,7 @@ import {
 } from "./parse/file.ts";
 import { scopeOrigin, SourceCatalog, SourceCatalogBuilder } from "./source/catalog.ts";
 import {
+  type Fill,
   includeExample,
   includeTag,
   SourceAccessError,
@@ -107,7 +108,16 @@ import {
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
-import { type ChainReader, TEMPLATE_REF, templateError } from "./template.ts";
+import {
+  type Chain,
+  type ChainReader,
+  gatherFills,
+  isFilling,
+  type Layer,
+  readChain,
+  TEMPLATE_REF,
+  templateError,
+} from "./template.ts";
 
 /**
  * Resolves a `uses:` ref to its flow: `path` is the ref's flow path and `version` its
@@ -935,7 +945,10 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const ownDir = await realOr(resolvePath(baseDir ?? searchPaths?.[0] ?? process.cwd()));
   const ctx = await newLoadCtx(codeRoot, memoryTools);
   const rootFile: ReadFile = { text, refs: new Map() };
-  const document = await parseIncluding(text, sourceLabel, diskIncludes(ownDir, ctx, rootFile), ctx.memoryTools.keys());
+  const includes = diskIncludes(ownDir, ctx, rootFile);
+  const key = join(ownDir, rootName(sourceLabel));
+  const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
+  const { document, base } = await parseFlowText(root, diskChain(ctx, ownDir), ctx.memoryTools.keys());
   const hosted = new Map<string, unknown>();
   const resolver: ChildResolver | null =
     childResolver === null
@@ -945,7 +958,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
           hosted.set(usesRef(path, version), child);
           return child;
         };
-  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, ownDir, rootFile);
+  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, base.dir, base.file);
   if (ctx.codeRoot !== null) {
     await checkHostedCode(hosted, document, ctx.codeRoot);
     checkHostedIncludes(hosted, ctx.codeRoot);
@@ -1017,26 +1030,53 @@ function tooLarge(file: string, limit: number): string {
   return `${file} is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES); shorten it or raise the cap`;
 }
 
+/** A flow text parsed for loading: its document, and the layer it loads from (a filling's base, else the text itself). */
+interface ParsedFlow {
+  readonly document: SourceDocument;
+  readonly base: Layer;
+  readonly chain: Chain | null;
+}
+
 /**
- * Parse `text` as `parseSourceDocument` does, each `!include` value reading the text `read` gives
- * its path. An `!include(T)` value reads that text too when `T` is text (`readsText`, against the
- * file's typedefs and the memory types named `memoryTypes`), else the value the text holds as YAML
- * (`readIncludedValue`). Each distinct path is read once, in document order.
+ * Parse `root` for loading. A flow parses as `parseIncluding` parses it, a flow template refused. A
+ * filling's chain is read through `reader`, its fills gathered, and its base template parsed with
+ * them, its includes read from its own folder; a hole still open refuses the load, naming `root`.
+ */
+async function parseFlowText(root: Layer, reader: ChainReader, memoryTypes: Iterable<string>): Promise<ParsedFlow> {
+  const first = parseSourceDocument(root.text, root.label);
+  if (!isFilling(first)) {
+    const document = await parseIncluding(root.text, root.label, root.includes, memoryTypes, { first });
+    return { document, base: root, chain: null };
+  }
+  const chain = await readChain(root, reader);
+  const holeFills = gatherFills(chain);
+  const { text, label, includes } = chain.base.layer;
+  const document = await parseIncluding(text, label, includes, memoryTypes, { holeFills, filling: root.label });
+  return { document, base: chain.base.layer, chain };
+}
+
+/**
+ * Parse `text` as `parseSourceDocument` does (`first`, when given, is its parse with no include
+ * read), each hole taking its fill from `holeFills` and each `!include` value reading the text
+ * `read` gives its path. An `!include(T)` value reads that text too when `T` is text (`readsText`,
+ * against the file's typedefs and the memory types named `memoryTypes`), else the value the text
+ * holds as YAML (`readIncludedValue`). Each distinct path is read once, in document order.
  *
- * @throws LoadError with `compose.flow_template` when the text is a flow template, before any
- *   `!include` is read (`imported` adds the fix an import needs); else at the first `!include`
- *   with an empty path, a path holding a NUL, a file `read` refuses, or a file
- *   `readIncludedValue` refuses.
+ * @throws LoadError with `compose.flow_template` when a hole is still open, before any `!include`
+ *   is read, naming `filling` when given, else the text (`imported` adds the fix an import needs);
+ *   else at the first `!include` with an empty path, a path holding a NUL, a file `read` refuses,
+ *   or a file `readIncludedValue` refuses.
  */
 async function parseIncluding(
   text: string,
   label: string,
   read: IncludeReader,
   memoryTypes: Iterable<string>,
-  options: { imported?: boolean } = {},
+  options: { imported?: boolean; holeFills?: ReadonlyMap<string, Fill>; filling?: string; first?: SourceDocument } = {},
 ): Promise<SourceDocument> {
-  const document = parseSourceDocument(text, label);
-  if (document.holes.length > 0) throw templateError(document, options);
+  const { holeFills } = options;
+  const document = options.first ?? parseSourceDocument(text, label, undefined, undefined, holeFills);
+  if (document.holes.length > 0) throw templateError(document, { imported: options.imported, label: options.filling });
   if (document.includes.length === 0) return document;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const textual = readsText(document, memoryTypes);
@@ -1056,7 +1096,7 @@ async function parseIncluding(
     if (textual(type)) textTypes.add(type);
     else if (!values.has(path)) values.set(path, readIncludedValue(texts.get(path)!, path, file, fail));
   }
-  return parseSourceDocument(text, label, texts, { values, textTypes });
+  return parseSourceDocument(text, label, texts, { values, textTypes }, holeFills);
 }
 
 /**
@@ -1327,17 +1367,21 @@ async function flowSource(
     }
     return node;
   };
-  // A label with no file name (`""`, `.`, `..`, `/`) would key the root at the folder itself.
-  const name = basename(sourceLabel);
-  const rootName = name === "" || name === "." || name === ".." ? "<flow>" : name;
   // Built apart from the disk files: a file on disk may share the root's path with other text.
-  const root: SourceNode = { path: join(dir, rootName), text: rootFile.text, refs: new Map() };
+  const root: SourceNode = { path: join(dir, rootName(sourceLabel)), text: rootFile.text, refs: new Map() };
   for (const [ref, real] of rootFile.refs) root.refs.set(ref, diskNode(real, ctx.read.get(real)!));
   for (const [ref, child] of hosted) {
     if (!(child instanceof ComposedFlow) || child.source === null) return null;
     root.refs.set(ref, sourceNodes(child.source));
   }
   return sourceOf(root, dir, ctx.codeRoot);
+}
+
+/** Return the file name a root labelled `label` is keyed by: `<flow>` for one with none (`""`, `.`, `..`, `/`). */
+function rootName(label: string): string {
+  // Such a label would key the root at the folder itself.
+  const name = basename(label);
+  return name === "" || name === "." || name === ".." ? "<flow>" : name;
 }
 
 /** Return the graph of `source`'s files, from its root, each at its path below `source.dir`. */

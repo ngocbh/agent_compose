@@ -3,14 +3,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-import { diskChain, LoadCtx } from "../../src/compose/loader.ts";
+import { diskChain, LoadCtx, loadFlow } from "../../src/compose/loader.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import { gatherFills, isFilling, type Layer, parseLayer, readChain, readFilling } from "../../src/compose/template.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
 import { ACME, EXAMPLE, KAI, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
+import { NO_ENV } from "../helpers/run_state_fixtures.ts";
+import type { AgentNode } from "../../src/nodes/agent/node.ts";
 
 let tmp: string;
 beforeEach(() => {
@@ -96,6 +98,12 @@ describe("parseLayer", () => {
     expect(loadError(() => parseLayer("fill: [\n", "f.yaml")).message).toStartWith("invalid filling: ");
   });
 });
+
+/** Load the file at `path` under `tmp` as `yian run` does. */
+function load(path: string) {
+  const file = join(tmp, path);
+  return loadFlow(readFileSync(file, "utf8"), { searchPaths: [dirname(file)], sourceLabel: basename(file), env: NO_ENV });
+}
 
 /** The chain from the file at `path` under `tmp`, read from disk. */
 function chainOf(path: string) {
@@ -217,5 +225,35 @@ describe("gatherFills", () => {
   test("a filling of a plain flow is refused: a filling isn't an alias", async () => {
     write({ "flow.yaml": "id: f\nname: f\nnodes:\n  v: !str x\noutput: ${v.output}\n", "f.yaml": "id: a\ntemplate: ./flow\nfill: {x: 1}\n" });
     expect((await loadErrorAsync(gathered("f.yaml"))).message).toBe("flow.yaml has no open hole to fill");
+  });
+});
+
+describe("loading a filling", () => {
+  test("a filling that leaves no hole open loads as the flow template filled", async () => {
+    write(EXAMPLE);
+    const node = (await load("acme/people/kai/sops/triage.yaml")).compiled.nodes.get("triage") as AgentNode;
+    expect(node.llmConfig).toEqual({ provider: "openai", model: "gpt-5" });
+    expect(node.prompt).toBe("Triage ${issue} for Acme.");
+  });
+
+  test("an !include in a filling reads from the filling's folder", async () => {
+    write({ ...EXAMPLE, "acme/sops/triage.yaml": ACME.replace("company: Acme", "company: !include company.md"), "acme/sops/company.md": "Acme Corp" });
+    const node = (await load("acme/people/kai/sops/triage.yaml")).compiled.nodes.get("triage") as AgentNode;
+    expect(node.prompt).toBe("Triage ${issue} for Acme Corp.");
+  });
+
+  test("a filling that leaves a hole open is a flow template: it doesn't load, and the error names the filling", async () => {
+    write(EXAMPLE);
+    const error = await loadErrorAsync(load("acme/sops/triage.yaml"));
+    expect(error.diagnostic.code).toBe("compose.flow_template");
+    expect(error.message).toBe("triage.yaml is a flow template; fill tools");
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["../../shared/sops/triage.yaml", 12]);
+  });
+
+  test("a filling file that fills a hole twice is an error at the second, never last-wins", async () => {
+    write({ ...EXAMPLE, "acme/people/kai/sops/triage.yaml": `${KAI}  tools: [web]\n` });
+    const error = await loadErrorAsync(load("acme/people/kai/sops/triage.yaml"));
+    expect(error.message).toBe("duplicate key 'tools' (first at line 4); a YAML mapping's keys must be unique, so remove or rename one");
+    expect(error.diagnostic.frames[0]!.range.startLine).toBe(5);
   });
 });

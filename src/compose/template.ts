@@ -21,15 +21,18 @@ import { type Fill, HoleError, includeExample, includeTag, SourceDocument, Sourc
 export const FLOW_TEMPLATE = "compose.flow_template";
 
 /**
- * Return the error for `document`, whose holes no layer filled: it names the flow by the
- * document's label and each open hole once, in code-unit order, located at the first in the
- * document. `imported` adds the fix an import needs.
+ * Return the error for `document`, whose holes no layer filled: it names the flow by `label` (the
+ * outermost filling's, for a filled flow; default the document's) and each open hole once, in
+ * code-unit order, located at the first in the document. `imported` adds the fix an import needs.
  */
-export function templateError(document: SourceDocument, options: { imported?: boolean } = {}): LoadError {
+export function templateError(
+  document: SourceDocument,
+  options: { imported?: boolean; label?: string } = {},
+): LoadError {
   const names = [...new Set(document.holes.map((hole) => hole.name))].sort(compareCodeUnits);
   const tail = options.imported === true ? "; import a filling of it" : "";
   return LoadDiagnostics.fromDocument(document).error(
-    `${document.label} is a flow template; fill ${names.join(", ")}${tail}`,
+    `${options.label ?? document.label} is a flow template; fill ${names.join(", ")}${tail}`,
     { range: document.holes[0]!.range, code: FLOW_TEMPLATE },
   );
 }
