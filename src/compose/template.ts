@@ -6,14 +6,16 @@
  * diagnostics, typesys.
  */
 
+import { current } from "../defaults.ts";
 import { compareCodeUnits, reprText, SourceRange } from "../diagnostics.ts";
 import { isRecord, type ValueRecord } from "../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
+import { includeFile } from "./helpers/tags.ts";
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
 import type { IncludeReader, ReadFile } from "./loader.ts";
 import { notTextError } from "./nodes/base.ts";
-import { keyProblem } from "./parse/file.ts";
-import { type Fill, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
+import { keyProblem, parseSourceDocument } from "./parse/file.ts";
+import { type Fill, HoleError, includeExample, includeTag, SourceDocument, SourceSyntaxError } from "./source/index.ts";
 
 /** The diagnostic code of a load refused because the flow is a flow template: a hole is still open. */
 export const FLOW_TEMPLATE = "compose.flow_template";
@@ -196,4 +198,75 @@ function templateRef(written: string, range: SourceRange | null, diagnostics: Lo
     });
   }
   return Object.freeze({ written, path: ref.path, version: ref.version, range });
+}
+
+/** One filling of a chain: its layer, its document (its includes read), and what it holds. */
+export interface ChainFilling {
+  readonly layer: Layer;
+  readonly document: SourceDocument;
+  readonly filling: Filling;
+}
+
+/** A chain: its fillings, outermost first, and its base template with its pass-1 document. */
+export interface Chain {
+  readonly fillings: readonly ChainFilling[];
+  readonly base: { readonly layer: Layer; readonly document: SourceDocument };
+}
+
+/**
+ * Read the chain from `root`, a filling, to its base template, the first file that is no filling,
+ * through `reader`. A pin checks the `version:` the named file declares; a file that comes back
+ * is a cycle; the chain holds at most `YIAN_MAX_CALL_NESTING` fillings. Errors sit at the
+ * `template:` value and show the chain.
+ *
+ * @throws LoadError for a filling that doesn't read, or a `template:` that doesn't resolve.
+ */
+export async function readChain(root: Layer, reader: ChainReader): Promise<Chain> {
+  const fillings: ChainFilling[] = [];
+  for (let layer = root; ; ) {
+    const document = await parseFillingText(layer);
+    const filling = readFilling(document);
+    fillings.push({ layer, document, filling });
+    const diagnostics = LoadDiagnostics.fromDocument(document);
+    const shown = fillings.map((entry) => entry.layer.label).join(" -> ");
+    const fail = (message: string) => diagnostics.error(`${message} (chain: ${shown})`, { range: filling.ref.range });
+    const limit = current().maxCallNesting;
+    // Checked before the next read, so a long chain is never read past the cap.
+    if (fillings.length > limit) throw fail(`the chain of fillings is longer than ${limit} (YIAN_MAX_CALL_NESTING)`);
+    const next = await reader.template(layer, filling.ref, fail);
+    if (fillings.some((entry) => entry.layer.key === next.key)) throw fail(`\`template:\` comes back to ${next.label}: a cycle`);
+    const named = parseSourceDocument(next.text, next.label);
+    const top = named.root._valueView();
+    const declared = isRecord(top) && typeof top["version"] === "string" ? top["version"] : null;
+    if (filling.ref.version !== null && declared !== filling.ref.version) {
+      const shownVersion = declared === null ? "null" : reprText(declared);
+      throw fail(`\`template:\` pins ${filling.ref.written} but ${next.label} declares version: ${shownVersion}`);
+    }
+    if (!isFilling(named)) return { fillings, base: { layer: next, document: named } };
+    layer = next;
+  }
+}
+
+/**
+ * Parse `layer` as a filling through `parseLayer`, its `!include` files read through
+ * `layer.includes`, from the filling's own folder. A live load and a replay both read every
+ * filling here.
+ *
+ * @throws LoadError, located in the filling, for text that doesn't parse, a key problem, or an
+ *   `!include` with no path or a NUL in it, or whose file can't be read.
+ */
+async function parseFillingText(layer: Layer): Promise<SourceDocument> {
+  const first = parseLayer(layer.text, layer.label);
+  if (first.includes.length === 0) return first;
+  const diagnostics = LoadDiagnostics.fromDocument(first);
+  const texts = new Map<string, string>();
+  for (const { path, range, type } of first.includes) {
+    if (texts.has(path)) continue;
+    const fail = (message: string) => diagnostics.error(message, { range });
+    const file = includeFile(path, type);
+    if (path === "") throw fail(`${includeTag(type)} needs a file path, e.g. ${includeExample(type)}`);
+    if (path.includes("\0")) throw fail(`${file} holds a NUL character; write the path without it`);
+    texts.set(path, await layer.includes(path, fail, file));
+  }
+  return parseLayer(layer.text, layer.label, texts);
 }

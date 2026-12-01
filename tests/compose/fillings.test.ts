@@ -7,9 +7,10 @@ import { dirname, join } from "node:path";
 
 import { diskChain, LoadCtx } from "../../src/compose/loader.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
-import { isFilling, type Layer, parseLayer, readFilling } from "../../src/compose/template.ts";
+import { isFilling, type Layer, parseLayer, readChain, readFilling } from "../../src/compose/template.ts";
+import { BUILTIN, install } from "../../src/defaults.ts";
 import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
-import { ACME, EXAMPLE, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
+import { ACME, EXAMPLE, KAI, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
 
 let tmp: string;
 beforeEach(() => {
@@ -96,6 +97,12 @@ describe("parseLayer", () => {
   });
 });
 
+/** The chain from the file at `path` under `tmp`, read from disk. */
+function chainOf(path: string) {
+  const root = rootLayer(path, { text: "", refs: new Map() });
+  return readChain(root, diskChain(new LoadCtx(), root.dir));
+}
+
 describe("diskChain", () => {
   const fail = (message: string) => new Error(message) as never;
 
@@ -118,5 +125,61 @@ describe("diskChain", () => {
     const ref = { written: "../../shared/sops/triage", path: "../../shared/sops/triage", version: null, range: null };
     const read = diskChain(new LoadCtx(join(tmp, "acme")), join(tmp, "acme/sops")).template(rootLayer("acme/sops/triage.yaml"), ref, fail);
     await expect(read).rejects.toThrow("`template:` file '../../shared/sops/triage.yaml' is outside the code root");
+  });
+});
+
+describe("readChain", () => {
+  afterEach(() => install(BUILTIN));
+
+  test("a chain runs from the outermost filling to the base template", async () => {
+    write(EXAMPLE);
+    const chain = await chainOf("acme/people/kai/sops/triage.yaml");
+    expect(chain.fillings.map((entry) => entry.filling.id)).toEqual(["kai_triage", "acme_triage"]);
+    expect(chain.base.layer.key).toBe(join(tmp, "shared/sops/triage.yaml"));
+    expect(chain.base.document.holes.map((hole) => hole.name)).toEqual(["llm", "tools", "company"]);
+  });
+
+  test("a pin checks the version the named file declares, a filling's own", async () => {
+    write({ ...EXAMPLE, "acme/sops/triage.yaml": ACME.replace('version: "1"\n', "") });
+    const error = await loadErrorAsync(chainOf("acme/people/kai/sops/triage.yaml"));
+    expect(error.message).toBe(
+      "`template:` pins ../../../sops/triage@1 but ../../../sops/triage.yaml declares version: null " +
+        "(chain: acme/people/kai/sops/triage.yaml)",
+    );
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["acme/people/kai/sops/triage.yaml", 2]);
+  });
+
+  test("a chain that comes back is a cycle, shown", async () => {
+    write({ "a.yaml": "id: a\ntemplate: ./b\nfill: {x: 1}\n", "b.yaml": "id: b\ntemplate: ./a\nfill: {y: 1}\n" });
+    expect((await loadErrorAsync(chainOf("a.yaml"))).message).toBe("`template:` comes back to a.yaml: a cycle (chain: a.yaml -> b.yaml)");
+  });
+
+  test("a chain is at most YIAN_MAX_CALL_NESTING files", async () => {
+    install({ ...BUILTIN, maxCallNesting: 1 });
+    write(EXAMPLE);
+    expect((await loadErrorAsync(chainOf("acme/people/kai/sops/triage.yaml"))).message).toBe(
+      "the chain of fillings is longer than 1 (YIAN_MAX_CALL_NESTING) (chain: acme/people/kai/sops/triage.yaml -> ../../../sops/triage.yaml)",
+    );
+  });
+
+  test("a missing flow template shows the chain", async () => {
+    write({ "a.yaml": "id: a\ntemplate: ./gone\nfill: {x: 1}\n" });
+    // The ref as written, `./gone`, names the file `./gone.yaml` (`parseUsesRef` keeps the `./`).
+    expect((await loadErrorAsync(chainOf("a.yaml"))).message).toMatch(/^`template:` file '\.\/gone\.yaml' does not exist.*\(chain: a\.yaml\)$/);
+  });
+
+  test("a filling's own !include reads from its folder, through its layer's reader", async () => {
+    write({ ...EXAMPLE, "acme/sops/triage.yaml": ACME.replace("company: Acme", "company: !include company.md"), "acme/sops/company.md": "Acme Corp" });
+    const chain = await chainOf("acme/people/kai/sops/triage.yaml");
+    const acme = chain.fillings[1]!;
+    expect(acme.document.root.child("fill").get("company")).toBe("Acme Corp");
+    expect([...acme.layer.file!.refs.keys()].sort()).toEqual(["include:company.md", "template:../../shared/sops/triage@1"]);
+  });
+
+  test("a filling's !include with no path is refused at it", async () => {
+    write({ "a.yaml": 'id: a\ntemplate: ./t\nfill:\n  x: !include ""\n' });
+    const error = await loadErrorAsync(chainOf("a.yaml"));
+    expect(error.message).toBe("`!include` needs a file path, e.g. `prompt: !include prompts/answer.md`");
+    expect(error.diagnostic.frames[0]!.range.startLine).toBe(4);
   });
 });
