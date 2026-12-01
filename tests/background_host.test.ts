@@ -15,8 +15,22 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send, withdraw } from "../src/run.ts";
+import {
+  advance,
+  cancel,
+  cancelBackground,
+  close,
+  holdNotes,
+  interrupt,
+  type NoteEvent,
+  pendingCalls,
+  release,
+  runFlow,
+  send,
+  withdraw,
+} from "../src/run.ts";
 import { BackgroundSettledRecord, InboxWithdrawnRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { DeliveryRefused } from "../src/runtime/state.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -297,6 +311,31 @@ test("cancel(log) from this process ends the run and aborts its calls", async ()
   expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
   await cancel(log, { env });
   expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
+});
+
+test("cancelBackground cancels one, some, or all of the inbox's calls, and the owner aborts them", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("started")], CONFIG);
+  const { log, env } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const [h1, h2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  const { seq, handles } = await cancelBackground(log, "m", { env, handles: [h1] });
+  expect(handles).toEqual([h1]);
+  expect(readRunLog(log).find((envelope) => envelope.seq === seq)!.record).toMatchObject({ inbox: "m", handles: [h1], by: null, why: "host" });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
+  expect(build.calls[1]!.ctx.signal.aborted).toBe(false);
+  // A settled call is left out, so nothing is appended.
+  expect(await cancelBackground(log, "m", { env, handles: [h1] })).toEqual({ seq: null, handles: [] });
+  const by = { kind: "user", name: "Ada" } as const;
+  expect((await cancelBackground(log, "m", { env, by })).handles).toEqual([h2]);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ handles: [h2], by });
+  await expect(cancelBackground(log, "m", { env, handles: ["r/nope/1/0"] })).rejects.toThrow(DeliveryRefused);
+  await expect(cancelBackground(log, "m", { env, handles: [] })).rejects.toThrow("handles must name at least one call");
+  await expect(cancelBackground(log, "m", { env, handles: [1] as never })).rejects.toThrow("handles must be a list of call handles");
+  build.finish("late");
+  build.finish("late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+  expect(backgroundOfLog(log).map((call) => [call.outcome, call.delivered])).toEqual([["cancelled", "none"], ["cancelled", "none"]]);
 });
 
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {

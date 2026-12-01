@@ -154,6 +154,7 @@ import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
 import { bindStarted } from "./runtime/eval_node.ts";
 import {
+  BackgroundCancelledRecord,
   decodeRecord,
   encodeRecord,
   isRunLogLocked,
@@ -2808,6 +2809,43 @@ export async function cancel(log: string, options: DeliveryOptions = {}): Promis
     fromRecords,
   );
   return open;
+}
+
+/** The options of `cancelBackground`: `DeliveryOptions`, and the calls to cancel. */
+export interface CancelBackgroundOptions extends DeliveryOptions {
+  /** The handles of the calls to cancel, as `RunResult.background` lists them; `null` (the default) cancels every open one. */
+  handles?: readonly string[] | null;
+}
+
+/**
+ * Cancel background calls of the top-level inbox `inbox` of the run at `log`, without an
+ * interrupt: those `options.handles` names, else every open one. One `background_cancelled` record
+ * settles them `cancelled`, and the process that runs each aborts it with a `BackgroundCancelled`
+ * (`why: "host"`) once it sees the record; no note follows. A named call that already settled is
+ * left out, and nothing is appended when none is open. Delivered as `send` is, from any process,
+ * so it also settles the calls of a process that exited.
+ *
+ * @returns The record's seq (`null` when nothing was appended) and the handles it cancelled, sorted.
+ * @throws TypeError when `inbox` isn't a string, `options.handles` isn't a list of handles, or
+ *   `options.by` isn't an author or `null`.
+ * @throws RangeError when `options.handles` is empty, or a field of `options.by` is empty.
+ * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
+ *   result, `not_started`, `unknown_inbox`, or `unknown_call` when a handle is no call of `inbox`.
+ * @throws RunBusyError, RangeError, LoadError, DefaultsMismatchError and `ENOENT`, as `send`.
+ */
+export async function cancelBackground(
+  log: string,
+  inbox: string,
+  options: CancelBackgroundOptions = {},
+): Promise<{ readonly seq: number | null; readonly handles: readonly string[] }> {
+  if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
+  const handles = options.handles ?? null;
+  if (handles !== null && (!Array.isArray(handles) || !handles.every((handle) => typeof handle === "string"))) {
+    throw new YianTypeError("handles must be a list of call handles");
+  }
+  if (handles?.length === 0) throw new YianRangeError("handles must name at least one call");
+  const { seq, record } = await deliverTo(log, { kind: "background_cancel", inbox, handles, why: "host" }, options);
+  return { seq, handles: record instanceof BackgroundCancelledRecord ? [...record.handles] : [] };
 }
 
 /** What `interrupt` did. */
