@@ -28,6 +28,8 @@ import { tagSpelling } from "../../typesys/types.ts";
 import {
   type ArcSequence,
   type Definition,
+  FillRange,
+  type FillPart,
   freezeValue,
   HoleError,
   type MapArc,
@@ -156,6 +158,8 @@ export interface IncludedValues {
 }
 
 const NO_VALUES: IncludedValues = { values: new Map(), textTypes: new Set([TEXT_TYPE]) };
+
+const NO_HOLE_FILLS: ReadonlyMap<string, Fill> = new Map();
 
 /** An `!include` value a parse wasn't given the text of, or the data of. */
 export interface IncludeSite {
@@ -465,6 +469,9 @@ export class SourceDocument {
    * at the `!include(T)` value; it counts toward the node limit as that value's nodes, at each place
    * it appears. A path the parse lacks the text or value of is listed in `includes`.
    *
+   * `holeFills` gives each hole its value (pass 2): a whole-value hole takes a copy of its fill, a
+   * text hole its fill's text; a hole with no fill stays open, in `holes`.
+   *
    * @throws SourceSyntaxError when the text holds a character YAML refuses, is not one valid
    *   YAML document, or holds a node the flow loader can't build, a tag that is bare or
    *   neither local nor core, or `!include` or `!include(T)` on a mapping key, a list, a mapping
@@ -476,8 +483,9 @@ export class SourceDocument {
     label = "<flow>",
     included: ReadonlyMap<string, string> = NO_INCLUDES,
     typed: IncludedValues = NO_VALUES,
+    holeFills: ReadonlyMap<string, Fill> = NO_HOLE_FILLS,
   ): SourceDocument {
-    return SourceDocument._compose(text, label, included, typed, "none", "holes");
+    return SourceDocument._compose(text, label, included, typed, "none", "holes", holeFills);
   }
 
   /**
@@ -532,6 +540,7 @@ export class SourceDocument {
     typed: IncludedValues,
     refuse: "none" | "data" | "filling",
     mode: HoleMode,
+    holeFills: ReadonlyMap<string, Fill> = NO_HOLE_FILLS,
   ): SourceDocument {
     const source = normalizeBreaks(text);
     const starts = lineStarts(source);
@@ -559,7 +568,7 @@ export class SourceDocument {
       flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh, isHole);
       if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "filling");
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
-      built = build(flow, source, starts, spanOf, included, typed, mode);
+      built = build(flow, source, starts, spanOf, included, typed, mode, holeFills);
       checkHolePlaces(built.definitions, built.holeDefs);
     } catch (error) {
       if (error instanceof YAMLError) {
@@ -886,6 +895,7 @@ function build(
   included: ReadonlyMap<string, string>,
   typed: IncludedValues,
   mode: HoleMode,
+  holeFills: ReadonlyMap<string, Fill>,
 ): Built {
   const { document, aliasTargets } = flow;
   const ids = new Map<Node, number>();
@@ -1296,6 +1306,68 @@ function build(
     }
     return offset + value._rootDefinition;
   };
+  /** Return where fill `fill` of hole `name` came from, at `own`, its range in the layer. */
+  const fillPart = (name: string, fill: Fill, own: SourceRange | null): FillPart => {
+    const range = own ?? fill.at ?? new SourceRange(1, 1, 1, 1);
+    return Object.freeze({ name, label: fill.layer.label, text: fill.layer.text, range });
+  };
+  /**
+   * Copy fill `fill`'s value (the subtree its definition roots in its layer, never the layer's
+   * other keys) as the value of the whole-value hole `node` named `name`, and return its root's
+   * id. Each copy sits at the hole's `range`, as a `FillRange` naming its own place in the layer;
+   * the root takes the hole's local tag `tag`, and every other copy is untagged. A copy keeps its
+   * style, raw text and marks. A layer is plain YAML, so the subtree is a tree, each mapping one
+   * leaf of arcs.
+   */
+  const graftFill = (node: AnchoredNode, name: string, fill: Fill, tag: string | null, range: SourceRange): number => {
+    const from = fill.layer._definitions;
+    const order: number[] = [];
+    const pending = [fill.definition];
+    while (pending.length > 0) {
+      const id = pending.pop()!;
+      order.push(id);
+      const definition = from[id]!;
+      if (definition.kind === "sequence") {
+        for (let i = definition.itemDefinitions.length - 1; i >= 0; i--) pending.push(definition.itemDefinitions[i]!);
+      } else if (definition.kind === "mapping") {
+        const { arcs } = definition.pairSequence;
+        for (let i = arcs.length - 1; i >= 0; i--) pending.push(arcs[i]!.valueDefinition, arcs[i]!.keyDefinition);
+      }
+    }
+    const offset = definitions.length;
+    const renumber = new Map(order.map((old, index) => [old, offset + index]));
+    const located = (own: SourceRange | null) => new FillRange(range, [fillPart(name, fill, own)]);
+    ids.set(node, offset);
+    for (const old of order) {
+      const definition = from[old]!;
+      const own = old === fill.definition ? tag : null;
+      values.push(definition.value);
+      if (definition.kind === "scalar") {
+        definitions.push(
+          Object.freeze({ ...definition, range: located(definition.range), constructedLineRanges: null, tag: own, verbatimParts: null }),
+        );
+      } else if (definition.kind === "sequence") {
+        const itemDefinitions = Object.freeze(definition.itemDefinitions.map((item) => renumber.get(item)!));
+        definitions.push(Object.freeze({ ...definition, range: located(definition.range), itemDefinitions, tag: own }));
+      } else {
+        const arcs = Object.freeze(
+          definition.pairSequence.arcs.map(({ key, keyDefinition, valueDefinition }) =>
+            Object.freeze({ key, keyDefinition: renumber.get(keyDefinition)!, valueDefinition: renumber.get(valueDefinition)! }),
+          ),
+        );
+        const pairSequence: ArcSequence = Object.freeze({ ...definition.pairSequence, arcs });
+        const effectiveIndex = new Map(
+          [...definition.effectiveIndex].map(([key, { pairOrdinal }]) => [
+            key,
+            Object.freeze({ arc: arcs[pairOrdinal]!, pairOrdinal }),
+          ]),
+        );
+        const range = located(definition.range);
+        definitions.push(Object.freeze({ ...definition, range, pairSequence, effectiveIndex, tag: own }));
+      }
+    }
+    return offset;
+  };
   /**
    * Read `text`, the value at `range`, for `{{`; a refusal is located at `range`, and spells the
    * escape as a double-quoted scalar writes it when `doubleQuoted`.
@@ -1327,6 +1399,11 @@ function build(
         `a core tag (\`${writtenTag(node.tag)}\`) can't go on the unquoted escape, which YAML reads as a mapping; ` +
         `quote it, as in \`'${HOLE_ESCAPE}'\``;
       throw new HoleError(shape === "hole" ? coreTagOnHole(node.tag) : onEscape, range);
+    }
+    const fill = shape === "hole" ? holeFills.get(holeName(written)!) : undefined;
+    if (fill !== undefined && tag !== INCLUDE_TAG && includedType(tag) === null) {
+      holeNodes.add(node);
+      return graftFill(node, holeName(written)!, fill, tag, range);
     }
     holeNodes.add(node);
     const value = shape === "escape" ? "{{" : written;
@@ -1379,6 +1456,8 @@ function build(
         if (read.holes.length > 0) {
           if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
           if (read.whole && core !== undefined) throw new HoleError(coreTagOnHole(core), range);
+          const whole = read.whole ? holeFills.get(read.holes[0]!.name) : undefined;
+          if (whole !== undefined) return graftFill(node, read.holes[0]!.name, whole, tag, range);
           held = { holes: read.holes, whole: read.whole, path: false };
         }
       }

@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { FillRange } from "../../src/compose/source/common.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
+import { filled, fillsOf } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -85,5 +86,39 @@ describe("parseFilling", () => {
     expect(layer.root.value).toEqual({ fill: { a: "x $$ y\n", b: "x $$ y\r\n" } });
     expect(layer.root.child("fill").child("a").included).toBe(true);
     expect(layer.root.child("fill").child("b").verbatim).toBe(true);
+  });
+});
+
+describe("whole-value holes", () => {
+  test("a whole-value hole takes a copy of its fill's value, quoted or not", () => {
+    const fills = fillsOf("  llm: {provider: openai, model: gpt-5}\n  tools: [notes, {web: [search]}]\n");
+    const document = filled('a: {{llm}}\nb: "{{ tools }}"\nc: [{{llm}}]\n', fills);
+    expect(document.root.value).toEqual({
+      a: { provider: "openai", model: "gpt-5" },
+      b: ["notes", { web: ["search"] }],
+      c: [{ provider: "openai", model: "gpt-5" }],
+    });
+    expect(document.holes).toEqual([]);
+  });
+
+  test("a copy keeps its fill's style and text, and sits at the hole", () => {
+    const root = filled("a: {{n}}\nb: {{s}}\n", fillsOf("  n: 1.10\n  s: 'it''s'\n")).root;
+    expect([root.child("a").value, root.child("a").scalarText, root.child("b").scalarStyle]).toEqual([1.1, "1.10", "single"]);
+    expect(at(root.child("a").range)).toEqual([1, 4, 1, 9]);
+    expect((root.child("a").range as FillRange).fills.map((part) => [part.name, part.label, at(part.range)])).toEqual([
+      ["n", "fill.yaml", [2, 6, 2, 10]],
+    ]);
+  });
+
+  test("a local tag on the hole tags the copy", () => {
+    expect(filled("input:\n  issue: !str {{d}}\n", fillsOf("  d: Login fails\n")).root.child("input").child("issue").tag).toBe("str");
+  });
+
+  test("a null fill puts null at a whole-value hole", () => {
+    expect(filled('a: {{x}}\nb: "{{y}}"\n', fillsOf("  x:\n  y: null\n")).root.value).toEqual({ a: null, b: null });
+  });
+
+  test("a hole with no fill stays open", () => {
+    expect(filled("a: {{x}}\nb: {{y}}\n", fillsOf("  x: 1\n")).holes.map((hole) => hole.name)).toEqual(["y"]);
   });
 });
