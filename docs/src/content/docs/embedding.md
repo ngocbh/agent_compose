@@ -1006,19 +1006,22 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the
   abort reasons `BackgroundCancelled`, `BackgroundTimedOut` and `BackgroundDetached`, and their
   `isBackgroundEnd` and `is…` readers are exported from `@ngocbh/yian`.
-- **An agent's background calls.** Every call of an agent with `background_tools: true` gets
-  `ctx.backgroundCalls`, `null` for any other. `list()` gives the agent's calls still running
-  (those of its run and steer inbox): `handle`, `tool`, `label`, `startedAt`, `here` (whether this
-  process runs it), `progress` (its latest, when it runs here) and `held` (whether a
-  [hold](#hold-background-notes) keeps its note). `claim(handle)` claims the end of a call this
-  process runs, and throws a `RangeError` for any other, or for one another call claimed. While
-  the claim stands, no end note goes. It returns `{ended, show()}`: `ended` resolves with
-  `{outcome, text}`, `text` being the end note's text, uncut. `show()`, which throws before `ended`
-  resolves, puts the end in this call's result, which settles the call (see
-  [Reference](/reference/#run-log-records)), so the agent reads it there. A claim not shown lapses
-  when this call settles, an error result or a stop included, and the end then goes as its note.
-  `ListedBackgroundCall`, `BackgroundClaim` and `BackgroundCallsContext` are exported from
-  `@ngocbh/yian`.
+- **An agent's background calls.** A host tool's call from an agent with `background_tools: true`
+  gets `ctx.backgroundCalls`; any other call gets `null`, a tool module's included. `list()`
+  gives the agent's calls still running (those of its run and steer inbox): `handle`, `tool`,
+  `label`, `startedAt`, `here` (whether this process runs it, or still gives or sends its end),
+  `progress` (its latest, when here) and `held` (whether a [hold](#hold-background-notes) keeps its
+  note). `claim(handle)` claims the end of a call this process runs, and throws a `RangeError` for
+  any other, for one whose end came already, or for one another call claimed. While the claim
+  stands, no end note goes. It returns `{ended, show()}`. `ended` resolves with `{outcome, text}`,
+  `text` being the end note's text, uncut, or with `outcome: cancelled` once a record cancels the
+  call; it never rejects. To show the end, return its text in your result, then call `show()`: the
+  result settles the call `shown` (see [Reference](/reference/#run-log-records)), and no note goes.
+  `show()` throws before `ended` resolves or for a cancelled call, and does nothing once this call
+  has settled or moved to the background. A claim not shown lapses when this call settles or
+  moves, an error result or a stop included, and the end then goes as its note. `ended` still
+  resolves. `ListedBackgroundCall`, `BackgroundClaim` and `BackgroundCallsContext` are exported
+  from `@ngocbh/yian`.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a
   `tools` entry and its tools become one group. `concurrencySafe: true` (or a list of tool names)
