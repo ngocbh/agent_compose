@@ -845,15 +845,25 @@ function build(
   const targetOf = (written: ParsedNode | null): AnchoredNode | null =>
     written === null ? null : target(aliasTargets, written);
   /**
-   * Refuse a tag written at a `<<:` merge site: YAML
-   * never builds a merge source, so a local tag there checks nothing. An alias is skipped: its
-   * target's tag sits at the anchor and checks the value there. A missing value fails here,
-   * where its key `key` ends, as `internMissing` places a missing value.
+   * Refuse a hole, a bad `{{` or a tag written at a `<<:` merge site: YAML
+   * never builds a merge source, so a local tag there checks nothing. An alias is skipped for
+   * tags: its target's tag sits at the anchor and checks the value there. A missing value fails
+   * here, where its key `key` ends, as `internMissing` places a missing value.
    */
   const checkSite = (written: ParsedNode | null, key: ParsedNode): void => {
     if (written === null) {
       throw new SourceSyntaxError(mergeValueError(null), pointRange(starts, key.range[1]));
     }
+    // A merge source reaches `flatten` through `mergeSources`, never through `intern`.
+    const merged = target(aliasTargets, written);
+    const shape = holeShape(source, merged, mode);
+    if (shape === "hole") {
+      throw new HoleError(
+        "a hole can't be a `<<:` merge source: it merges keys, which a flow template keeps",
+        pointRange(starts, written.range![0]),
+      );
+    }
+    if (shape === "bad") intern(merged); // throws the reader's message at the braces
     if (isAlias(written)) return;
     const span = spanOf(written);
     const range = toRange(starts, span.start, span.end);
@@ -944,6 +954,10 @@ function build(
           "a list or mapping can't be a mapping key; mapping keys must be text",
           pointRange(starts, keyAt),
         );
+      const shape = holeShape(source, keyNode, mode);
+      if (shape === "hole") throw new HoleError(HOLE_KEY, pointRange(starts, keyAt));
+      // A bad `{{` gets the reader's message at its braces; the escape falls through to `collectionKey`.
+      if (shape === "bad") intern(keyNode);
       if (!isScalar(keyNode)) throw collectionKey();
       if (isIncludeTag(keyNode.tag)) {
         const type = includedType(keyNode.tag!.slice(1));

@@ -251,3 +251,28 @@ describe("pass 1, scalars", () => {
     expect(refusal(text).message).toStartWith(message);
   });
 });
+
+describe("pass 1, keys and merges", () => {
+  test.each(["{{k}}: 1\n", "a: [{{k}}: 1]\n", "nodes:\n  {{node}}: !str x\n"])("%j: a hole as a key", (text) => {
+    expect(refusal(text).message).toStartWith("a hole can't be a mapping key");
+  });
+
+  test.each(["a:\n  <<: {{base}}\n", "a:\n  <<: [{{base}}]\n"])("%j: a hole as a merge source", (text) => {
+    expect(refusal(text).message).toBe("a hole can't be a `<<:` merge source: it merges keys, which a flow template keeps");
+  });
+
+  test("an alias to a hole deeper than the merge is refused", () => {
+    // The anchor on the hole or the merge of it, whichever the walk meets first.
+    expect(refusal("d:\n  e:\n    x: &h {{base}}\nm: {<<: *h}\n").message).toMatch(/hole/);
+  });
+
+  // Only a hole gets the hole's error: a bad `{{` keeps the reader's, and the escape is a mapping as written.
+  test.each(["{{a.b}}: 1\n", "a:\n  <<: {{a.b}}\n"])("%j: a bad {{ keeps the reader's message", (text) => {
+    expect(refusal(text).message).toStartWith("`{{a.b}}` is not a hole");
+  });
+
+  test('an unquoted escape as a key is a mapping, as written; quoted it is the text "{{"', () => {
+    expect(refusal('{{"{{"}}: 1\n').message).toStartWith("a list or mapping can't be a mapping key");
+    expect(SourceDocument.parse('"{{\\"{{\\"}}": 1\n', "t.yaml").root.value).toEqual({ "{{": 1n });
+  });
+});
