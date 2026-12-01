@@ -14,7 +14,7 @@ import { includeFile } from "./helpers/tags.ts";
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
 import type { IncludeReader, ReadFile } from "./loader.ts";
 import { notTextError } from "./nodes/base.ts";
-import { keyProblem, parseSourceDocument } from "./parse/file.ts";
+import { type FlowIdentity, keyProblem, parseSourceDocument } from "./parse/file.ts";
 import { type Fill, HoleError, includeExample, includeTag, SourceDocument, SourceSyntaxError } from "./source/index.ts";
 
 /** The diagnostic code of a load refused because the flow is a flow template: a hole is still open. */
@@ -283,6 +283,18 @@ export function gatherFills(chain: Chain): Map<string, Fill> {
     }
   }
   return new Map([...filled].map(([name, { fill }]) => [name, fill]));
+}
+
+/**
+ * Return the identity `chain`'s filled flow takes: the first id from the outermost filling down,
+ * the nearest name (either, when no filling gives one, the flow template's), and the outermost
+ * filling's own version, never inherited.
+ */
+export function chainIdentity(chain: Chain): FlowIdentity {
+  const first = (pick: (filling: Filling) => string | null) =>
+    chain.fillings.map((entry) => pick(entry.filling)).find((value) => value !== null) ?? null;
+  const { version } = chain.fillings[0]!.filling;
+  return { id: first((filling) => filling.id), name: first((filling) => filling.name), version };
 }
 
 /**

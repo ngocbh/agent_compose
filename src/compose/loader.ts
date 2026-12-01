@@ -91,6 +91,7 @@ import { KINDS, REMOVED_KINDS } from "./nodes/index.ts";
 import { checkFlowCode, type CodeCheckOptions } from "./nodes/code.ts";
 import { callNestingScope } from "./nodes/resolver.ts";
 import {
+  type FlowIdentity,
   flowNodesCursor,
   keyProblem,
   parseFile,
@@ -110,6 +111,7 @@ import {
 } from "./source/index.ts";
 import {
   type Chain,
+  chainIdentity,
   type ChainReader,
   gatherFills,
   isFilling,
@@ -959,7 +961,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
       template: (from, ref, fail) => (from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail)),
     };
   }
-  const { document, base } = await parseFlowText(root, reader, ctx.memoryTools.keys());
+  const { document, base, chain } = await parseFlowText(root, reader, ctx.memoryTools.keys());
   const hosted = new Map<string, unknown>();
   const resolver: ChildResolver | null =
     childResolver === null
@@ -969,7 +971,8 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
           hosted.set(usesRef(path, version), child);
           return child;
         };
-  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, base.dir, base.file);
+  const identity = chain === null ? null : chainIdentity(chain);
+  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, base.dir, base.file, identity);
   if (ctx.codeRoot !== null) {
     await checkHostedCode(hosted, document, ctx.codeRoot);
     checkHostedIncludes(hosted, ctx.codeRoot);
@@ -1666,6 +1669,7 @@ function rejectIncludedTypedefs(root: SourceCursor, diagnostics: LoadDiagnostics
  * @param baseDir The directory the file's CODE references resolve against.
  * @param file The file as read, which records where the local file resolver sent each of its
  *   `uses:` paths; `null` records nothing.
+ * @param identity A filled flow's identity, in place of its flow template's (see `parseFile`).
  *
  * Exported for tests; hosts call `loadFlow`.
  */
@@ -1676,10 +1680,11 @@ export async function loadFlowFile(
   ctx: LoadCtx,
   baseDir: string,
   file: ReadFile | null = null,
+  identity: FlowIdentity | null = null,
 ): Promise<ComposedFlow> {
   const root = document.root;
   const diagnostics = LoadDiagnostics.fromDocument(document);
-  const f = parseFile(document);
+  const f = parseFile(document, identity);
   rejectReservedCallableNames(root, f.defs, f.uses, diagnostics);
   validateEnv(f.env, "flow ", root.has("env") ? root.child("env") : null, diagnostics);
   validateSystem(f.system, root.has("system") ? root.child("system") : null);

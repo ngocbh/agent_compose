@@ -278,3 +278,17 @@ describe("the root's folder", () => {
     expect(flow.compiled.nodes.has("triage")).toBe(true);
   });
 });
+
+describe("identity", () => {
+  test("the outermost filling's id, the nearest name, the outermost layer's own version, the flow template's description", async () => {
+    write({ ...EXAMPLE, "shared/sops/triage.yaml": `description: Triage an issue\n${TRIAGE}` });
+    const kai = await load("acme/people/kai/sops/triage.yaml");
+    expect([kai.compiled.flowId, kai.name, kai.version, kai.description]).toEqual(["kai_triage", "Acme triage", null, "Triage an issue"]);
+  });
+
+  test("a filling that names and versions itself keeps both", async () => {
+    write({ ...EXAMPLE, "acme/people/kai/sops/triage.yaml": `name: Kai triage\nversion: "2"\n${KAI}` });
+    const kai = await load("acme/people/kai/sops/triage.yaml");
+    expect([kai.name, kai.version]).toEqual(["Kai triage", "2"]);
+  });
+});
