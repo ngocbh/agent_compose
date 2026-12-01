@@ -119,6 +119,7 @@ import {
   readChain,
   TEMPLATE_REF,
   templateError,
+  templateFile,
 } from "./template.ts";
 
 /**
@@ -1033,9 +1034,9 @@ async function checkHostedCode(
 }
 
 /**
- * Throw at the first file a host child's source includes from outside `codeRoot`: the host may
- * have loaded it under no root, and a load from the run's recorded source holds every included
- * file to the root.
+ * Throw at the first file a host child's source includes, or names as a filling's flow template,
+ * from outside `codeRoot`: the host may have loaded it under no root, and a load from the run's
+ * recorded source holds every such file to the root.
  *
  * @throws LoadError naming the including file and the path as written.
  */
@@ -1045,9 +1046,12 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
     const { dir, files } = child.source;
     for (const [key, file] of Object.entries(files)) {
       for (const [ref, target] of Object.entries(file.refs)) {
-        if (!ref.startsWith(INCLUDE_REF) || !leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
-        const file = includeFile(ref.slice(INCLUDE_REF.length));
-        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(file)}`);
+        const include = ref.startsWith(INCLUDE_REF);
+        if (!(include || ref.startsWith(TEMPLATE_REF)) || !leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
+        const named = include
+          ? includeFile(ref.slice(INCLUDE_REF.length))
+          : templateFile(parseUsesRef(ref.slice(TEMPLATE_REF.length)).path);
+        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(named)}`);
       }
     }
   }
@@ -1277,7 +1281,7 @@ function diskIncludes(dir: string, ctx: LoadCtx, file: ReadFile): IncludeReader 
 export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
   return {
     async template(from, ref, fail) {
-      const named = `\`template:\` file ${reprText(`${ref.path}.yaml`)}`;
+      const named = templateFile(ref.path);
       const { real, read } = await readDiskFile(from.dir, `${ref.path}.yaml`, ctx, fail, named);
       from.file?.refs.set(TEMPLATE_REF + ref.written, real);
       const dir = dirname(real);
@@ -1378,7 +1382,7 @@ function sourceChain(source: FlowSource): ChainReader {
         throw fail(`\`template:\` ${reprText(ref.written)} is not among the recorded files; ${record}`);
       }
       const key = refs[name]!;
-      const named = `\`template:\` file ${reprText(`${ref.path}.yaml`)}`;
+      const named = templateFile(ref.path);
       if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
         throw fail(outsideRoot(named));
       }

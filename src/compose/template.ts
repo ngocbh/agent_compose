@@ -40,6 +40,11 @@ export function templateError(
 /** The `refs` key prefix of a filling's `template:` ref; a local `uses:` ref never has a scheme. */
 export const TEMPLATE_REF = "template:";
 
+/** Return how messages name the file a `template:` ref's `path` names. */
+export function templateFile(path: string): string {
+  return `\`template:\` file ${reprText(`${path}.yaml`)}`;
+}
+
 /** One file of a chain: a filling, or the base template it ends at. */
 export interface Layer {
   /** Its real path, or its key in a recorded source. */

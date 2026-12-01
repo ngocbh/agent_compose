@@ -77,3 +77,18 @@ test("a flow template's system.paths is refused under a host resolver, at system
   );
   expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["../t/base.yaml", 2]);
 });
+
+test("a host child whose flow template is outside the code root is refused", async () => {
+  write({
+    "root/main.yaml": "id: main\nname: main\nuses:\n  k: ./kid\nnodes:\n  a: {kind: call, call: k}\noutput: ${a.output}\n",
+    "root/kid.yaml": "id: kid\ntemplate: ../out/greet\nfill: {who: Ada}\n",
+    "out/greet.yaml": 'id: greet\nname: greet\nnodes:\n  v: !str "Hello {{who}}"\noutput: ${v.output}\n',
+  });
+  // The host loads its child under no root, so only the parent's check sees where its flow template is.
+  const root = join(tmp, "root");
+  const main = readFileSync(join(root, "main.yaml"), "utf8");
+  const error = await loadErrorAsync(
+    loadFlow(main, { childResolver: hostResolver().childResolver, baseDir: root, codeRoot: root, sourceLabel: "main.yaml", env: NO_ENV }),
+  );
+  expect(error.message).toBe("kid.yaml: `template:` file '../out/greet.yaml' is outside the code root; include a file inside it");
+});
