@@ -1,0 +1,27 @@
+# Each hole is filled once in a chain: a second fill names the file and line of the first.
+kind: load
+flow: |
+  id: kai
+  template: ./acme
+  fill:
+    who: Kai
+files:
+  acme.yaml: |
+    id: acme
+    template: ./greet
+    fill:
+      who: Acme
+  greet.yaml: |
+    id: greet
+    name: greet
+    nodes:
+      v: !str "Hello {{who}} {{x}}"
+    output: ${v.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "{{who}} is filled already, at acme.yaml:4; each hole is filled once"
+      frames:
+      - label: flow.yaml
+        range: [4, 3, 4, 6]

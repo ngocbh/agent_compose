@@ -1,0 +1,23 @@
+# A filling fills a flow template's holes, a value and a text hole, one of them from a file its own
+# `!include` reads, and runs under its own id; --crash-sweep resumes it from the recorded chain and include.
+kind: run
+flow: |
+  id: ada
+  template: ./greet
+  fill:
+    who: !include who.md
+    times: 2
+files:
+  who.md: Ada
+  greet.yaml: |
+    id: greet
+    name: greet
+    nodes:
+      v: !str "Hello {{who}}"
+      n: !int {{times}}
+    output: {text: "${v.output}", n: "${n.output}"}
+run: {num_workers: 0}
+expect:
+  output:
+    status: succeeded
+    output: {text: Hello Ada, n: 2}

@@ -1,0 +1,34 @@
+# A company's filling fills two holes and leaves one open; a person's filling fills the last, and loads.
+kind: load
+flow: |
+  id: kai_triage
+  template: ./acme@1
+  fill:
+    tools: []
+files:
+  acme.yaml: |
+    id: acme_triage
+    name: Acme triage
+    version: "1"
+    template: ./triage@1
+    fill:
+      llm: {provider: openai, model: gpt-5}
+      company: Acme
+  triage.yaml: |
+    id: triage
+    name: Triage
+    version: "1"
+    input:
+      issue: !str
+    nodes:
+      triage:
+        kind: agent
+        llm_config: {{llm}}
+        input:
+          issue: ${input.issue}
+        tools: {{tools}}
+        prompt: "Triage ${issue} for {{company}}."
+        output: !str
+    output: ${triage.output}
+expect:
+  load: ok
