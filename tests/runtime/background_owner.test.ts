@@ -665,6 +665,7 @@ test("a detach aborts the calls still running, stops a note retrying on a busy l
   await settleTicks();
   expect([tries, log.live(), warned]).toEqual([tried, [], []]);
   expect(background.ownerOf(LOG)).toBeUndefined();
+  expect(await log.note(H, "50%", false)).toEqual({ sent: false, reason: "the call was detached" });
 });
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-owner-"));

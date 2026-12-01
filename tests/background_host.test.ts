@@ -1611,3 +1611,22 @@ test("backgroundCalls lists open, owed, held and withdrawn calls, and whether ea
   expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["held", false], ["open", false]]);
   expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // nothing left behind
 });
+
+test("a call that moves after its host detached the run, while a segment of it runs here, is detached at once", async () => {
+  const build = slowTool({ wait: 1 });
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const options = { log, env, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG)) };
+  await runFlow(await loadFlow(chatLoop({ times: 2 })), {}, options);
+  await send(log, "m", userText("go"), { env });
+  const going = advance(options);
+  await until(() => build.calls.length === 1);
+  await disposeBackground(); // the call is still in its 1 s window
+  const result = await going;
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  expect(result.background.map((call) => [call.state, call.live])).toEqual([["open", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+  build.finish("too late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+});

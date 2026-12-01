@@ -76,6 +76,8 @@ export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) 
 
 /** What `note()` answers once the call's end is out of its hands. */
 const ENDED = "the call has ended";
+/** What `note()` answers once this process detached from the run's calls. */
+const DETACHED = "the call was detached";
 
 /**
  * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
@@ -378,11 +380,14 @@ export class LogOwner {
   }
 
   /**
-   * Take on `call`, whose yield committed: when it ends, send its end to its agent once.
+   * Take on `call`, whose yield committed: when it ends, send its end to its agent once. Once this
+   * process detached from the run, as a segment still running here moves a call, the call is
+   * detached at once: aborted with `BackgroundDetached`, its handle left open.
    *
    * @throws RangeError when this owner still has a call with its handle.
    */
   adopt(call: AdoptedCall): void {
+    if (this.#detached.signal.aborted) return call.abort(new BackgroundDetached());
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
     const live: LiveCall = { call, notes: 0, over: false, claim: null, claimed: [], stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
@@ -407,11 +412,12 @@ export class LogOwner {
    * Send `text` to the agent as the next note of the adopted call `handle`, keyed
    * `background:<handle>:<n>` and signed as its end note is (`runningNote`); a quiet one is an
    * action. It resolves once the note lands, after any wait while another writer holds the log.
-   * Refused, saying why, once the call's function returned or the run's end cancelled it, past the
-   * run's `maxNotes`, or when the run refuses the send (it ended, the call settled, the inbox
-   * closed, a host took the key). Never rejects.
+   * Refused, saying why, once the call's function returned or the run's end cancelled it, once this
+   * process detached from the run's calls, past the run's `maxNotes`, or when the run refuses the
+   * send (it ended, the call settled, the inbox closed, a host took the key). Never rejects.
    */
   async note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }> {
+    if (this.#detached.signal.aborted) return { sent: false, reason: DETACHED };
     const live = this.#live.get(handle);
     if (live === undefined || live.over || this.#cancelled.has(handle)) return { sent: false, reason: ENDED };
     const { limits } = this.#segment;
@@ -426,6 +432,7 @@ export class LogOwner {
       event = runningNote(call, text, quiet, limits);
       seq = (await this.#send(this.#sendOp(call, event, `background:${handle}:${n}`, { handle, note: n }))).seq!;
     } catch (error) {
+      if (error instanceof BackgroundDetached) return { sent: false, reason: DETACHED };
       return { sent: false, reason: isMoot(error) ? ENDED : error instanceof Error ? error.message : String(error) };
     }
     await this.#notes.landed(seq, { call, event, kind: "note", quiet, outcome: null });
