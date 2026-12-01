@@ -1880,12 +1880,12 @@ export function prepareAppliedStop(state: RunState, inbox: string, nodeId: strin
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
   const w = state.waits;
-  const free = (id: string) => id !== nodeId && !w.interrupts.has(id) && !w._honored.has(id);
+  const free = (id: string) => id !== nodeId && !w.interrupts.has(id);
   const waiting = waitingReaders(state, inbox).filter(free);
   // The first cut is the turn's: it reaches the readers about to open the inbox too, whatever the timing.
   const firstStart = (id: string) => state.nodeStartSeqs.get(id)?.[0] ?? Infinity;
   const bound = [...state.inFlight, ...state.ready.filter((id) => retried(state, id))]
-    .filter((id) => free(id) && !w.waiting.has(id) && boundSteerInbox(state, id) === inbox)
+    .filter((id) => free(id) && !w._honored.has(id) && !w.waiting.has(id) && boundSteerInbox(state, id) === inbox)
     .sort((a, b) => firstStart(a) - firstStart(b));
   const by = w.stops.get(inbox)?.by ?? null;
   return prepareRecord(state, new InterruptedRecord(inbox, [nodeId, ...waiting, ...bound], { by }));
