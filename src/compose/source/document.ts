@@ -528,7 +528,7 @@ export class SourceDocument {
       }
       throw error;
     }
-    const { definitions, ids, nonTextKey, includes, typedIncludes, holeNodes } = built;
+    const { definitions, ids, nonTextKey, includes, typedIncludes, holeDefs, holeNodes } = built;
     return new SourceDocument(
       text,
       label,
@@ -537,7 +537,7 @@ export class SourceDocument {
       nonTextKey,
       includes,
       typedIncludes,
-      Object.freeze([]),
+      holeSites(definitions, holeDefs),
     );
   }
 }
@@ -628,6 +628,88 @@ function holeShape(source: string, node: Node, mode: HoleMode): "hole" | "escape
 /** Return how a message shows a YAML tag as written: a core tag as `!!str`. */
 function writtenTag(tag: string): string {
   return tag.startsWith(CORE_TAG_PREFIX) ? "!!" + tag.slice(CORE_TAG_PREFIX.length) : tag;
+}
+
+/**
+ * Call `each` with every path, through aliases and merges, that reaches a definition `stops`
+ * holds, a recursive alias cut where it repeats, in document order: the authored key path to it.
+ * A stop isn't walked into.
+ */
+function eachPathTo(
+  definitions: readonly Definition[],
+  stops: ReadonlyMap<number, unknown>,
+  each: (definitionId: number, keyPath: readonly (string | number)[]) => void,
+): void {
+  if (stops.size === 0) return;
+  const onPath = new Set<number>();
+  const stack: [id: number, link: KeyLink | null, leave: boolean][] = [[0, null, false]];
+  while (stack.length > 0) {
+    const [id, link, leave] = stack.pop()!;
+    if (leave) {
+      onPath.delete(id);
+      continue;
+    }
+    if (stops.has(id)) {
+      each(id, spellKeyLink(link));
+      continue;
+    }
+    const definition = definitions[id]!;
+    if (definition.kind === "scalar" || onPath.has(id)) continue;
+    onPath.add(id);
+    stack.push([id, link, true]);
+    // Pushed last to first, so the first child pops first: a definition two paths reach is met
+    // first by the earlier path.
+    if (definition.kind === "sequence") {
+      const items = definition.itemDefinitions;
+      for (let index = items.length - 1; index >= 0; index--) stack.push([items[index]!, { parent: link, step: index }, false]);
+    } else {
+      const arcs = [...definition.effectiveIndex.values()];
+      for (let index = arcs.length - 1; index >= 0; index--) {
+        const { arc } = arcs[index]!;
+        stack.push([arc.valueDefinition, { parent: link, step: arc.key }, false]);
+      }
+    }
+  }
+}
+
+/**
+ * Call `each` with every occurrence of a hole in the built document, through aliases and merges,
+ * with the authored key path to it.
+ */
+function eachHole(
+  definitions: readonly Definition[],
+  holeDefs: ReadonlyMap<number, HoleDef>,
+  each: (site: HoleSite, definitionId: number) => void,
+): void {
+  eachPathTo(definitions, holeDefs, (id, keyPath) => {
+    const held = holeDefs.get(id)!;
+    const definition = definitions[id] as ScalarDef;
+    const kind = held.path ? "path" : held.whole ? "value" : "text";
+    for (const hole of held.holes) {
+      each(Object.freeze({ name: hole.name, range: holeRange(definition, hole), keyPath, kind, tag: definition.tag }), id);
+    }
+  });
+}
+
+/** A text hole in a `|` block is located at its line; any other hole at its scalar. */
+function holeRange(definition: ScalarDef, hole: TextHole): SourceRange {
+  const lines = definition.constructedLineRanges;
+  if (lines === null || typeof definition.value !== "string") return definition.range!;
+  const line = definition.value.slice(0, hole.start).split("\n").length - 1;
+  return lines[line] ?? definition.range!;
+}
+
+/** Return each hole once, at the first path that reaches it, in document order. */
+function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<number, HoleDef>): HoleSite[] {
+  const sites: HoleSite[] = [];
+  const seen = new Set<string>();
+  eachHole(definitions, holeDefs, (site, id) => {
+    const key = `${id}:${site.name}:${site.range.startLine}:${site.range.startCol}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    sites.push(site);
+  });
+  return sites.sort((a, b) => a.range.startLine - b.range.startLine || a.range.startCol - b.range.startCol);
 }
 
 /**

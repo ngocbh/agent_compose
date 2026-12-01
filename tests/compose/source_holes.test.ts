@@ -202,3 +202,19 @@ describe("pass 1, unquoted", () => {
     expect(at(error.range!)).toEqual([1, 4, 1, 11]);
   });
 });
+
+describe("pass 1, sites", () => {
+  test("each unquoted hole is listed: its name, kind, key path, tag and braces", () => {
+    const document = SourceDocument.parse("llm_config: {{llm}}\nnodes:\n  a:\n    tools: {{tools}}\n", "t.yaml");
+    expect(document.holes.map((h) => [h.name, h.kind, h.keyPath, h.tag, at(h.range)])).toEqual([
+      ["llm", "value", ["llm_config"], null, [1, 13, 1, 20]],
+      ["tools", "value", ["nodes", "a", "tools"], null, [4, 12, 4, 21]],
+    ]);
+  });
+
+  test("a hole an alias reaches twice is listed once, at its first path", () => {
+    expect(SourceDocument.parse("x: &n {a: {{h}}}\ny: *n\n", "t.yaml").holes.map((h) => [h.name, h.keyPath])).toEqual([
+      ["h", ["x", "a"]],
+    ]);
+  });
+});
