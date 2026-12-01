@@ -97,7 +97,7 @@ it says "or". A `run` or `resume` case's `expect` has exactly one of `raises` an
 | Kind | Keys | Checks |
 |---|---|---|
 | `load` | `flow` (required), `files`, `env`, `memory_types` | `expect.load` |
-| `run` | `flow` (required), `files`, `env`, `inputs`, `run`, `host` | `expect.raises`, or `expect.output`; then `trace`, `events`, `stream`, `tool_calls`, `gate_calls`, `memory` when present |
+| `run` | `flow` (required), `files`, `env`, `inputs`, `run`, `host` | `expect.raises`, or `expect.output`; then `trace`, `events`, `stream`, `tool_calls`, `gate_calls`, `memory`, `background` when present |
 | `resume` | as `run`, plus `host.crash_after_record` or `host.stop`, and `resume` | as `run`, for the resumed run, plus `memory_drift` when present |
 | `expr` | exactly one of `expr` and `template` (required), `values`, `item`, `mode`, `typedefs`, `env` | `expect.value` or `expect.raises` |
 | `value` | `type` and `value` (required), `typedefs`, `env` | `expect.value` and `expect.kind`, or `expect.raises` |
@@ -128,6 +128,11 @@ runner always gives the run a log file in the case directory, and projects it to
 `{uri, mime, name}`), or `{status: failed, failure: <failure>}`. `expect.raises` is the host
 error the run raised instead (the log may not exist), with the case directory in its message
 written `<tmp>`. When the run raised before creating its log, its trace is `[]`.
+
+`expect.background` is the last run call's `RunResult.background`: a waiting run's open background
+calls, or the calls a run's end cancelled, in yield order, each `{handle, inbox, tool, label, node,
+state, outcome, delivered}` in data form (its owner id, start time and `live` change from run to
+run). The crash sweep doesn't compare it.
 
 ### `resume`
 
