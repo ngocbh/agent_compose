@@ -382,3 +382,26 @@ describe("frames", () => {
     expect([frame.label, frame.range.startLine, frame.note]).toEqual(["t.yaml", 6, "fills {{out}} from fill.yaml:2"]);
   });
 });
+
+describe("places in pass 2", () => {
+  test.each([
+    ["the whole nodes:", "id: f\nname: f\nnodes: {{v}}\noutput: x\n", "  v: {c: {kind: code, code: 'return 1'}}\n", "a hole can't be the whole `nodes:`"],
+    ["a whole node", "id: f\nname: f\nnodes:\n  c: {{v}}\noutput: x\n", "  v: {kind: code, code: 'return 1'}\n", "a hole can't be a whole node"],
+    ["the whole defs:", "id: f\nname: f\ndefs: {{v}}\nnodes: {}\noutput: x\n", "  v: {d: {kind: code, code: 'return 1'}}\n", "a hole can't be the whole `defs:`"],
+    ["id:", "id: {{v}}\nname: f\nnodes: {}\noutput: x\n", "  v: other\n", "`id:` takes no hole"],
+    ["a text hole in id:", 'id: "f{{v}}"\nname: f\nnodes: {}\noutput: x\n', "  v: other\n", "`id:` takes no hole"],
+    ["system.paths", "id: f\nname: f\nsystem:\n  paths: {{v}}\nnodes: {}\noutput: x\n", "  v: [/]\n", "`system:` takes no hole"],
+    ["a compact flow", "id: f\nname: f\nkind: code\ncode: {{v}}\n", "  v: return 1\n", "a compact flow"],
+    ["a quoted key", 'nodes:\n  c:\n    kind: code\n    "{{v}}": x\n', "  v: code\n", "a hole can't be a mapping key"],
+    ["a key spliced into", 'nodes:\n  c:\n    kind: code\n    "co{{v}}": x\n', "  v: de\n", "a hole can't be a mapping key"],
+    ["a filled !include path in id:", "id: !include '{{v}}'\nname: f\nnodes: {}\noutput: x\n", "  v: id.txt\n", "`id:` takes no hole"],
+  ])("a hole pass 2 fills is checked for its place: %s", (_, template, lines, message) => {
+    for (const verbatim of [true, false]) {
+      expect(() => filled(template, fillsOf(lines, { verbatim }))).toThrow(message);
+    }
+  });
+
+  test("a hole it fills isn't listed; one still open is", () => {
+    expect(filled('a: "{{x}} {{y}}"\nb: {{x}}\n', fillsOf("  x: 1\n")).holes.map((hole) => hole.name)).toEqual(["y"]);
+  });
+});

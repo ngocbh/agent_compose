@@ -600,7 +600,7 @@ export class SourceDocument {
       if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "filling");
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
       built = build(flow, source, starts, spanOf, included, typed, mode, holeFills);
-      checkHolePlaces(built.definitions, built.holeDefs);
+      checkHolePlaces(built.definitions, built.holeDefs, built.filledHoles);
       checkHostCode(built.definitions, built.hostFilled);
     } catch (error) {
       if (error instanceof YAMLError) {
@@ -765,7 +765,12 @@ interface Built {
   readonly holeNodes: ReadonlySet<Node>;
   /** Each definition a host's value filled, whole or spliced, with the hole's name. */
   readonly hostFilled: ReadonlyMap<number, string>;
+  /** The holes each definition pass 2 filled, by id: checked for their place, never listed. */
+  readonly filledHoles: ReadonlyMap<number, readonly FilledHole[]>;
 }
+
+/** A hole pass 2 filled, as pass 1 finds it but for the key path to it. */
+type FilledHole = Omit<HoleSite, "keyPath">;
 
 /** The holes one definition holds, and whether they spell an `!include` path. */
 interface HoleDef {
@@ -903,15 +908,25 @@ function holesAt(definition: ScalarDef, held: HoleDef, keyPath: (string | number
 }
 
 /**
- * Refuse the first hole occurrence, through aliases and merges, that stands where a hole may not:
- * anywhere in a compact flow, or where `holePlaceError` names.
+ * Refuse the first hole occurrence, open or filled, through aliases and merges, that stands where
+ * a hole may not: anywhere in a compact flow, or where `holePlaceError` names. A filled hole is
+ * checked as it was written, so pass 2 refuses what pass 1 would.
  *
  * @throws HoleError at the hole.
  */
-function checkHolePlaces(definitions: readonly Definition[], holeDefs: ReadonlyMap<number, HoleDef>): void {
-  eachHole(definitions, holeDefs, (site) => {
+function checkHolePlaces(
+  definitions: readonly Definition[],
+  holeDefs: ReadonlyMap<number, HoleDef>,
+  filledHoles: ReadonlyMap<number, readonly FilledHole[]>,
+): void {
+  const check = (site: HoleSite): void => {
     const problem = holePlaceError(site, definitions[0]!.value);
     if (problem !== null) throw new HoleError(problem, site.range);
+  };
+  eachPathTo(definitions, new Map<number, unknown>([...holeDefs, ...filledHoles]), (id, keyPath) => {
+    const held = holeDefs.get(id);
+    if (held !== undefined) holesAt(definitions[id] as ScalarDef, held, keyPath, check);
+    for (const hole of filledHoles.get(id) ?? []) check({ ...hole, keyPath });
   });
 }
 
@@ -1043,7 +1058,7 @@ function build(
       verbatim: false,
       verbatimParts: null,
     };
-    const none = { holeDefs: new Map(), holeNodes: new Set<Node>(), hostFilled: new Map() };
+    const none = { holeDefs: new Map(), holeNodes: new Set<Node>(), hostFilled: new Map(), filledHoles: new Map() };
     return { definitions: [Object.freeze(empty)], ids, nonTextKey: null, includes: [], typedIncludes, ...none };
   }
   const definitions: (Definition | null)[] = [];
@@ -1055,6 +1070,13 @@ function build(
   const holeDefs = new Map<number, HoleDef>();
   const holeNodes = new Set<Node>();
   const hostFilled = new Map<number, string>();
+  const filledHoles = new Map<number, FilledHole[]>();
+  /** Record that definition `id` holds each filled hole `from` names, of `kind`, in `range`. */
+  const filledAt = (id: number, from: readonly FillPart[], kind: HoleSite["kind"], tag: string | null, range: SourceRange) => {
+    if (from.length === 0) return;
+    const holes = from.map(({ name }) => Object.freeze({ name, range, kind, tag }));
+    filledHoles.set(id, [...(filledHoles.get(id) ?? []), ...holes]);
+  };
 
   const reserve = (node: AnchoredNode, value: Value): number => {
     const id = definitions.length;
@@ -1208,7 +1230,7 @@ function build(
         );
       }
       const keyDefinition = intern(keyNode);
-      if (holeDefs.has(keyDefinition)) throw new HoleError(HOLE_KEY, pointRange(starts, keyAt));
+      if (holeDefs.has(keyDefinition) || filledHoles.has(keyDefinition)) throw new HoleError(HOLE_KEY, pointRange(starts, keyAt));
       const keyScalar = definitions[keyDefinition];
       // A scalar tagged `!!seq` or `!!map` builds a list or record, which can't be
       // a key; it fails here, before the value is built.
@@ -1288,12 +1310,14 @@ function build(
       const id = reserve(node, spliced.text);
       definitions[id] = scalarDefinition(spliced.text, range, isScalar(node) ? node.source : read.text, style, tag);
       holeDefs.set(id, { holes: spliced.open, whole: read.whole, path: true });
+      filledAt(id, spliced.from, "path", tag, range);
       return id;
     }
     const type = includedType(tag);
     const id =
       type === null ? readInclude(node, spliced.text, style, range) : readTypedInclude(node, type, spliced.text, style, range);
     if (spliced.host !== null) hostFilled.set(id, spliced.host);
+    filledAt(id, spliced.from, "path", tag, range);
     return id;
   };
   /**
@@ -1492,6 +1516,7 @@ function build(
     const located = (own: SourceRange | null) => new FillRange(range, [fillPart(name, fill, own)]);
     ids.set(node, offset);
     if (fill.verbatim) hostFilled.set(offset, name);
+    filledAt(offset, [fillPart(name, fill, null)], "value", tag, range);
     for (const old of order) {
       const definition = from[old]!;
       const own = old === fill.definition ? tag : null;
@@ -1668,6 +1693,7 @@ function build(
       let located: SourceRange = range;
       let verbatimParts: ScalarDef["verbatimParts"] = null;
       let host: string | null = null;
+      let from: readonly FillPart[] = [];
       if (typeof value === "string") {
         const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE);
         // An escape read as `{{` changes the text, so its lines no longer align with the source.
@@ -1690,6 +1716,7 @@ function build(
               located = new FillRange(range, spliced.from);
               if (spliced.parts.length > 0) verbatimParts = Object.freeze(spliced.parts);
               host = spliced.host;
+              from = spliced.from;
             }
             held = spliced.open.length > 0 ? { holes: spliced.open, whole: false, path: false } : null;
           }
@@ -1710,6 +1737,7 @@ function build(
       });
       if (held !== null) holeDefs.set(id, held);
       if (host !== null) hostFilled.set(id, host);
+      filledAt(id, from, "text", tag, range);
       return id;
     }
     if (!isScalar(node)) {
@@ -1781,7 +1809,7 @@ function build(
   includes.sort(
     (a, b) => a.range.startLine - b.range.startLine || a.range.startCol - b.range.startCol,
   );
-  return { definitions: built, ids, nonTextKey, includes, typedIncludes, holeDefs, holeNodes, hostFilled };
+  return { definitions: built, ids, nonTextKey, includes, typedIncludes, holeDefs, holeNodes, hostFilled, filledHoles };
 }
 
 /**
