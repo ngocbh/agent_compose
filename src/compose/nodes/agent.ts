@@ -597,11 +597,12 @@ function readPromptList(
     const range = rangeAt(cursor, ["prompt", index]) ?? fieldRange;
     if (range !== null) desc.fieldRanges.set(siteKey("field", `prompt[${index}]`), range);
     if (typeof item === "string") {
-      // Quoting the item would quote the whole file.
-      if (cursorAt(cursor, ["prompt", index])?.verbatim === true) {
+      // Quoting the item would quote the whole file or the host's text.
+      const at = cursorAt(cursor, ["prompt", index]);
+      if (at?.verbatim === true) {
+        const what = at.typedInclude !== null ? "`!include(str)`" : "text";
         throw diagnostics.error(
-          `${where}: a prompt list item is \`\${name}\` or \`user:\`/\`assistant:\` text; put the ` +
-            "`!include(str)` under `user:`",
+          `${where}: a prompt list item is \`\${name}\` or \`user:\`/\`assistant:\` text; put the ${what} under \`user:\``,
           { range },
         );
       }

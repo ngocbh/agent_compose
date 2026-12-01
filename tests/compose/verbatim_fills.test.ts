@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { runFlow } from "../../src/run.ts";
+import { loadErrorAsync } from "../helpers/declarations.ts";
 import { fillsOf, loadFilled } from "../helpers/fills.ts";
 import { NO_ENV, serving, textReply } from "../helpers/run_state_fixtures.ts";
 
@@ -91,5 +92,38 @@ describe("untagged bindings and outputs", () => {
     expect(await outputOf(whole, { q: "Q" })).toBe("${input.q}");
     const field = await loadFilled("id: f\nname: f\ninput:\n  q: !str\nnodes: {}\noutput: {k: {{v}}}\n", host("  v: '${input.q}'\n"), tmp);
     expect(await outputOf(field, { q: "Q" })).toEqual({ k: "${input.q}" });
+  });
+});
+
+describe("expression fields", () => {
+  const REFUSED = "a verbatim fill (from code, --fill or `!include(str)`) can't give it; fill it from a filling file or --fill-file";
+
+  test.each([
+    ["a flow assert", "id: f\nname: f\ninput:\n  flag: !bool\nnodes: {}\nasserts: [{{a}}]\noutput: x\n", "`asserts:` holds assertions, written in the flow"],
+    [
+      "a case's when:",
+      "id: f\nname: f\ninput:\n  flag: !bool\nnodes:\n  gate:\n    kind: case\n    cases:\n      - when: {{a}}\n        then: y\n    else: n\n  y: !str yes\n  n: !str no\noutput: ${gate.output}\n",
+      "`when:` holds a condition, written in the flow",
+    ],
+    [
+      "a case's when: with a spliced part",
+      "id: f\nname: f\ninput:\n  flag: !bool\nnodes:\n  gate:\n    kind: case\n    cases:\n      - when: \"{{a}} and ${input.flag}\"\n        then: y\n    else: n\n  y: !str yes\n  n: !str no\noutput: ${gate.output}\n",
+      "`when:` holds a condition, written in the flow",
+    ],
+  ])("%s refuses a verbatim fill", async (_, template, head) => {
+    const error = await loadErrorAsync(loadFilled(template, host("  a: '${input.flag}'\n"), tmp));
+    expect(error.message).toBe(`${head}; ${REFUSED}`);
+  });
+
+  test("a number fill isn't text and carries no mark, so a case's when: takes it", async () => {
+    const template =
+      "id: f\nname: f\ninput:\n  n: !int\nnodes:\n  gate:\n    kind: case\n    on: ${input.n}\n    cases:\n      - when: {{a}}\n" +
+      "        then: y\n    else: z\n  y: !str yes\n  z: !str no\noutput: ${gate.output}\n";
+    expect(await outputOf(await loadFilled(template, host("  a: 2\n"), tmp), { n: 2n })).toBe("yes");
+  });
+
+  test("a lone list prompt item a host gives names the fix without !include", async () => {
+    const error = await loadErrorAsync(loadFilled(agent("    prompt: [{{m}}]\n"), host("  m: hi\n"), tmp));
+    expect(error.message).toContain("put the text under `user:`");
   });
 });

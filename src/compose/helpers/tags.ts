@@ -1262,12 +1262,13 @@ function checkIncludedText(
 }
 
 /**
- * Refuse an `!include(T)` on or inside `cursor`, the value of a field that holds `what` written in
- * the flow, such as a condition, which no file gives.
+ * Refuse an `!include(T)` or a verbatim fill on or inside `cursor`, the value of a field that holds
+ * `what` written in the flow, such as a condition, which no file or host gives.
  *
  * @param cursor The field's value, or `null` when absent.
  * @param key The field as messages name it, such as `when`.
- * @throws LoadError at the first `!include(T)`, naming its file and the field.
+ * @throws LoadError at the first `!include(T)`, naming its file and the field, or at the first
+ *   verbatim fill, whole or spliced.
  */
 export function rejectIncludeIn(
   cursor: SourceCursor | null,
@@ -1283,6 +1284,14 @@ export function rejectIncludeIn(
       throw diagnostics.error(
         `${includeFile(include.path, include.type)}: \`${key}:\` holds ${what}, written in the flow; ` +
           "a file can't give it",
+        { range: current.range },
+      );
+    }
+    // A host's value is data, and an `!include(str)` fill text read exactly: neither is an expression.
+    if (current.verbatim || current.verbatimParts !== null) {
+      throw diagnostics.error(
+        `\`${key}:\` holds ${what}, written in the flow; a verbatim fill (from code, --fill or \`!include(str)\`) ` +
+          "can't give it; fill it from a filling file or --fill-file",
         { range: current.range },
       );
     }
