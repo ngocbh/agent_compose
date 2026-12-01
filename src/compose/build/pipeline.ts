@@ -97,6 +97,7 @@ import {
   rejectIncludeIn,
   readOutputDeclaration,
   suggestTag,
+  templateText,
   yamlQuoted,
 } from "../helpers/tags.ts";
 import type { MemoryClass, MemoryTypeTable } from "../helpers/memory.ts";
@@ -798,6 +799,11 @@ function splitTypedValue(
       });
     }
     return [slot.value, contract];
+  }
+  // A host's value, or a verbatim part of one, is data: never a text template, nor the retired form.
+  if (cursor !== null && typeof value === "string" && cursor.holds(value)) {
+    const read = templateText(cursor, value);
+    if (read !== value) return [read, null];
   }
   const style = cursor !== null ? cursor.scalarStyle : null;
   const old = QUOTED_STYLES.has(style) ? null : oldTypedText(value, registry);

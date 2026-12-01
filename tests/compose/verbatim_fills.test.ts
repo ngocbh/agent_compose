@@ -69,3 +69,27 @@ describe("spliced verbatim parts", () => {
     expect(await outputOf(flow, { q: "Q" })).toBe("v a $$ b");
   });
 });
+
+describe("untagged bindings and outputs", () => {
+  test("an untagged binding a host fills whole is text", async () => {
+    const flow = await loadFilled(code("    input:\n      x: {{v}}\n", "inputs.x"), host("  v: 'a $$ ${input.q}'\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("a $$ ${input.q}");
+  });
+
+  test("an untagged binding reads a spliced verbatim part as given", async () => {
+    const flow = await loadFilled(code('    input:\n      x: "{{v}} ${input.q}"\n', "inputs.x"), host("  v: '$${y}'\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("$${y} Q");
+  });
+
+  test("a host's text shaped like the retired `Type = value` form is text", async () => {
+    const flow = await loadFilled(code("    input:\n      x: {{v}}\n", "inputs.x"), host("  v: int = 5\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("int = 5");
+  });
+
+  test("the flow's output, whole or a field, a host fills is text", async () => {
+    const whole = await loadFilled("id: f\nname: f\ninput:\n  q: !str\nnodes: {}\noutput: {{v}}\n", host("  v: '${input.q}'\n"), tmp);
+    expect(await outputOf(whole, { q: "Q" })).toBe("${input.q}");
+    const field = await loadFilled("id: f\nname: f\ninput:\n  q: !str\nnodes: {}\noutput: {k: {{v}}}\n", host("  v: '${input.q}'\n"), tmp);
+    expect(await outputOf(field, { q: "Q" })).toEqual({ k: "${input.q}" });
+  });
+});
