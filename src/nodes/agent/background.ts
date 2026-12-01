@@ -81,17 +81,21 @@ export interface BuiltinPorts {
  */
 export async function runBuiltin(ctx: AgentRunContext, name: string, args: Record<string, unknown>, ports: BuiltinPorts): Promise<string> {
   const { background, steerInbox } = ctx;
-  const calls = background === undefined || steerInbox === undefined ? [] : background.calls(steerInbox.inbox);
+  const { claims } = ports;
+  // Without the run's background, a steer inbox or claims, the agent has no background calls.
+  const own = background === undefined || steerInbox === undefined || claims === null ? null : { background, inbox: steerInbox.inbox, claims };
+  const calls = own === null ? [] : own.background.calls(own.inbox);
   const scheduler = ctx.scheduler ?? realScheduler;
   if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
-  if (name === BACKGROUND_WAIT) return await waitBuiltin(background!, calls, args, scheduler, ports);
-  const { handle } = args;
-  if (typeof handle !== "string") throw new ReportedToolError("`handle` must be a call's handle");
-  const call = yours(calls, handle);
-  // A cancel the run finds settled, whoever settled it first, says how the call ended.
-  if (call.state === "open" && (await background!.cancel(steerInbox!.inbox, handle, ctx.nodeId))) return `Cancelled ${call.label}.`;
-  const now = background!.calls(steerInbox!.inbox).find((each) => each.handle === handle)!;
-  return `${call.label} has already ended: ${now.outcome}.`;
+  if (name === BACKGROUND_WAIT) return await waitBuiltin(own, calls, args, scheduler, ports);
+  return await cancelBuiltin(own, calls, args, ctx.nodeId);
+}
+
+/** The agent's background calls as a built-in reaches them: the run's, on its steer inbox, and its call's claims. */
+interface OwnCalls {
+  readonly background: NodeBackground;
+  readonly inbox: string;
+  readonly claims: CallClaims;
 }
 
 /** The call of `calls` whose handle is `handle`, given by the model. @throws ReportedToolError when none is. */
@@ -104,17 +108,25 @@ function yours(calls: readonly BackgroundCallFacts[], handle: string): Backgroun
 /** `count` calls, as a sentence's subject: `1 background call is`, `2 background calls are`. */
 const callsAre = (count: number) => `${count} background ${count === 1 ? "call is" : "calls are"}`;
 
+/** Why `background_wait` claims no end of an open call: its end came here, another call waits on it, or another process runs it. */
+const UNCLAIMED = {
+  ended: "has ended; its note will come",
+  claimed: "is still running; another call is waiting on it",
+  elsewhere: "is running in another process; its note will come",
+} as const;
+
 /**
  * What `background_wait` reads. For calls `args.handles` names that have ended, each one's whole
- * result, from the log, at once. Else it claims each one this process runs (by default all the
- * agent's open calls) and returns at the first end, which it shows, at a steer, or after
- * `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default; with none to claim, it
- * says where the others run. An interrupt or a stop rejects with its abort.
+ * result, from the log, at once, then each named call still running. Else it claims each call it
+ * may (by default of all the agent's open calls) and returns at the first end, which it shows, at a
+ * steer, or after `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default; with
+ * nothing to claim it waits all the same, since the calls' notes come as steers. It says why it
+ * claims the others. An interrupt or a stop rejects with its abort.
  *
  * @throws ReportedToolError for arguments it refuses, or a handle of none of the agent's calls.
  */
 async function waitBuiltin(
-  background: NodeBackground,
+  own: OwnCalls | null,
   calls: readonly BackgroundCallFacts[],
   args: Record<string, unknown>,
   scheduler: Scheduler,
@@ -125,29 +137,26 @@ async function waitBuiltin(
   if (typeof given !== "number" || !(given >= 0)) throw new ReportedToolError("`seconds` must be seconds, 0 or more");
   const seconds = Math.min(given, most);
   const listed = args["handles"] ?? null;
-  if (listed !== null && (!Array.isArray(listed) || listed.length === 0 || !listed.every((handle) => typeof handle === "string"))) {
+  if (listed !== null && (!Array.isArray(listed) || !listed.every((handle) => typeof handle === "string"))) {
     throw new ReportedToolError("`handles` must be a list of call handles");
   }
+  if (listed?.length === 0) throw new ReportedToolError("`handles` must name at least one call");
   const named = listed === null ? calls.filter((call) => call.state === "open") : [...new Set(listed)].map((handle) => yours(calls, handle));
+  const open = named.filter((call) => call.state === "open");
   const ended = named.filter((call) => call.state === "settled");
   if (ended.length > 0) {
-    const texts = ended.map((call) => [`${nameOf(call)} has ended: ${call.outcome}.`, background.result(call.handle)]);
-    return texts.map((parts) => parts.filter((part) => part !== null).join("\n\n")).join("\n\n");
+    const texts = ended.map((call) => [`${nameOf(call)} has ended: ${call.outcome}.`, own?.background.result(call.handle) ?? null]);
+    const results = texts.map((parts) => parts.filter((part) => part !== null).join("\n\n"));
+    return [...results, ...open.map((call) => `${nameOf(call)} is still running.`)].join("\n\n");
   }
-  const elsewhere = named.filter((call) => !call.here).map((call) => `${nameOf(call)} is running in another process; its note will come.`);
-  const here: BackgroundCallFacts[] = [];
+  if (own === null || open.length === 0) return NONE_OPEN;
   const claims: BackgroundClaim[] = [];
-  for (const call of named.filter((each) => each.here)) {
-    try {
-      claims.push(ports.claims!.claim(call.handle));
-      here.push(call);
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
-      // The wait runs alone, so no other call's claim holds it: its end came, and its note is on its way.
-      elsewhere.push(`${nameOf(call)} has ended; its note will come.`);
-    }
+  const unclaimed: string[] = [];
+  for (const call of open) {
+    if (call.claim === "free") claims.push(own.claims.claim(call.handle));
+    else unclaimed.push(`${nameOf(call)} ${UNCLAIMED[call.claim ?? "elsewhere"]}.`);
   }
-  if (here.length === 0) return elsewhere.length === 0 ? NONE_OPEN : elsewhere.join("\n");
+  const running = open.filter((call) => call.claim !== "ended");
   const done = new AbortController();
   /** Resolve once `signal` aborts; never once the wait is done. */
   const aborted = (signal: AbortSignal) =>
@@ -159,8 +168,14 @@ async function waitBuiltin(
       ...[ports.interrupted, ports.signal].map((signal) => aborted(signal).then(() => Promise.reject(signal.reason))),
       scheduler.sleep(seconds * 1000, done.signal).then(() => "time" as const),
     ]);
-    if (first === "steer") return `A new message came; ${callsAre(here.length)} still running.`;
-    if (first === "time") return `Still running after ${seconds} s: ${here.map((call) => call.label).join(", ")}.`;
+    if (first === "steer") {
+      const came = running.length === 0 ? "A new message came." : `A new message came; ${callsAre(running.length)} still running.`;
+      return [came, ...unclaimed].join("\n");
+    }
+    if (first === "time") {
+      const still = running.length === 0 ? [] : [`Still running after ${seconds} s: ${running.map((call) => call.label).join(", ")}.`];
+      return [...still, ...unclaimed].join("\n");
+    }
     // A cancelled call's end can't be shown: the cancel settled it.
     if (first.end.outcome !== "cancelled") first.claim.show();
     return first.end.text;
@@ -169,19 +184,35 @@ async function waitBuiltin(
   }
 }
 
+/**
+ * What `background_cancel` reads: it cancels the agent's call `args.handle` for the model of agent
+ * `node`, or says how the call ended when it had.
+ *
+ * @throws ReportedToolError for a handle that isn't text, or of none of the agent's calls.
+ */
+async function cancelBuiltin(own: OwnCalls | null, calls: readonly BackgroundCallFacts[], args: Record<string, unknown>, node: string): Promise<string> {
+  const { handle } = args;
+  if (typeof handle !== "string") throw new ReportedToolError("`handle` must be a call's handle");
+  const call = yours(calls, handle);
+  // A cancel the run finds settled, whoever settled it first, says how the call ended.
+  if (own !== null && call.state === "open" && (await own.background.cancel(own.inbox, handle, node))) return `Cancelled ${call.label}.`;
+  const now = own?.background.calls(own.inbox).find((each) => each.handle === handle) ?? call;
+  return `${call.label} has already ended: ${now.outcome}.`;
+}
+
 /** What the model reads when none of its background calls is open. */
 const NONE_OPEN = "No background calls are open.";
 
 /** A call as the built-ins name it: its label and handle. */
 const nameOf = (call: BackgroundCallFacts) => `${call.label} (handle \`${call.handle}\`)`;
 
-/** What `background_list` reads: each `open` call, how long it has run by `now`, where it runs, and its progress. */
+/** What `background_list` reads: each `open` call, how long it has run by `now`, where it runs, and its last output. */
 function listText(open: readonly BackgroundCallFacts[], now: number): string {
   if (open.length === 0) return NONE_OPEN;
   const lines = open.map((call) => {
     const seconds = Math.max(0, Math.round((now - call.startedAt) / 1000));
-    const progress = call.progress === null || call.progress === "" ? "" : `: ${call.progress}`;
-    const where = call.here ? `here${call.held ? ", its note held" : ""}${progress}` : "in another process";
+    const output = call.progress === null || call.progress === "" ? "" : `, last output: ${call.progress}`;
+    const where = call.here ? `here${call.held ? " (its note held)" : ""}${output}` : "in another process";
     return `- ${nameOf(call)}, ${call.tool}, running ${seconds} s, ${where}`;
   });
   return `${callsAre(open.length)} open:\n${lines.join("\n")}`;

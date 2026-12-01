@@ -509,6 +509,17 @@ export class LogOwner {
     }
   }
 
+  /**
+   * Whether call `handle`, adopted here, may be claimed (`free`), another call's claim holds it
+   * (`claimed`), or its end came (`ended`); `null` for a call not adopted here.
+   */
+  claimState(handle: string): "free" | "claimed" | "ended" | null {
+    const live = this.#live.get(handle);
+    if (live === undefined) return null;
+    if (live.over || this.#cancelled.has(handle)) return "ended";
+    return live.claim === null ? "free" : "claimed";
+  }
+
   /** The call `handle` while this process has it: it runs here, or its end is given or sent here; else `null`. */
   adopted(handle: string): AdoptedCall | null {
     return this.#live.get(handle)?.call ?? null;

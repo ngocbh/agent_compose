@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
+import { ToolCallStarted } from "../src/events.ts";
+import type { ChatModel } from "../src/llm/events.ts";
 import { type ScriptedReply, ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
@@ -1341,4 +1343,49 @@ test("background_wait on a call a host cancels while it waits reads that it was 
   await running;
   const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "w1")!;
   expect([step["output"], step["shows"] ?? null]).toEqual([`build 1 (handle \`${handleOf(log, "c1")}\`) was cancelled.`, null]);
+});
+
+test("two agents on one steer inbox wait on one call: the second reads that another call waits on it", async () => {
+  const build = slowTool({ wait: 0 });
+  // `b` starts beside `a`, and waits until `a`'s background_wait holds the call's claim: the call
+  // claims as it starts.
+  const started: string[] = [];
+  const onEvent = (event: unknown) => void (event instanceof ToolCallStarted && started.push(event.toolCallId));
+  const holding = () => started.includes("w1");
+  const gatekeep = tool({
+    name: "gatekeep",
+    description: "Wait for a.",
+    parameters: { type: "object" },
+    execute: async () => {
+      await until(holding);
+      await settleTicks();
+      return "go";
+    },
+  });
+  const a = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["background_wait", { seconds: 30 }, "w1"]), textReply("a done")], CONFIG);
+  const b = new ScriptedModel([callReply(["gatekeep", {}, "g1"]), callReply(["background_wait", { seconds: 1 }, "w2"]), textReply("b done")], CONFIG);
+  // Each agent's requests go to its own script: `b`'s prompt is "go on".
+  const model: ChatModel = {
+    provider: "openai",
+    model: "test-model",
+    stream: (request, options) => (JSON.stringify(request.messages).includes("go on") ? b : a).stream(request, options),
+  };
+  const flow = TWO_AGENTS_ONE_INBOX.replace("    depends_on: [a]\n", "    depends_on: [heard]\n")
+    .replace("    tools: [build]\n    steer_inbox: ${input.m}\n    background_tools: true\n    output: !Optional(str)\n  rest", "    tools: [gatekeep]\n    steer_inbox: ${input.m}\n    background_tools: true\n    output: !Optional(str)\n  rest")
+    .replace("depends_on: [b]", "depends_on: [a, b]");
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const drive = { env, log, tools: { build: build.tool, gatekeep }, models: serving(model), onEvent };
+  await runFlow(await loadFlow(flow), {}, { ...drive, runId: "r" });
+  await send(log, "m", userText("go"), { env });
+  const running = advance(drive);
+  await until(() => stepsOf(log, "b").some((step) => step["call_id"] === "w2"));
+  build.finish("built");
+  await running;
+  const handle = "r/a/1/0";
+  expect(resultText(stepsOf(log, "b"), "w2")).toBe(
+    `Still running after 1 s: build 1.\nbuild 1 (handle \`${handle}\`) is still running; another call is waiting on it.`,
+  );
+  expect(resultText(stepsOf(log, "a"), "w1")).toStartWith(`build 1 (handle \`${handle}\`) ended after`);
+  expect(callOf(log, handle)!.delivered).toBe("shown");
 });

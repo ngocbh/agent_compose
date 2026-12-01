@@ -678,6 +678,11 @@ export interface BackgroundCallFacts extends BackgroundCallView, ListedBackgroun
   readonly outcome: "done" | "failed" | "cancelled" | "timed_out" | "lost" | null;
   /** How its end reached its agent, or why it didn't; `null` while open. */
   readonly delivered: "note" | "shown" | "held" | "refused" | "withdrawn" | "none" | null;
+  /**
+   * For a call `here`: whether a claim may take it (`free`), another call's claim holds it
+   * (`claimed`), or its end came (`ended`); `null` for any other.
+   */
+  readonly claim: "free" | "claimed" | "ended" | null;
 }
 
 /** How an adopted call ended, in the text the agent rendered for it, or its owner's when its time limit stopped it. */

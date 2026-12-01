@@ -643,8 +643,9 @@ function segmentBackground(
         const { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered } = call;
         // A call adopted here runs here, or its end is given or sent here.
         const adopted = owner.adopted(handle);
-        const here = { here: adopted !== null, progress: adopted?.progress() ?? null, held: adopted !== null && owner.held() };
-        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...here };
+        const here = adopted !== null;
+        const live = { here, progress: adopted?.progress() ?? null, held: here && owner.held(), claim: owner.claimState(handle) };
+        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...live };
       }),
     result: (handle) => settledResult(key, state.background.calls.get(handle)),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
