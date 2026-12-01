@@ -5,7 +5,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { HoleError } from "../../src/compose/source/common.ts";
+import { HoleError, SourceSyntaxError } from "../../src/compose/source/common.ts";
+import { parseYamlLiteral, SourceDocument } from "../../src/compose/source/document.ts";
 import { HOLE_ESCAPE, holePlaceError, type HoleSite, readHoles } from "../../src/compose/source/holes.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 
@@ -152,5 +153,30 @@ describe("holePlaceError", () => {
     expect(holePlaceError(site(["prompt"], "text"), true)).toBe(
       "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole: its `id:` names its node; write it with `nodes:`",
     );
+  });
+});
+
+/** A range's coordinates, for comparing a range of any class. */
+const at = (range: SourceRange) => [range.startLine, range.startCol, range.endLine, range.endCol];
+
+/** Return the error parsing `text` throws. */
+function refusal(text: string): SourceSyntaxError {
+  try {
+    SourceDocument.parse(text, "t.yaml");
+  } catch (error) {
+    if (error instanceof SourceSyntaxError) return error;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+}
+
+describe("pass 1", () => {
+  test("a document with no hole lists none, whichever reader parsed it", () => {
+    expect(SourceDocument.parse("a: x\n", "t.yaml").holes).toEqual([]);
+    expect(SourceDocument.parseData('a: "{{x}}"\n', "d.yaml").holes).toEqual([]);
+  });
+
+  test("parseYamlLiteral reads no {{", () => {
+    expect(parseYamlLiteral("{a: '{{café}}'}")).toEqual({ a: "{{café}}" });
   });
 });

@@ -39,6 +39,7 @@ import {
   type TypedInclude,
 } from "./common.ts";
 import { SourceCursor } from "./cursor.ts";
+import { type HoleMode, type HoleSite } from "./holes.ts";
 import {
   collectionTagError,
   isMergeKey,
@@ -270,6 +271,12 @@ export class SourceDocument {
    * scalar tagged `!include` that holds its path.
    */
   readonly includes: readonly IncludeSite[];
+  /**
+   * Each hole the document leaves open, in document order: its name, where it is, the key path to
+   * it and whether it is a whole value, inside text or in an `!include` path. Empty for a plain
+   * flow and a data file.
+   */
+  readonly holes: readonly HoleSite[];
   /** @internal The constructed value, deep-frozen. */
   readonly _value: Value;
   /** @internal Every reachable node's definition, by id. */
@@ -287,12 +294,14 @@ export class SourceDocument {
     nonTextKey: NonTextKey | null,
     includes: readonly IncludeSite[],
     typedIncludes: ReadonlyMap<number, TypedInclude>,
+    holes: readonly HoleSite[],
   ) {
     this.text = text;
     this.label = label;
     this.repeatedKey = repeatedKey;
     this.nonTextKey = nonTextKey;
     this.includes = Object.freeze(includes);
+    this.holes = Object.freeze(holes);
     this._definitions = Object.freeze(definitions);
     this._rootDefinition = 0;
     this._value = definitions[this._rootDefinition]!.value;
@@ -445,7 +454,7 @@ export class SourceDocument {
     included: ReadonlyMap<string, string> = NO_INCLUDES,
     typed: IncludedValues = NO_VALUES,
   ): SourceDocument {
-    return SourceDocument._compose(text, label, included, typed, false);
+    return SourceDocument._compose(text, label, included, typed, false, "holes");
   }
 
   /**
@@ -456,16 +465,20 @@ export class SourceDocument {
    * @throws SourceSyntaxError as `parse` does, and at the first tag, anchor, alias or merge key.
    */
   static parseData(text: string, label: string): SourceDocument {
-    return SourceDocument._compose(text, label, NO_INCLUDES, NO_VALUES, true);
+    return SourceDocument._compose(text, label, NO_INCLUDES, NO_VALUES, true, "off");
   }
 
-  /** Parse `text` as `parse` does; `plain` refuses what `parseData` refuses. */
-  private static _compose(
+  /**
+   * @internal Parse `text` as `parse` does; `plain` refuses what `parseData` refuses, and `mode`
+   * says how `{{` reads.
+   */
+  static _compose(
     text: string,
     label: string,
     included: ReadonlyMap<string, string>,
     typed: IncludedValues,
     plain: boolean,
+    mode: HoleMode,
   ): SourceDocument {
     const source = normalizeBreaks(text);
     const starts = lineStarts(source);
@@ -492,7 +505,7 @@ export class SourceDocument {
       flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh);
       if (plain) refuseNonPlain(flow, starts, spanOf);
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
-      built = build(flow, source, starts, spanOf, included, typed);
+      built = build(flow, source, starts, spanOf, included, typed, mode);
     } catch (error) {
       if (error instanceof YAMLError) {
         let message =
@@ -522,6 +535,7 @@ export class SourceDocument {
       nonTextKey,
       includes,
       typedIncludes,
+      Object.freeze([]),
     );
   }
 }
@@ -542,7 +556,7 @@ export class SourceDocument {
 export function parseYamlLiteral(text: string): Value {
   let document: SourceDocument;
   try {
-    document = SourceDocument.parse(text, "<literal>");
+    document = SourceDocument._compose(text, "<literal>", NO_INCLUDES, NO_VALUES, false, "off");
   } catch (error) {
     // A range would count lines of the literal, not of the file it came from.
     if (error instanceof SourceSyntaxError) throw new SourceSyntaxError(error.message);
@@ -644,6 +658,7 @@ function build(
   spanOf: SpanOf,
   included: ReadonlyMap<string, string>,
   typed: IncludedValues,
+  mode: HoleMode,
 ): Built {
   const { document, aliasTargets } = flow;
   const ids = new Map<Node, number>();
