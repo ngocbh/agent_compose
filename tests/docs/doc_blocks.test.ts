@@ -178,6 +178,14 @@ test("a page's titled blocks but YAML fragments are written at their title paths
   });
 });
 
+test("check=template is a check, and its titled block is written at its title", () => {
+  const [block] = readBlocks('```yaml title="shared/t.yaml" check=template\nid: t\n```\n', "p.md");
+  expect(checkOf(block!)).toBe("template");
+  inTempDir((dir) => {
+    expect([...writePageFiles([block!], dir).values()]).toEqual([join(dir, "shared", "t.yaml")]);
+  });
+});
+
 test("a title that leaves the page folder or repeats another is an error", () => {
   inTempDir((dir) => {
     const out = readBlocks('```yaml title="../x.yaml"\nid: x\n```\n', "p.md");
