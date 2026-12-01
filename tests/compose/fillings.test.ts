@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 
 import { diskChain, LoadCtx } from "../../src/compose/loader.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
-import { isFilling, type Layer, parseLayer, readChain, readFilling } from "../../src/compose/template.ts";
+import { gatherFills, isFilling, type Layer, parseLayer, readChain, readFilling } from "../../src/compose/template.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
 import { ACME, EXAMPLE, KAI, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
@@ -181,5 +181,41 @@ describe("readChain", () => {
     const error = await loadErrorAsync(chainOf("a.yaml"));
     expect(error.message).toBe("`!include` needs a file path, e.g. `prompt: !include prompts/answer.md`");
     expect(error.diagnostic.frames[0]!.range.startLine).toBe(4);
+  });
+});
+
+describe("gatherFills", () => {
+  const KAI_FILE = "acme/people/kai/sops/triage.yaml";
+  const gathered = (path = KAI_FILE) => chainOf(path).then(gatherFills);
+
+  test("each layer fills what is still open below it", async () => {
+    write(EXAMPLE);
+    expect([...(await gathered()).keys()].sort()).toEqual(["company", "llm", "tools"]);
+  });
+
+  test("a hole a lower layer filled can't be filled again, and the error names the file and line that filled it", async () => {
+    write({ ...EXAMPLE, [KAI_FILE]: KAI.replace("  tools: []\n", "  tools: []\n  company: Kai Inc\n") });
+    const error = await loadErrorAsync(gathered());
+    expect(error.message).toBe("{{company}} is filled already, at ../../../sops/triage.yaml:7; each hole is filled once");
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual([KAI_FILE, 5]);
+  });
+
+  test("a fill for a name that is no hole says which it might be", async () => {
+    write({ ...EXAMPLE, [KAI_FILE]: KAI.replace("tools:", "tool:") });
+    expect((await loadErrorAsync(gathered())).message).toBe("../../../../shared/sops/triage.yaml has no hole {{tool}}; did you mean {{tools}}?");
+    write({ ...EXAMPLE, [KAI_FILE]: KAI.replace("tools:", "'my tools':") });
+    expect((await loadErrorAsync(gathered())).message).toBe("../../../../shared/sops/triage.yaml has no hole 'my tools'; did you mean {{tools}}?");
+  });
+
+  test("a filling of a flow with no open hole is refused at its template:", async () => {
+    write({ ...EXAMPLE, "acme/people/kai/sops/again.yaml": "id: again\ntemplate: ./triage\nfill: {tools: []}\n" });
+    const error = await loadErrorAsync(gathered("acme/people/kai/sops/again.yaml"));
+    expect(error.message).toBe("triage.yaml has no open hole to fill");
+    expect(error.diagnostic.frames[0]!.range.startLine).toBe(2);
+  });
+
+  test("a filling of a plain flow is refused: a filling isn't an alias", async () => {
+    write({ "flow.yaml": "id: f\nname: f\nnodes:\n  v: !str x\noutput: ${v.output}\n", "f.yaml": "id: a\ntemplate: ./flow\nfill: {x: 1}\n" });
+    expect((await loadErrorAsync(gathered("f.yaml"))).message).toBe("flow.yaml has no open hole to fill");
   });
 });

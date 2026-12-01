@@ -7,7 +7,7 @@
  */
 
 import { current } from "../defaults.ts";
-import { compareCodeUnits, reprText, SourceRange } from "../diagnostics.ts";
+import { compareCodeUnits, getCloseMatches, reprText, SourceRange } from "../diagnostics.ts";
 import { isRecord, type ValueRecord } from "../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
 import { includeFile } from "./helpers/tags.ts";
@@ -245,6 +245,41 @@ export async function readChain(root: Layer, reader: ChainReader): Promise<Chain
     if (!isFilling(named)) return { fillings, base: { layer: next, document: named } };
     layer = next;
   }
+}
+
+/**
+ * Return the fills `chain` gives its base template, by hole name. The layers fill from the base
+ * outward: each must fill at least one hole still open below it, each name must be a hole of the
+ * base, and each hole is filled once.
+ *
+ * @throws LoadError at the fill, or at a `template:` that names a flow with no hole open.
+ */
+export function gatherFills(chain: Chain): Map<string, Fill> {
+  const holes = new Set(chain.base.document.holes.map((hole) => hole.name));
+  const filled = new Map<string, { fill: Fill; by: Layer }>();
+  for (let i = chain.fillings.length - 1; i >= 0; i--) {
+    const { layer, document, filling } = chain.fillings[i]!;
+    const diagnostics = LoadDiagnostics.fromDocument(document);
+    const named = (chain.fillings[i + 1]?.layer ?? chain.base.layer).label;
+    const open = [...holes].filter((name) => !filled.has(name));
+    if (open.length === 0) throw diagnostics.error(`${named} has no open hole to fill`, { range: filling.ref.range });
+    for (const [name, fill] of filling.fills) {
+      if (!holes.has(name)) {
+        // A fill's key may be any text; only a hole's name is shown in braces.
+        const shown = /^[A-Za-z_]\w*$/.test(name) ? `{{${name}}}` : reprText(name);
+        const [close] = getCloseMatches(name, open, 1);
+        const hint = close === undefined ? "" : `; did you mean {{${close}}}?`;
+        throw diagnostics.error(`${chain.base.layer.label} has no hole ${shown}${hint}`, { range: fill.at });
+      }
+      const first = filled.get(name);
+      if (first !== undefined) {
+        const at = `${first.by.label}:${first.fill.at?.startLine ?? 1}`;
+        throw diagnostics.error(`{{${name}}} is filled already, at ${at}; each hole is filled once`, { range: fill.at });
+      }
+      filled.set(name, { fill, by: layer });
+    }
+  }
+  return new Map([...filled].map(([name, { fill }]) => [name, fill]));
 }
 
 /**
