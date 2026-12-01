@@ -660,17 +660,16 @@ function writtenTag(tag: string): string {
 }
 
 /**
- * Call `each` with every path, through aliases and merges, that reaches a definition `stops`
- * holds, a recursive alias cut where it repeats, in document order: the authored key path to it.
- * A merge source's pairs count at the merging mapping, those it overrides too. A stop isn't
- * walked into.
+ * Call `each` with every occurrence of a hole in the built document, in document order, with the
+ * authored key path to it: every path through aliases and merges, a recursive alias cut where it
+ * repeats. A merge source's pairs count at the merging mapping, those it overrides too.
  */
-function eachPathTo(
+function eachHole(
   definitions: readonly Definition[],
-  stops: ReadonlyMap<number, unknown>,
-  each: (definitionId: number, keyPath: readonly (string | number)[]) => void,
+  holeDefs: ReadonlyMap<number, HoleDef>,
+  each: (site: HoleSite, definitionId: number) => void,
 ): void {
-  if (stops.size === 0) return;
+  if (holeDefs.size === 0) return;
   const onPath = new Set<number>();
   const stack: [id: number, link: KeyLink | null, leave: boolean][] = [[0, null, false]];
   while (stack.length > 0) {
@@ -679,8 +678,8 @@ function eachPathTo(
       onPath.delete(id);
       continue;
     }
-    if (stops.has(id)) {
-      each(id, spellKeyLink(link));
+    if (holeDefs.has(id)) {
+      holesAt(definitions[id] as ScalarDef, holeDefs.get(id)!, spellKeyLink(link), (site) => each(site, id));
       continue;
     }
     const definition = definitions[id]!;
@@ -716,33 +715,23 @@ function flatArcs(sequence: ArcSequence): MapArc[] {
 }
 
 /**
- * Call `each` with every occurrence of a hole in the built document, through aliases and merges,
- * with the authored key path to it.
+ * Call `each` with a site for each hole `definition` holds, at `keyPath`. A text hole in a `|` block
+ * is located at its line, any other hole at its scalar.
  */
-function eachHole(
-  definitions: readonly Definition[],
-  holeDefs: ReadonlyMap<number, HoleDef>,
-  each: (site: HoleSite, definitionId: number) => void,
-): void {
-  eachPathTo(definitions, holeDefs, (id, keyPath) => {
-    const held = holeDefs.get(id)!;
-    const definition = definitions[id] as ScalarDef;
-    const kind = held.path ? "path" : held.whole ? "value" : "text";
-    // A text hole in a `|` block is located at its line, any other hole at its scalar. The holes
-    // come in order, so each line break is found once.
-    const lines = definition.constructedLineRanges;
-    const text = lines === null ? "" : (definition.value as string);
-    let line = 0;
-    let lineBreak = text.indexOf("\n");
-    for (const hole of held.holes) {
-      while (lineBreak >= 0 && lineBreak < hole.start) {
-        line++;
-        lineBreak = text.indexOf("\n", lineBreak + 1);
-      }
-      const range = lines?.[line] ?? definition.range!;
-      each(Object.freeze({ name: hole.name, range, keyPath, kind, tag: definition.tag }), id);
+function holesAt(definition: ScalarDef, held: HoleDef, keyPath: (string | number)[], each: (site: HoleSite) => void): void {
+  const kind = held.path ? "path" : held.whole ? "value" : "text";
+  const lines = definition.constructedLineRanges;
+  const text = lines === null ? "" : (definition.value as string);
+  // The holes come in order, so each line break is found once.
+  let line = 0;
+  let lineBreak = text.indexOf("\n");
+  for (const hole of held.holes) {
+    while (lineBreak >= 0 && lineBreak < hole.start) {
+      line++;
+      lineBreak = text.indexOf("\n", lineBreak + 1);
     }
-  });
+    each(Object.freeze({ name: hole.name, range: lines?.[line] ?? definition.range!, keyPath, kind, tag: definition.tag }));
+  }
 }
 
 /**
@@ -854,15 +843,8 @@ function build(
       included: false,
       verbatim: false,
     };
-    return {
-      definitions: [Object.freeze(empty)],
-      ids,
-      nonTextKey: null,
-      includes: [],
-      typedIncludes,
-      holeDefs: new Map(),
-      holeNodes: new Set(),
-    };
+    const none = { holeDefs: new Map(), holeNodes: new Set<Node>() };
+    return { definitions: [Object.freeze(empty)], ids, nonTextKey: null, includes: [], typedIncludes, ...none };
   }
   const definitions: (Definition | null)[] = [];
   const values: Value[] = [];
