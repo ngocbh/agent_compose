@@ -138,8 +138,10 @@ test("a call past its window moves: the model reads still running, and the yield
   // The finished event carries what the model reads.
   expect(test.events.filter((event) => event instanceof ToolCallFinished).map((event) => (event as ToolCallFinished).result)).toEqual([text]);
   expect(build.calls[0]!.ctx.background!.moved.aborted).toBe(true);
+  expect(background.looks()).toBe(0);
   build.calls[0]!.ctx.background!.progress("40%"); // a later progress changes nothing recorded
   expect(results(steps)).toHaveLength(1);
+  expect(background.looks()).toBe(1); // but reads the log for a cancel made elsewhere
 });
 
 test("the yield's text ends with the call's last progress", async () => {
@@ -155,8 +157,10 @@ test("the yield's text ends with the call's last progress", async () => {
       return new Promise(() => {});
     },
   });
-  const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background: fakeBackground(), scheduler }));
+  const background = fakeBackground();
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build }, background, scheduler }));
   expect(resultText(steps, "c1")).toEndWith("don't poll it.\n\nlinking 3 of 4");
+  expect(background.looks()).toBe(0); // progress in its window reads no log
 });
 
 test("a sibling's fault kills a call whose yield didn't commit, but not one whose yield did", async () => {
@@ -302,7 +306,7 @@ test.each([
 test("a steer's move runs in the window's own context, never inside the sender's send", async () => {
   // The real owner's claim, over a run whose map holds `build 1`, so the stem `Build` falls back with a warning.
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
-  const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } });
+  const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 }, watchSeconds: 1 });
   const map = new BackgroundState();
   map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4, why: null, notes: 0, sent: [], owed: [], endSent: null });
   const labels = { people: ["the user"], reserved: {} };

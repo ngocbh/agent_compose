@@ -19,7 +19,7 @@ import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { rmSync } from "node:fs";
+import { rmSync, statSync } from "node:fs";
 
 import { lockFile, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
@@ -43,9 +43,13 @@ import {
   type BackgroundSend,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  isRunLogLocked,
+  iterRunRecords,
   RunCancelledRecord,
+  RunLogChangedError,
   type RunRecord,
 } from "./log.ts";
+import { backgroundOf, emptyRunScan, foldRunScan, type RunScan, scanStatus } from "./run_index.ts";
 import { DeliveryRefused } from "./state.ts";
 import type { WaitsState } from "./waits.ts";
 
@@ -105,6 +109,8 @@ export interface OwnerSegment {
   readonly scheduler: Scheduler;
   /** From the run's recorded defaults. */
   readonly limits: NoteLimits;
+  /** `YIAN_BACKGROUND_WATCH_SECONDS`, from the run's recorded defaults: how often the watch reads the log. */
+  readonly watchSeconds: number;
 }
 
 /** How a process's owner reaches its runs, makes its ids, waits and warns. */
@@ -268,6 +274,11 @@ function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
   return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
+/** The log before the watch read any of it. */
+function unread(): { scan: RunScan; end: number; runId: string | null; seq: number | null } {
+  return { scan: emptyRunScan(), end: 0, runId: null, seq: null };
+}
+
 /** One run log's owner in this process: the calls that moved here, and their ends. */
 export class LogOwner {
   /** The log's real path, which `deliver` is given. */
@@ -295,6 +306,14 @@ export class LogOwner {
   readonly #notes: OwedNotes;
   /** Aborted, with a `BackgroundDetached`, once this process detached from the run's calls. */
   readonly #detached = new AbortController();
+  /** How many segments of this process move the run now; the watch waits while one does. */
+  #moving = 0;
+  /** Stops the watch's sleep; `null` while no watch runs. */
+  #watch: AbortController | null = null;
+  /** The log as the watch read it: the scan of its records, and where the next one starts. */
+  #read = unread();
+  /** Whether the watch warned that it can't read the log. */
+  #watchWarned = false;
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -375,6 +394,7 @@ export class LogOwner {
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
       this.#letGo();
+      if (this.#live.size === 0) this.#stopWatch();
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
@@ -597,6 +617,85 @@ export class LogOwner {
   }
 
   /**
+   * @internal This process's engine moves the run until the returned function is called: it hands
+   * the owner the run's records itself, so the watch stops, and starts again once no segment moves
+   * the run while a call is live.
+   */
+  moving(): () => void {
+    this.#moving++;
+    this.#stopWatch();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.#moving--;
+      this.#startWatch();
+    };
+  }
+
+  /** Watch the log every `watchSeconds`, on the owner's timers, while a call is live and no segment here moves the run. */
+  #startWatch(): void {
+    if (this.#watch !== null || this.#moving > 0 || this.#live.size === 0 || this.#detached.signal.aborted) return;
+    const watch = new AbortController();
+    this.#watch = watch;
+    void (async () => {
+      for (;;) {
+        try {
+          await this.#ports.timers.sleep(this.#segment.watchSeconds * 1000, watch.signal);
+        } catch {
+          return;
+        }
+        this.look();
+      }
+    })();
+  }
+
+  /** Stop the watch's sleep. */
+  #stopWatch(): void {
+    this.#watch?.abort();
+    this.#watch = null;
+  }
+
+  /**
+   * While the watch runs, read the records another process appended to the log since the last
+   * look, up to its last complete line (a torn tail is read again next time), and take in each as
+   * `sawRecord` does; once they end the run and no process holds the log, so no node it just made
+   * ready is missed, stop the calls the run's end cancelled. Never throws: a log the writer cut back
+   * is read again from its start, and any other failure is warned of once.
+   */
+  look(): void {
+    if (this.#watch === null) return;
+    const read = this.#read;
+    try {
+      if (statSync(this.key).size !== read.end) {
+        const after = read.end === 0 ? {} : { afterOffset: read.end, runId: read.runId, afterSeq: read.seq };
+        for (const { envelope, end, runId, seq } of iterRunRecords(this.key, after)) {
+          foldRunScan(read.scan, envelope);
+          Object.assign(read, { end, runId, seq });
+          this.sawRecord(envelope.record, read.scan.background);
+        }
+      }
+      const status = scanStatus(read.scan);
+      if ((status === "succeeded" || status === "failed" || status === "cancelled") && !isRunLogLocked(this.key)) this.#sawEnd(read.scan);
+    } catch (error) {
+      if (error instanceof RunLogChangedError) this.#read = unread();
+      else if (!this.#watchWarned) {
+        this.#watchWarned = true;
+        this.#warn(`background calls can't watch run log ${this.#segment.log}`, error);
+      }
+    }
+  }
+
+  /** Stop each live call the run's end, read in `scan`, cancelled; forget the notes, which can't go now. */
+  #sawEnd(scan: RunScan): void {
+    for (const call of backgroundOf(scan)) {
+      const live = this.#live.get(call.handle);
+      if (live !== undefined && call.outcome === "cancelled") this.#cancel(live.call, call.why ?? "run_end");
+    }
+    this.#notes.forget();
+  }
+
+  /**
    * Detach this process from the run's calls: abort each with `BackgroundDetached`, wait no longer
    * for its end (one that comes later is dropped), and send no more notes, owed ones included.
    * Nothing is appended, so their handles stay open. Resolves once the notes being sent have landed
@@ -604,6 +703,7 @@ export class LogOwner {
    */
   async detach(): Promise<void> {
     this.#detached.abort(new BackgroundDetached());
+    this.#stopWatch();
     for (const live of this.#live.values()) {
       if (!live.over) live.call.abort(new BackgroundDetached());
       live.stopped.resolve(null);
@@ -734,7 +834,11 @@ export class LogOwner {
     for (let wait = BUSY_FIRST_MS; ; wait = Math.min(2 * wait, BUSY_MOST_MS)) {
       signal.throwIfAborted();
       const delivered = await this.#ports.deliver(this.key, op, this.#segment.delivery);
-      if (!("busy" in delivered)) return { seq: delivered.seq, record: delivered.record ?? null };
+      if (!("busy" in delivered)) {
+        // Each note and settle is a time to read what others appended.
+        this.look();
+        return { seq: delivered.seq, record: delivered.record ?? null };
+      }
       await this.#ports.timers.sleep(wait, signal);
     }
   }

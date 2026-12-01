@@ -517,6 +517,7 @@ test("the engine gives its background capability to steer-inbox readers only", a
     cancelledSince: () => false,
     claimLabel: (stem) => ({ label: `${stem} 1`, committed: () => {}, drop: () => {} }),
     adopt: () => {},
+    look: () => {},
     note: async () => ({ sent: true }),
     claim: () => new Promise(() => {}),
     lapse: () => {},

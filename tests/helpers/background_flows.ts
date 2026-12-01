@@ -292,6 +292,8 @@ export function replayLog(log: string, flow: ComposedFlow, options: { through?: 
 /** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted and the labels it holds claimed. */
 export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
+  /** How many times a moved call's progress asked to read the log. */
+  looks(): number;
   /** The labels claimed and neither committed nor dropped. */
   claims(): readonly string[];
   /** Each claim of a call's end made, as `[claimer, handle]`, and each lapse, as `[claimer, shown]`. */
@@ -332,7 +334,7 @@ export function fakeBackground(
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
   // The log isn't a file, so its lease holds nothing.
   const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
-  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } };
+  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 }, watchSeconds: 1 };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
   // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
@@ -347,6 +349,7 @@ export function fakeBackground(
   const ends = new Map<string, PromiseWithResolvers<ClaimedEnd>>();
   const claimedEnds: [string, string][] = [];
   const lapsed: [string, readonly string[]][] = [];
+  let looks = 0;
   /** The progress of a call that runs here, by handle. */
   const here = new Map<string, () => string | null>();
   for (const call of run.calls.values()) {
@@ -391,6 +394,8 @@ export function fakeBackground(
     labels,
     holdsMessages: () => options.holds ?? true,
     cancelledSince: (inbox, _node, seq) => (options.cancels?.get(inbox) ?? -1) > seq,
+    look: () => void looks++,
+    looks: () => looks,
     adopt: (call) => {
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);

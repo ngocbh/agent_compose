@@ -555,6 +555,7 @@ describe("the background capability", () => {
       cancelledSince: () => false,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
       adopt: (call) => void (calls.push(`adopt ${call.handle}`), refuse()),
+      look: () => {},
       note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),
       claim: () => new Promise(() => {}),
       lapse: () => {},

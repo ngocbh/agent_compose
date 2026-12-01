@@ -5,7 +5,7 @@
  */
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,12 +29,15 @@ import {
   BackgroundCancelledRecord,
   BackgroundSettledRecord,
   canonicalTyped,
+  encodeRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
   NodeWaitingRecord,
   PoolCommitRecord,
+  RecordEnvelope,
   RunCancelledRecord,
   type RunRecord,
+  SCHEMA_VERSION,
 } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
@@ -49,7 +52,7 @@ const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024, maxNotes: 20 };
 /** What the segment that moved run `r` gives its owner. */
-const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS, watchSeconds: 1 };
 /** A lease that holds nothing, for logs that aren't files. */
 const NO_LEASE = () => ({ release() {} });
 /** A plain end. */
@@ -691,7 +694,7 @@ test("an owner holds its lease from its first move to its last settling append, 
   expect(isLocked(leasePath(log, "q1"))).toBe(true);
   claim.drop();
   expect(existsSync(leasePath(log, "q1"))).toBe(false);
-  // A yield that cancelled its call, which is never adopted, gives it back too.
+  // A detach gives it back, and the owner forgets the log.
   const fourth = background.forLog(log, { ...SEGMENT, log });
   await background.detach(log);
   expect(existsSync(leasePath(log, "o2"))).toBe(false); // a detach gives it back
@@ -716,4 +719,46 @@ test("a committed yield whose call is never adopted gives the lease back; a canc
   owner.sawRecord(new RunCancelledRecord(), null);
   expect(existsSync(leasePath(log, "o2"))).toBe(false); // at once, so a terminal result reads it dead
   await owner.settledAll();
+});
+
+/** The line of `record` at `seq` of run `r`, as a log holds it. */
+function recordLine(seq: number, record: RunRecord): string {
+  return `${encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r", seq, record, "2026-01-01T00:00:00.000Z"))}\n`;
+}
+
+/** A host's cancel of call `handle` of inbox `m`. */
+const cancelOf = (handle: string) => new BackgroundCancelledRecord({ inbox: "m", handles: [handle], why: "host" });
+
+/**
+ * An owner of the real, empty log `name` whose call `build 1` runs after its segment let go of the
+ * run, so its watch runs on `timers`; `seen` lists the records the owner took in, `ended` ends the call.
+ */
+function watchingOwner(name: string, how: { timers: Scheduler; scheduler?: Scheduler }) {
+  const log = realLog(name);
+  const background = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), newOwnerId: () => "o1", timers: how.timers });
+  const owner = background.forLog(log, { ...SEGMENT, log, scheduler: how.scheduler ?? SEGMENT.scheduler });
+  const records: RunRecord[] = [];
+  const saw = owner.sawRecord.bind(owner);
+  owner.sawRecord = (record, calls) => (records.push(record), saw(record, calls));
+  const moved = owner.moving();
+  const ended = Promise.withResolvers<CallEnd>();
+  owner.adopt(buildCall(ended.promise));
+  moved();
+  return { log, owner, background, ended, seen: () => records.map((record) => record.constructor.name) };
+}
+
+test("the watch reads records another writer appended, on the owner's timers, and reads a torn tail again next time", async () => {
+  const timers = virtualScheduler(0);
+  const run = virtualScheduler(0);
+  const { log, seen, background } = watchingOwner("watch.jsonl", { timers, scheduler: run });
+  appendFileSync(log, recordLine(0, cancelOf("r/other/1/0")));
+  const torn = recordLine(1, cancelOf(H));
+  appendFileSync(log, torn.slice(0, 20));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["BackgroundCancelledRecord"]);
+  appendFileSync(log, torn.slice(20));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
+  expect(run.now()).toBe(0); // the run's clock never moved for the watch
+  await background.detach(null);
 });

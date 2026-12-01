@@ -648,7 +648,8 @@ function segmentBackground(
   const { log, delivery, scheduler, options } = segment;
   const limits = { noteChars, maxEventBytes, maxNotes };
   const runId = requiredStateRunId(state);
-  const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, onNote: options?.onNote });
+  const watchSeconds = state.runDefaults.backgroundWatchSeconds;
+  const owner = BACKGROUND.forLog(key, { runId, log, delivery, scheduler, limits, watchSeconds, onNote: options?.onNote });
   const labels = backgroundLabels(options);
   const capability: NodeBackground = {
     owner: () => owner.owner(),
@@ -673,6 +674,7 @@ function segmentBackground(
     cancelledSince: (inbox, node, seq) => cancelledSince(state.background, inbox, node, seq),
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
+    look: () => owner.look(),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
     claim: (inbox, handle, claimer) => owner.claim(inbox, handle, claimer),
     lapse: (claimer, shown) => owner.lapse(claimer, shown),
@@ -5359,6 +5361,8 @@ async function driveSegment(
   });
   const events: RunEvent[] = [];
   publishBoundaryObservers(lead, events, onEvent, (error) => engine.stopForCallback(error));
+  // The engine hands this process's owner the run's records; its watch starts once the segment ends.
+  const moved = parts.background?.owner.moving();
   const running = engine.run();
   // Deliveries waiting on the hold reach the engine from here on.
   parts.hold?.live(engine);
@@ -5370,6 +5374,7 @@ async function driveSegment(
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
     parts.background?.owner.sawState(state.background, state.waits);
+    moved?.();
   }
   return events;
 }
