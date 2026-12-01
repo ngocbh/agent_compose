@@ -37,6 +37,11 @@ export class SourceSyntaxError extends YianRangeError {
   }
 }
 
+/** A `{{` the reader refuses, or a hole where none may go. */
+export class HoleError extends SourceSyntaxError {
+  override name = "HoleError";
+}
+
 /** Source provenance for one unchanged text scalar. */
 export interface ScalarSource {
   /** The whole authored scalar, used when exact line selection is unavailable. */
