@@ -14,6 +14,9 @@ export type HoleMode = "holes" | "escape" | "off";
 /** The escape as written: `{{"{{"}}` reads as `{{`. */
 export const HOLE_ESCAPE = '{{"{{"}}';
 
+/** The hint YAML's error gets on a line holding `{{`: an unquoted hole that starts text, or sits in `[...]` or `{...}`, breaks the YAML. */
+export const QUOTE_HINT = 'hint: quote text that starts with a hole or sits inside [...] or {...}, as in "{{company}} triage"';
+
 /** A hole's name follows the input-name rule: ASCII letters, digits and `_`, not starting with a digit. */
 const HOLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

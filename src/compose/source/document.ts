@@ -47,6 +47,7 @@ import {
   holeName,
   holePlaceError,
   type HoleSite,
+  QUOTE_HINT,
   type ReadHoles,
   readHoles,
   type TextHole,
@@ -530,6 +531,11 @@ export class SourceDocument {
         // eemeli reports an unclosed quote or flow collection past the last character, a line the
         // text doesn't have.
         const at = error.pos[0] < source.length ? error.pos[0] : openAtEnd(source);
+        const lineStart = source.lastIndexOf("\n", at - 1) + 1;
+        const lineEnd = source.indexOf("\n", at);
+        if (mode === "holes" && source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd).includes("{{")) {
+          message += `\n${QUOTE_HINT}`;
+        }
         throw new SourceSyntaxError(message, pointRange(starts, at));
       }
       if (error instanceof FlowLoaderError) {

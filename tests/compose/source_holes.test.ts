@@ -5,11 +5,13 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 
+import { parseSourceDocument } from "../../src/compose/parse/file.ts";
 import { HoleError, SourceSyntaxError } from "../../src/compose/source/common.ts";
 import { parseYamlLiteral, SourceDocument } from "../../src/compose/source/document.ts";
 import { HOLE_ESCAPE, holePlaceError, type HoleSite, readHoles } from "../../src/compose/source/holes.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
+import { loadError } from "../helpers/declarations.ts";
 
 describe("readHoles", () => {
   test("text with no {{ reads as it is, in every mode", () => {
@@ -325,4 +327,18 @@ test("!include on a hole, or a path holding one, makes a path hole the parse doe
   // The escape is no hole: quoted it names the file `{{`; unquoted it is a mapping, which `!include` refuses.
   expect(SourceDocument.parse(`a: !include '${HOLE_ESCAPE}'\n`, "t.yaml").includes.map((site) => site.path)).toEqual(["{{"]);
   expect(refusal(`a: !include ${HOLE_ESCAPE}\n`).message).toStartWith("`!include` reads a file's text into a string");
+});
+
+describe("pass 1, messages", () => {
+  test.each(["p: {{x}} rocks\n", "p: [a {{x}}]\n"])("%j: YAML's error adds the quoting hint", (text) => {
+    expect(refusal(text).message).toEndWith(
+      'hint: quote text that starts with a hole or sits inside [...] or {...}, as in "{{company}} triage"',
+    );
+  });
+
+  test("a hole error is the flow template's, not invalid YAML", () => {
+    const error = loadError(() => parseSourceDocument("id: t\nname: t\nnodes: {{n}}\n", "t.yaml"));
+    expect(error.message).toStartWith("a hole can't be the whole `nodes:`");
+    expect(error.diagnostic.frames[0]!.label).toBe("t.yaml");
+  });
 });
