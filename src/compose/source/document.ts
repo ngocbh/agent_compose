@@ -561,16 +561,42 @@ export class SourceDocument {
     const spanOf = propertySpans(source);
     let flow: FlowDocument;
     let built: Built;
-    // An `!include(T)` value counts toward the node limit as the nodes of the value it reads, at
-    // every place it appears, as if written there.
-    const weigh = (node: Scalar.Parsed): number => {
+    const sizes = new Map<string, number>();
+    /** The number of definitions fill `name`'s value holds, its root included. */
+    const sizeOf = (name: string): number => {
+      let size = sizes.get(name);
+      if (size === undefined) {
+        const fill = holeFills.get(name)!;
+        size = 0;
+        const pending = [fill.definition];
+        while (pending.length > 0) {
+          const definition = fill.layer._definitions[pending.pop()!]!;
+          size += 1;
+          if (definition.kind === "sequence") pending.push(...definition.itemDefinitions);
+          if (definition.kind === "mapping") {
+            for (const arc of definition.pairSequence.arcs) pending.push(arc.keyDefinition, arc.valueDefinition);
+          }
+        }
+        sizes.set(name, size);
+      }
+      return size;
+    };
+    // An `!include(T)` value, its path once filled, and a fill at a whole-value hole count toward
+    // the node limit as the nodes of the value they give, at every place they appear, as if
+    // written there.
+    const weigh = (node: Scalar.Parsed | YAMLMap.Parsed): number => {
+      const written = isMap(node) ? source.slice(node.range[0], node.range[1]) : node.source;
       const type = node.tag?.startsWith("!") ? includedType(node.tag.slice(1)) : null;
-      const value = type === null || typed.textTypes.has(type) ? undefined : typed.values.get(node.source);
-      return value === undefined ? 1 : value._definitions.length;
+      if (type !== null) {
+        const value = typed.textTypes.has(type) ? undefined : typed.values.get(filledPath(written, holeFills, mode));
+        return value === undefined ? 1 : value._definitions.length;
+      }
+      const name = holeName(written);
+      return name !== null && holeFills.has(name) ? sizeOf(name) : 1;
     };
     try {
       const isHole = mode === "off" ? null : (node: YAMLMap.Parsed) => holeShape(source, node, mode) !== null;
-      flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh, isHole);
+      flow = composeFlowDocument(source, {}, typed.values.size === 0 && holeFills.size === 0 ? null : weigh, isHole);
       if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "filling");
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
       built = build(flow, source, starts, spanOf, included, typed, mode, holeFills);
@@ -669,6 +695,39 @@ interface Spliced {
   readonly from: readonly FillPart[];
   /** The first hole a host's value filled; null when none did. */
   readonly host: string | null;
+}
+
+/**
+ * Return `path`, an `!include` path as written, with each hole `holeFills` fills replaced by its
+ * fill's text, as pass 2 reads it; a hole with no text fill stays as written. A `{{` the reader
+ * refuses leaves the path as written, for pass 2 to refuse at its place.
+ */
+function filledPath(path: string, holeFills: ReadonlyMap<string, Fill>, mode: HoleMode): string {
+  if (holeFills.size === 0 || !path.includes("{{")) return path;
+  let read: ReadHoles;
+  try {
+    read = readHoles(path, mode);
+  } catch (error) {
+    if (error instanceof HoleError) return path;
+    throw error;
+  }
+  let filled = "";
+  let from = 0;
+  for (const hole of read.holes) {
+    const fill = holeFills.get(hole.name);
+    const definition = fill?.layer._definitions[fill.definition];
+    let piece = read.text.slice(hole.start, hole.end);
+    if (definition !== undefined) {
+      try {
+        piece = spliceText(hole.name, definition, new SourceRange(1, 1, 1, 1));
+      } catch (error) {
+        if (!(error instanceof HoleError)) throw error;
+      }
+    }
+    filled += read.text.slice(from, hole.start) + piece;
+    from = hole.end;
+  }
+  return filled + read.text.slice(from);
 }
 
 /**

@@ -3,12 +3,13 @@
  * places them at holes, whole or spliced into text, with their marks, weight and frames.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { parseSourceDocument } from "../../src/compose/parse/file.ts";
 import { FillRange } from "../../src/compose/source/common.ts";
 import { type Fill, SourceDocument } from "../../src/compose/source/document.ts";
+import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, P5 } from "../helpers/fills.ts";
 
@@ -330,5 +331,27 @@ describe("include paths", () => {
     const document = filled("a: !include '{{d}}/{{p}}.md'\n", fillsOf("  p: brief\n"));
     expect(document.includes).toEqual([]);
     expect(document.holes.map((hole) => [hole.name, hole.kind])).toEqual([["d", "path"]]);
+  });
+});
+
+describe("weight", () => {
+  afterEach(() => install(BUILTIN));
+
+  test("each hole a fill fills counts as the fill's nodes", () => {
+    install({ ...BUILTIN, maxYamlNodes: 50 });
+    const fills = fillsOf(`  s: ${JSON.stringify(Array.from({ length: 20 }, (_, i) => i))}\n`);
+    expect(filled("a: {{s}}\n", fills).root.child("a").value).toHaveLength(20);
+    expect(() => filled("a: {{s}}\nb: {{s}}\nc: {{s}}\n", fills)).toThrow(/holds more than 50 YAML nodes/);
+    expect(() => filled('a: "{{s}}"\nb: "{{s}}"\nc: "{{s}}"\n', fills)).toThrow(/holds more than 50 YAML nodes/);
+  });
+
+  test("an !include(T) whose path a fill completes counts as the value it reads", () => {
+    install({ ...BUILTIN, maxYamlNodes: 50 });
+    const rows = SourceDocument.parseData(JSON.stringify(Array.from({ length: 20 }, (_, i) => i)), "rows.yaml");
+    const typed = { values: new Map([["rows.yaml", rows]]), textTypes: new Set(["str"]) };
+    const parse = (text: string) => parseSourceDocument(text, "t.yaml", undefined, typed, fillsOf("  p: rows\n"));
+    expect(parse("a: !include(list(int)) '{{p}}.yaml'\n").root.child("a").value).toHaveLength(20);
+    const thrice = "a: !include(list(int)) '{{p}}.yaml'\nb: !include(list(int)) '{{p}}.yaml'\nc: !include(list(int)) '{{p}}.yaml'\n";
+    expect(() => parse(thrice)).toThrow(/holds more than 50 YAML nodes/);
   });
 });
