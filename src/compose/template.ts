@@ -2,13 +2,13 @@
  * Flow templates: a flow file with `{{name}}` holes, which never loads as a flow, and the
  * fillings that fill them.
  *
- * Knows about: compose's source layer, parse and helpers, diagnostics, typesys.
+ * Knows about: compose's source layer, parse, nodes and helpers, diagnostics, typesys.
  */
 
-import { compareCodeUnits, type SourceRange } from "../diagnostics.ts";
+import { compareCodeUnits, reprText, SourceRange } from "../diagnostics.ts";
 import { isRecord, type ValueRecord } from "../typesys/values.ts";
-import { LoadDiagnostics, type LoadError } from "./helpers/errors.ts";
-import { moduleRefParts, parseUsesRef } from "./helpers/uses.ts";
+import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
+import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
 import { notTextError } from "./nodes/base.ts";
 import { keyProblem } from "./parse/file.ts";
 import { type Fill, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
@@ -33,6 +33,9 @@ export function templateError(document: SourceDocument, options: { imported?: bo
 /** The keys a filling may hold. */
 const FILLING_KEYS: readonly string[] = ["id", "name", "version", "template", "fill"];
 
+/** The keys a filling may hold, as messages list them. */
+const FILLING_KEYS_SHOWN = "`id`, `name`, `version`, `template` and `fill`";
+
 /** A filling's `template:` ref: as written, its path, its `@version`, and where it is. */
 export interface TemplateRef {
   readonly written: string;
@@ -43,6 +46,7 @@ export interface TemplateRef {
 
 /** A filling read: its own identity, its `template:` ref, and its fills by hole name. */
 export interface Filling {
+  /** The filled flow's id; null only for a host layer. */
   readonly id: string | null;
   readonly name: string | null;
   readonly version: string | null;
@@ -90,11 +94,17 @@ export function parseLayer(text: string, label: string, included?: ReadonlyMap<s
 export function readFilling(document: SourceDocument): Filling {
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const root = document.root;
-  const top = root._valueView() as ValueRecord;
+  const value = root._valueView();
+  if (!isRecord(value)) {
+    // An empty document has no range; its refusal still names the file's first line.
+    const range = root.range ?? new SourceRange(1, 1, 1, 1);
+    throw diagnostics.error(`a filling is a mapping of ${FILLING_KEYS_SHOWN}`, { range });
+  }
+  const top: ValueRecord = value;
   for (const key of Object.keys(top)) {
     if (!FILLING_KEYS.includes(key)) {
       throw diagnostics.error(
-        `a filling holds only id, name, version, template and fill; \`${key}:\` would change the flow template ` +
+        `a filling holds only ${FILLING_KEYS_SHOWN}; the key ${reprText(key)} would change the flow template ` +
           "beyond its holes",
         { range: root.keyRangeOf(key) },
       );
@@ -116,7 +126,7 @@ export function readFilling(document: SourceDocument): Filling {
   // `isFilling` saw the key; with no text after it (`template:`, `null`, `""`) it names nothing.
   if (written === null || written.trim() === "") {
     throw diagnostics.error("a filling needs `template:`, the flow template it fills, written as a `uses:` ref is", {
-      range: root.rangeOf("template"),
+      range: Object.hasOwn(top, "template") ? root.rangeOf("template") : root.range,
     });
   }
   if (!Object.hasOwn(top, "fill") || !isRecord(top["fill"])) {
@@ -145,9 +155,18 @@ function templateRef(written: string, range: SourceRange | null, diagnostics: Lo
   if (moduleRefParts(written) !== null) {
     throw diagnostics.error("`template:` names a flow template, written as a `uses:` ref is, not a tool module", { range });
   }
-  const ref = parseUsesRef(written, { diagnostics });
+  let ref: UsesRef;
+  try {
+    ref = parseUsesRef(written);
+  } catch (error) {
+    if (!(error instanceof LoadError)) throw error;
+    // Its message names a `uses:` ref, which `template:` is written as.
+    throw diagnostics.error(error.message.replace(/^uses: ref/, "`template:` ref"), { range, cause: error });
+  }
   if (ref.scheme !== null) {
-    throw diagnostics.error(`\`template:\` is a local ref, a path without \`.yaml\`; ${ref.scheme}: isn't read here`, { range });
+    throw diagnostics.error(`\`template:\` is a local ref, a path without \`.yaml\`; \`${ref.scheme}:\` isn't read here`, {
+      range,
+    });
   }
   return Object.freeze({ written, path: ref.path, version: ref.version, range });
 }
