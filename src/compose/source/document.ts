@@ -27,6 +27,7 @@ import { isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { tagSpelling } from "../../typesys/types.ts";
 import {
   type ArcSequence,
+  CALL_HEAD,
   type Definition,
   FillRange,
   type FillPart,
@@ -703,7 +704,7 @@ interface Spliced {
  * refuses leaves the path as written, for pass 2 to refuse at its place.
  */
 function filledPath(path: string, holeFills: ReadonlyMap<string, Fill>, mode: HoleMode): string {
-  if (holeFills.size === 0 || !path.includes("{{")) return path;
+  if (!path.includes("{{")) return path;
   let read: ReadHoles;
   try {
     read = readHoles(path, mode);
@@ -1316,8 +1317,9 @@ function build(
       return id;
     }
     const type = includedType(tag);
-    const id =
-      type === null ? readInclude(node, spliced.text, style, range) : readTypedInclude(node, type, spliced.text, style, range);
+    // A filled path sits where it is written, naming the fills, as a spliced scalar does.
+    const at = spliced.from.length > 0 ? new FillRange(range, spliced.from) : range;
+    const id = type === null ? readInclude(node, spliced.text, style, at) : readTypedInclude(node, type, spliced.text, style, at);
     if (spliced.host !== null) hostFilled.set(id, spliced.host);
     filledAt(id, spliced.from, "path", tag, range);
     return id;
@@ -1610,8 +1612,9 @@ function build(
     const tail = read.text.slice(from);
     text += tail;
     scan += tail;
+    const directive = plain && verbatimHoles.length > 0 && CALL_HEAD.test(text.trim());
     for (const [at, name, part] of verbatimHoles) {
-      const why = verbatimSyntax(scan, at, plain ? text : null);
+      const why = verbatimSyntax(scan, at, directive);
       if (why !== null) throw new HoleError(verbatimSyntaxError(name, why), new FillRange(range, [part]));
     }
     return { text, open, parts, from: sources, host };

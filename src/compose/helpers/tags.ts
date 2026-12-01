@@ -58,6 +58,7 @@ import {
 } from "../../typesys/values.ts";
 import type { SourceCatalogBuilder } from "../source/catalog.ts";
 import type { ScalarStyle } from "../source/common.ts";
+import { AS_TYPED } from "../source/holes.ts";
 import {
   includeTag,
   parseYamlLiteral,
@@ -1291,7 +1292,7 @@ export function rejectIncludeIn(
     if (current.verbatim || current.verbatimParts !== null) {
       throw diagnostics.error(
         `\`${key}:\` holds ${what}, written in the flow; a verbatim fill (from code, --fill or \`!include(str)\`) ` +
-          "can't give it; fill it from a filling file or --fill-file",
+          `can't give it; ${AS_TYPED}`,
         { range: current.range },
       );
     }

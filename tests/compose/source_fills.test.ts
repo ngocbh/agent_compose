@@ -14,7 +14,7 @@ import { FillRange } from "../../src/compose/source/common.ts";
 import { type Fill, SourceDocument } from "../../src/compose/source/document.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
-import { loadErrorAsync } from "../helpers/declarations.ts";
+import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
 import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, IN_USES, loadFilled, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
@@ -193,7 +193,7 @@ describe("text holes", () => {
 
 /** The refusal of a verbatim fill at `{{c}}` inside `${...}`. */
 const IN_EXPRESSION =
-  "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{c}} sits inside `${...}` or right after a lone `$`; fill it from a filling file or --fill-file";
+  "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{c}} sits inside `${...}` or right after a lone `$`; give the text as typed instead: in a filling file, from --fill-file, or by `!include`";
 
 /** Probe p2 (`plan-review-2/p2_authored_dollar.ts`): a text hole `{{cur}}` right before a text hole `{{amt}}`. */
 const PAY = 'p: "Pay {{cur}}{{amt}} now"\n';
@@ -252,6 +252,10 @@ describe("verbatim text holes", () => {
 describe("verbatim fills in a plain call(...)", () => {
   test.each(["one", "one, b=two", "one) ", "call(helper, a=x)"])("a verbatim %j is refused", (value) => {
     expect(() => filled(P5, fillsOf(`  v: ${JSON.stringify(value)}\n`, { verbatim: true }))).toThrow(IN_DIRECTIVE);
+  });
+
+  test("a plain call with a space before its ( is a call too", () => {
+    expect(() => filled("p: call ({{v}})\n", fillsOf("  v: x\n", { verbatim: true }))).toThrow(IN_DIRECTIVE);
   });
 
   test("a verbatim value that makes the text a call(...) is refused too", () => {
@@ -417,5 +421,25 @@ describe("places in pass 2", () => {
 
   test("a hole it fills isn't listed; one still open is", () => {
     expect(filled('a: "{{x}} {{y}}"\nb: {{x}}\n', fillsOf("  x: 1\n")).holes.map((hole) => hole.name)).toEqual(["y"]);
+  });
+});
+
+describe("filled include paths", () => {
+  test("a filled !include path sits at the hole and names the fill, as any filled value does", () => {
+    const fills = fillsOf("  v: x\n", { verbatim: true, label: "<fill>" });
+    const error = loadError(() => filled("id: f\nname: f\nnodes:\n  c:\n    kind: code\n    code: !include ./{{v}}.ts\n", fills));
+    expect(error.diagnostic.frames.map((frame) => [frame.label, frame.note])).toEqual([
+      ["t.yaml", null],
+      ["<fill>", "fills {{v}}"],
+    ]);
+    expect(filled("a: !include {{p}}\n", fillsOf("  p: brief\n")).root.child("a").range).toBeInstanceOf(FillRange);
+  });
+
+  test("an !include(T) path written with the escape counts as the value it reads", () => {
+    install({ ...BUILTIN, maxYamlNodes: 50 });
+    const rows = SourceDocument.parseData(JSON.stringify(Array.from({ length: 20 }, (_, i) => i)), "d.yaml");
+    const typed = { values: new Map([["{{d.yaml", rows]]), textTypes: new Set(["str"]) };
+    const one = "!include(list(int)) '{{\"{{\"}}d.yaml'";
+    expect(() => SourceDocument.parse(`a: ${one}\nb: ${one}\nc: ${one}\n`, "t.yaml", new Map(), typed)).toThrow(/holds more than 50 YAML nodes/);
   });
 });

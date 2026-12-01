@@ -84,6 +84,11 @@ describe("untagged bindings and outputs", () => {
     expect(await outputOf(flow, { q: "Q" })).toBe("$${y} Q");
   });
 
+  test("a host's text spliced into an untagged binding is text, with or without a $", async () => {
+    const flow = await loadFilled(code("    input:\n      x: int{{v}}\n", "inputs.x"), host("  v: ' = 5'\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("int = 5");
+  });
+
   test("a host's text shaped like the retired `Type = value` form is text", async () => {
     const flow = await loadFilled(code("    input:\n      x: {{v}}\n", "inputs.x"), host("  v: int = 5\n"), tmp);
     expect(await outputOf(flow, { q: "Q" })).toBe("int = 5");
@@ -98,7 +103,7 @@ describe("untagged bindings and outputs", () => {
 });
 
 describe("expression fields", () => {
-  const REFUSED = "a verbatim fill (from code, --fill or `!include(str)`) can't give it; fill it from a filling file or --fill-file";
+  const REFUSED = "a verbatim fill (from code, --fill or `!include(str)`) can't give it; give the text as typed instead: in a filling file, from --fill-file, or by `!include`";
 
   test.each([
     ["a flow assert", "id: f\nname: f\ninput:\n  flag: !bool\nnodes: {}\nasserts: [{{a}}]\noutput: x\n", "`asserts:` holds assertions, written in the flow"],

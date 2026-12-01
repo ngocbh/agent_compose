@@ -801,9 +801,8 @@ function splitTypedValue(
     return [slot.value, contract];
   }
   // A host's value, or a verbatim part of one, is data: never a text template, nor the retired form.
-  if (cursor !== null && typeof value === "string" && cursor.holds(value)) {
-    const read = templateText(cursor, value);
-    if (read !== value) return [read, null];
+  if (cursor !== null && typeof value === "string" && cursor.holds(value) && (cursor.verbatim || cursor.verbatimParts !== null)) {
+    return [templateText(cursor, value), null];
   }
   const style = cursor !== null ? cursor.scalarStyle : null;
   const old = QUOTED_STYLES.has(style) ? null : oldTypedText(value, registry);
