@@ -188,14 +188,15 @@ lost.
 ### Turns and interrupts
 
 A turn is the run's work between two takes: a take picks up messages (or waits for them), and the
-next take, from any inbox, ends the turn.
+next take, from any inbox and on any branch, ends the turn.
 
 A host's `interrupt(log, inbox)` stops the turn. It cuts the agents reading `inbox` as their
 `steer_inbox:` now. When none is, the first agent to open the inbox before the next take is
 stopped before its first model call. The first agent it cuts uses it up, so a later agent of the
-same turn runs, and the next take ends an interrupt that cut no one. A host passes `seen`, the seq
-of the last record it showed the person: when a take came after it, the turn they stopped is over,
-and nothing is cut. See [Interrupt and cancel](/embedding/#interrupt-and-cancel).
+same turn runs. An interrupt that cut no one ends at the next take, even one on another branch of
+the flow, so the agent it waited for then runs. A host passes `seen`, the seq of the last record it
+showed the person: when a take came after it, the turn they stopped is over, and only its agents
+still reading the inbox are cut. See [Interrupt and cancel](/embedding/#interrupt-and-cancel).
 
 ## Sleep
 

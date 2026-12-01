@@ -487,7 +487,7 @@ The flow said HI!
 - The model reads the flow's output: text as itself, any other value as JSON, cut to
   `YIAN_MAX_FLOW_RESULT_CHARS` characters (20,000 by default). The run log holds the whole value.
 - A reply's flow calls start once its other calls have run, and run together, up to the worker
-  count, as `map` items do. Each counts as one tool call in its turn.
+  count, as `map` items do. Each counts as one tool call of its reply.
 - A failure inside the flow is the call's error result, and the agent goes on: the model reads
   `Flow shout failed at node loud (node.execute): <message>`. The flow's other unfinished nodes end
   with it, its open questions included. A call whose flow would grow the run's graph past

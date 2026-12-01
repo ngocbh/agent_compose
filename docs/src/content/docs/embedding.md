@@ -303,7 +303,7 @@ Your program reaches a waiting run by its log path:
 | `release(log, callId, { note })` | the seq, or `null` if released before by the same `by` | Runs a held call (see [Gate tool calls](#gate-tool-calls)). A release after one by another `by` is refused `call_settled` |
 | `interrupt(log, inbox)` | `{seq, nodes, calls, released}` | Stops the turn's agents steered by that inbox |
 | `interrupt(log, inbox, { until: "now" })` | `{seq, nodes, calls, released}` | Stops only the agents steered by that inbox now; none that starts later |
-| `interrupt(log, inbox, { seen })` | `{seq, nodes, calls, released, turnOver}` | Stops nothing when a take was recorded after `seen` |
+| `interrupt(log, inbox, { seen })` | `{seq, nodes, calls, released, turnOver}` | After a take recorded since `seen`, stops only the agents that started by then |
 | `cancel(log)` | the open host calls it closed | Ends the run as `cancelled` |
 | `pendingCalls(log)` | `PendingCall[]` | Lists open host calls; reads without the lock |
 
@@ -507,9 +507,11 @@ the first agent it cuts uses it up, and the next take from any inbox ends one th
 inbox, or is already stopping. Queued steers stay; `withdraw` takes them back.
 
 Pass `seen`, the seq of the last record your view showed when the person pressed Stop. When a take
-was recorded after it, the turn they meant is over: nothing is cut, and `turnOver` is `true`.
-Without `seen`, `interrupt` stops the turn current when it lands, which may already be the next
-one, answering a message the person queued.
+was recorded after it, the turn they meant is over: only its agents still reading the inbox (those
+started by `seen`) are cut, and with none, nothing is, and `turnOver` is `true`. A turn the person's
+own message started counts as seen: pass a `seen` at or after that send. Without `seen`,
+`interrupt` stops the turn current when it lands, which may already be the next one, answering a
+message the person queued.
 
 With `until: "now"`, `interrupt` stops only the agents reading the inbox now. An agent that
 starts reading it later isn't stopped, and with none reading it, nothing is appended. When your
@@ -522,8 +524,8 @@ already taken another sender's message could be stopped before it answers.
 (`cancel_background`), and lists them in `cancelled`. A call one of their replies is still moving
 then is cancelled as it moves. When the interrupt alone would append nothing (the agent waits at its
 take, or is already stopping), one `background_cancelled` cancels them instead, if one is open or an
-agent reading the inbox is still running. When `seen` finds the turn over, it still cancels the
-open calls, as `cancelBackground` does, but none the next turn's reply moves.
+agent reading the inbox is still running. When `seen` finds the turn over and cuts no one, it still
+cancels the open calls, as `cancelBackground` does, but none the next turn's reply moves.
 `cancelBackground(log, inbox, {handles?})` cancels the named calls, or every open one, without an
 interrupt, and returns the seq (`null` when none was open) and the handles it cancelled; a handle of no call of the inbox is refused `unknown_call`. A
 cancelled call settles `cancelled`, the process that runs it aborts it, and no note follows. Either
