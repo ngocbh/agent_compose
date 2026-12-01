@@ -558,6 +558,7 @@ describe("the background capability", () => {
       note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),
       claim: () => new Promise(() => {}),
       lapse: () => {},
+      cancel: async () => false,
     };
     return { given, calls };
   }

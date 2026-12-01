@@ -22,6 +22,7 @@ import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundCancelledRecord, readRunLog } from "../../src/runtime/log.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { type BackgroundCancelled, backgroundEnd, type BackgroundOptions, type YieldInfo } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
@@ -810,4 +811,25 @@ test("background_wait reads a call that has ended from the log, its result in fu
   expect(resultText(steps, "w3")).toBe(`build 3 (handle \`${b3}\`) is running in another process; its note will come.`);
   expect(background.claimed).toEqual([]);
   expect(steps.find((step) => step["call_id"] === "w1")).not.toHaveProperty("shows");
+});
+
+test("background_cancel cancels one call, says how a settled one ended, and refuses a call not the agent's", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const cancels = [handle, handle, "r/other/1/0"].map((each, i) => callReply(["background_cancel", { handle: each }, `x${i + 1}`]));
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), ...cancels, textReply("done")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 1 }), { runId: "r", tools: { build: build.tool }, models: serving(model) }, "go");
+  const records = readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord);
+  expect(records.map(({ record }) => record)).toMatchObject([
+    { inbox: "m", handles: [handle], why: "model", by: { kind: "agent", name: "loop/chat", run: "r", node: "loop#0/chat" } },
+  ]);
+  const steps = stepsOf(log, "loop#0/chat");
+  expect(resultText(steps, "x1")).toBe("Cancelled build 1.");
+  expect(resultText(steps, "x2")).toBe("build 1 has already ended: cancelled.");
+  expect([resultText(steps, "x3"), steps.find((step) => step["call_id"] === "x3")!["is_error"]]).toEqual(["r/other/1/0 is not one of your background calls.", true]);
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("model");
+  // A bad handle is the call's error too.
+  const bad = new ScriptedModel([callReply(["background_cancel", { handle: 7 }, "x1"]), textReply("done")], CONFIG);
+  const { log: second } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(bad) }, "go");
+  expect(resultText(stepsOf(second, "loop#0/chat"), "x1")).toBe("`handle` must be a call's handle");
 });

@@ -365,6 +365,13 @@ export function fakeBackground(
       return ends.get(handle)!.promise;
     },
     lapse: (claimer, shown) => void lapsed.push([claimer, shown]),
+    // Settles an open call of the inbox cancelled, as the record would.
+    cancel: async (inbox, handle) => {
+      const call = run.calls.get(handle);
+      if (call?.state !== "open" || call.inbox !== inbox) return false;
+      Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", why: "model" });
+      return true;
+    },
     owner: () => options.owner ?? "o1",
     calls: (inbox) =>
       [...run.calls.values()].filter((call) => call.inbox === inbox).map((call) => {

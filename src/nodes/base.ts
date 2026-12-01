@@ -773,6 +773,11 @@ export interface NodeBackground {
   claim(inbox: string, handle: string, claimer: string): Promise<ClaimedEnd>;
   /** Call `claimer` settled, its result showing the ends of `shown`: its other claims lapse, and their ends go as notes. */
   lapse(claimer: string, shown: readonly string[]): void;
+  /**
+   * Cancel call `handle` of `inbox` for the model of agent `node`: one `background_cancelled` settles
+   * it, and the process that runs it aborts it. Resolve whether it was open to cancel.
+   */
+  cancel(inbox: string, handle: string, node: string): Promise<boolean>;
 }
 
 /**

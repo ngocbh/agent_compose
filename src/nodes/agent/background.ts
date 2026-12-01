@@ -85,7 +85,13 @@ export async function runBuiltin(ctx: AgentRunContext, name: string, args: Recor
   const scheduler = ctx.scheduler ?? realScheduler;
   if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
   if (name === BACKGROUND_WAIT) return await waitBuiltin(background!, calls, args, scheduler, ports);
-  return `${name} is not available yet`;
+  const { handle } = args;
+  if (typeof handle !== "string") throw new ReportedToolError("`handle` must be a call's handle");
+  const call = yours(calls, handle);
+  // A cancel the run finds settled, whoever settled it first, says how the call ended.
+  if (call.state === "open" && (await background!.cancel(steerInbox!.inbox, handle, ctx.nodeId))) return `Cancelled ${call.label}.`;
+  const now = background!.calls(steerInbox!.inbox).find((each) => each.handle === handle)!;
+  return `${call.label} has already ended: ${now.outcome}.`;
 }
 
 /** The call of `calls` whose handle is `handle`, given by the model. @throws ReportedToolError when none is. */

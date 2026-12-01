@@ -661,6 +661,11 @@ function segmentBackground(
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
     claim: (inbox, handle, claimer) => owner.claim(inbox, handle, claimer),
     lapse: (claimer, shown) => owner.lapse(claimer, shown),
+    cancel: async (inbox, handle, node) => {
+      const by: Author = { kind: "agent", name: staticPathOf(node), run: runId, node };
+      const op: DeliveryOp = { kind: "background_cancel", inbox, handles: [handle], why: "model" };
+      return (await deliverTo(key, op, { ...delivery, by })).record !== null;
+    },
   };
   return { capability, owner };
 }

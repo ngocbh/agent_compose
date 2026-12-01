@@ -520,6 +520,7 @@ test("the engine gives its background capability to steer-inbox readers only", a
     note: async () => ({ sent: true }),
     claim: () => new Promise(() => {}),
     lapse: () => {},
+    cancel: async () => false,
   };
   const seen = await capsSeenByNodes({ background });
   expect(seen.get("chat")!.background!.owner()).toBe("o1");

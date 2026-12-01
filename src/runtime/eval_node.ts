@@ -224,6 +224,7 @@ function backgroundCapability(
     note: (handle, text, quiet) => background.note(handle, text, quiet),
     claim: (inbox, handle, claimer) => background.claim(inbox, handle, claimer),
     lapse: (claimer, shown) => background.lapse(claimer, shown),
+    cancel: (inbox, handle, node) => background.cancel(inbox, handle, node),
   };
 }
 
