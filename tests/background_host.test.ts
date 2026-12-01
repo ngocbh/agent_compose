@@ -73,6 +73,7 @@ import {
   settled,
   settleTicks,
   slowTool,
+  spawnChild,
   stepsOf,
   resultText,
   toolResultText,
@@ -634,7 +635,7 @@ async function deliverElsewhere(log: string, flowText: string, op: DeliveryOp): 
   }
 }
 
-test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run", async () => {
+test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run, if its watch hasn't yet", async () => {
   const flowText = chatLoop({ times: 3 });
   const moved = async () => {
     const build = slowTool({ wait: 0 });
@@ -643,8 +644,6 @@ test("a call another process cancelled is stopped, with the cancel's reason, at 
   };
   const cancelled = await moved();
   await deliverElsewhere(cancelled.log, flowText, { kind: "background_cancel", inbox: "m", why: "host" });
-  await settleTicks();
-  expect(cancelled.build.calls[0]!.ctx.signal.aborted).toBe(false);
   await send(cancelled.log, "m", userText("again"), { env: cancelled.env });
   await advance(cancelled.drive);
   expect((cancelled.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
@@ -1543,3 +1542,16 @@ test("disposeBackground detaches: the calls abort with BackgroundDetached and th
   expect(sendsOf(log).filter((send) => send.key?.startsWith("background:"))).toEqual([]);
   await disposeBackground(); // every log; nothing left, no throw
 });
+
+test("an owner learns of a cancel made by another process and aborts its call", async () => {
+  const log = freshLog();
+  const child = spawnChild("yian-background-child.ts", [log, "move-and-wait"]);
+  try {
+    expect(await child.line()).toBe("moved");
+    await cancelBackground(log, "m", { env: hostEnv(dirname(log)) });
+    expect(await child.line()).toBe("aborted: BackgroundCancelled host");
+    expect(await child.exited).toBe(0);
+  } finally {
+    child.kill();
+  }
+}, 30_000);

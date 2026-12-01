@@ -1,8 +1,10 @@
 /** Flows, tools and runs the tests of background tool calls share. */
 
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleepMs } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { buildGrow } from "../../src/compile/expand.ts";
 import { copyGraph } from "../../src/compile/model.ts";
@@ -630,4 +632,59 @@ export async function until(check: () => boolean): Promise<void> {
 /** Let the current tick's microtasks and timers run. */
 export async function settleTicks(): Promise<void> {
   for (let i = 0; i < 5; i++) await sleepMs(5);
+}
+
+/** A bounded child process of a test: its stdout's lines, one at a time, and its exit code. */
+export interface TestChild {
+  /** The next line it writes; rejects once it closes before one. */
+  line(): Promise<string>;
+  /** Its exit code once it closes (`null` when a signal ended it). */
+  readonly exited: Promise<number | null>;
+  /** Kill it unless it has exited. */
+  kill(): void;
+}
+
+/**
+ * Spawn the helper script `name` (in `tests/helpers/`) with `args` on this runtime, piping its
+ * stdout; it is killed after 20 s, and each helper also exits on its own by then.
+ */
+export function spawnChild(name: string, args: readonly string[]): TestChild {
+  const script = fileURLToPath(new URL(`./${name}`, import.meta.url));
+  // Without `--no-install`, Bun may try to install the script's imports from the network.
+  const flags = process.versions.bun === undefined ? [] : ["--no-install"];
+  const child = spawn(process.execPath, [...flags, script, ...args], { stdio: ["ignore", "pipe", "inherit"], timeout: 20_000 });
+  const lines: string[] = [];
+  const waiting: { resolve: (line: string) => void; reject: (error: Error) => void }[] = [];
+  let text = "";
+  let closed = false;
+  child.stdout!.on("data", (chunk: Buffer) => {
+    text += chunk.toString("utf8");
+    for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
+      const line = text.slice(0, end);
+      text = text.slice(end + 1);
+      const next = waiting.shift();
+      if (next === undefined) lines.push(line);
+      else next.resolve(line);
+    }
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("close", (code) => {
+      closed = true;
+      for (const next of waiting.splice(0)) next.reject(new Error(`${name} closed before a line: ${JSON.stringify(text)}`));
+      resolve(code);
+    });
+    child.once("error", reject);
+  });
+  return {
+    line: () => {
+      const line = lines.shift();
+      if (line !== undefined) return Promise.resolve(line);
+      if (closed) return Promise.reject(new Error(`${name} closed before a line: ${JSON.stringify(text)}`));
+      return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    },
+    exited,
+    kill: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    },
+  };
 }
