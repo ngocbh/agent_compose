@@ -242,12 +242,14 @@ function parseFlowDocument(
  *   each alias as a copy of what it names (each mapping, list, and scalar, mapping keys
  *   included, counts once per place it appears, and a scalar as many nodes as `weigh` gives
  *   it, 1 by default); under a recursive alias, at the deepest node on the path already over
- *   the limit once the count would need repeating.
+ *   the limit once the count would need repeating. A mapping `isHole` names is a leaf: one node,
+ *   no level.
  */
 export function composeFlowDocument(
   text: string,
   options: FlowParseOptions = {},
   weigh: ((node: Scalar.Parsed) => number) | null = null,
+  isHole: ((node: YAMLMap.Parsed) => boolean) | null = null,
 ): FlowDocument {
   const document = parseFlowDocument(normalizeBreaks(text), { ...FLOW_OPTIONS, ...options });
   const limits = current();
@@ -274,6 +276,8 @@ export function composeFlowDocument(
     // Registered before the children, so `&a [*a]` names its own list.
     if (node.anchor !== undefined) anchors.set(node.anchor, node);
     if (!isMap(node) && !isSeq(node)) continue;
+    // A hole's braces are its spelling, not two levels.
+    if (isHole !== null && isMap(node) && isHole(node)) continue;
     const level = parentLevel + 1;
     if (level > limits.maxYamlNesting) {
       const kind = isSeq(node) ? "list" : "mapping";
@@ -344,7 +348,7 @@ export function composeFlowDocument(
       total: number,
       low: number,
     ][] = [
-      [root, countedChildren(root, aliasTargets), 0, counted, 1],
+      [root, countedChildren(root, aliasTargets, isHole), 0, counted, 1],
     ];
     while (stack.length > 0) {
       const frame = stack.at(-1)!;
@@ -378,7 +382,7 @@ export function composeFlowDocument(
         } else {
           depths.set(child, stack.length);
           const weight = weightOf(child);
-          stack.push([child, countedChildren(child, aliasTargets), 0, weight, stack.length + 1]);
+          stack.push([child, countedChildren(child, aliasTargets, isHole), 0, weight, stack.length + 1]);
           counted += weight;
         }
         continue;
@@ -414,9 +418,14 @@ export function composeFlowDocument(
 /**
  * Return a node's children for the node count: a list's items, or each pair's key and
  * value, with each alias replaced by the node it names and `null` for a missing key or
- * value; none for a scalar.
+ * value; none for a scalar or a mapping `isHole` names.
  */
-function countedChildren(node: Node, aliasTargets: ReadonlyMap<Alias, Node>): (Node | null)[] {
+function countedChildren(
+  node: Node,
+  aliasTargets: ReadonlyMap<Alias, Node>,
+  isHole: ((node: YAMLMap.Parsed) => boolean) | null,
+): (Node | null)[] {
+  if (isHole !== null && isMap(node) && isHole(node as YAMLMap.Parsed)) return [];
   const items: unknown[] = isSeq(node)
     ? node.items
     : isMap(node)
