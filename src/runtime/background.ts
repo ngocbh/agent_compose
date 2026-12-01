@@ -18,6 +18,7 @@ import {
   type BackgroundSend,
   BackgroundSettledRecord,
   InboxWithdrawnRecord,
+  InterruptedRecord,
   NodeStepRecord,
   PoolCommitRecord,
   type RunRecord,
@@ -275,7 +276,8 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * says (its result stays there), and a note it sends while it runs counts. A withdraw by a call's
  * own `by` makes the note it takes owed, as a held end's settle is; any other that takes the send
  * of its end leaves it `withdrawn`. A `background_cancelled` settles each call it names
- * `cancelled`, and one by an interrupt is kept as its inbox's latest interrupt-cancel. A handle
+ * `cancelled`, as an `interrupted` that cancels background calls settles each one open on its
+ * inbox; either, by an interrupt, is kept as the inbox's latest interrupt-cancel. A handle
  * already in the map is never opened again, and a send the run would refuse
  * (`backgroundSendRefusal`) changes nothing.
  */
@@ -308,6 +310,12 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
   if (record instanceof BackgroundCancelledRecord) {
     for (const handle of record.handles) cancelAt(b.calls.get(handle), seq);
     if (record.why === "interrupt") b.interruptCancels.set(record.inbox!, seq);
+    return;
+  }
+  if (record instanceof InterruptedRecord) {
+    if (!record.cancelBackground) return;
+    for (const call of openOnInbox(b, record.inbox)) cancelAt(call, seq);
+    b.interruptCancels.set(record.inbox, seq);
     return;
   }
   if (record instanceof InboxWithdrawnRecord) {

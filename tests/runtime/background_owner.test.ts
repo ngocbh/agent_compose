@@ -25,6 +25,7 @@ import {
   BackgroundSettledRecord,
   canonicalTyped,
   InboxWithdrawnRecord,
+  InterruptedRecord,
   NodeWaitingRecord,
   PoolCommitRecord,
   RunCancelledRecord,
@@ -391,13 +392,15 @@ test("the owner aborts a live call only when a record settles it cancelled, with
   const log = background.forLog(LOG, SEGMENT);
   const aborts: [string, unknown][] = [];
   const never = (handle: string): AdoptedCall => ({ ...buildCall(new Promise(() => {})), handle, abort: (reason) => void aborts.push([handle, reason]) });
-  const [h1, h2] = ["r/chat/1/0", "r/chat/1/1"];
-  log.adopt(never(h1));
-  log.adopt(never(h2));
-  const map = mapWith(["build 1", "build 2"]);
+  const [h1, h2, h3] = ["r/chat/1/0", "r/chat/1/1", "r/chat/1/2"];
+  for (const handle of [h1, h2, h3]) log.adopt(never(handle));
+  const map = mapWith(["build 1", "build 2", "build 3"]);
   log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [h1], why: "host" }), settledIn(map, h1, "cancelled"));
   log.sawRecord(new BackgroundSettledRecord({ handle: h2, outcome: "done", delivered: "held", result: "x" }), settledIn(map, h2, "done"));
-  expect(aborts.map(([handle, reason]) => [handle, (reason as BackgroundCancelled).why])).toEqual([[h1, "host"]]);
+  log.sawRecord(new InterruptedRecord("m", ["chat"]), map);
+  log.sawRecord(new InterruptedRecord("m", ["chat"], { cancelBackground: true }), settledIn(map, h3, "cancelled"));
+  const whys = aborts.map(([handle, reason]) => [handle, (reason as BackgroundCancelled).why]);
+  expect(whys).toEqual([[h1, "host"], [h3, "interrupt"]]);
   // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.
   await settleTicks();
   expect(log.live().map((call) => call.handle)).toEqual([h2]);

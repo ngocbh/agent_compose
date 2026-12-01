@@ -28,6 +28,7 @@ import {
   BackgroundSettledRecord,
   decodeRecord,
   encodeRecord,
+  InterruptedRecord,
   NodeStepRecord,
   PoolCommitRecord,
   readRunLog,
@@ -366,6 +367,29 @@ test("background_cancelled settles each call it names in one record; an interrup
   expect([cancelledSince(b, "m", 15), cancelledSince(b, "m", 16), cancelledSince(b, "n", 0)]).toEqual([true, false, false]);
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
   expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [["m", "x"]] })).toThrow("must be [inbox, seq] pairs");
+});
+
+test("an interrupt record can cancel its inbox's background calls, and a false one is written as before", () => {
+  const record = new InterruptedRecord("m", ["chat"], { cancelBackground: true });
+  const line = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 20, record));
+  expect([decodeRecord(line).record, line.includes('"cancel_background":true')]).toEqual([record, true]);
+  expect(encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 20, new InterruptedRecord("m", ["chat"])))).not.toContain("cancel_background");
+  expect(() => decodeRecord(line.replace('"cancel_background":true', '"cancel_background":false'))).toThrow(
+    "cancel_background must be true; an interrupt that cancels none leaves it out",
+  );
+  const b = mapWithOpen(H, OTHER);
+  applyBackgroundRecord(b, { seq: 12, record: yieldRecord("chat", { handle: `${RUN_ID}/chat/9/1`, inbox: "n", label: "build 3" }) });
+  applyBackgroundRecord(b, { seq: 20, record });
+  expect([...b.calls.values()].map((call) => [call.inbox, call.outcome, call.settledAt])).toEqual([
+    ["m", "cancelled", 20],
+    ["m", "cancelled", 20],
+    ["n", null, null],
+  ]);
+  expect([cancelledSince(b, "m", 19), cancelledSince(b, "n", 0)]).toEqual([true, false]);
+  // A plain interrupt cancels nothing: its calls in the background run on.
+  const plain = mapWithOpen(H);
+  applyBackgroundRecord(plain, { seq: 20, record: new InterruptedRecord("m", ["chat"]) });
+  expect([plain.calls.get(H)!.state, cancelledSince(plain, "m", 0)]).toEqual(["open", false]);
 });
 
 test("a cancel delivery names open calls of its inbox, leaves settled ones out, and a replay refuses one that names a settled call", () => {

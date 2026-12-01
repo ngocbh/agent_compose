@@ -27,7 +27,14 @@ import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote } from "./background_notes.ts";
 import type { DeliveryOp } from "./engine.ts";
-import { BackgroundCancelledRecord, type BackgroundSend, InboxWithdrawnRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
+import {
+  BackgroundCancelledRecord,
+  type BackgroundSend,
+  InboxWithdrawnRecord,
+  InterruptedRecord,
+  RunCancelledRecord,
+  type RunRecord,
+} from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 import { type WaitsState, withdrawableEvents } from "./waits.ts";
 
@@ -195,6 +202,13 @@ interface LiveCall {
   over: boolean;
   /** Resolves once a record cancelled the call, which then sends nothing. */
   readonly dropped: PromiseWithResolvers<null>;
+}
+
+/** Why `record` cancels background calls, or `null` when it cancels none. */
+function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
+  if (record instanceof RunCancelledRecord) return "run_end";
+  if (record instanceof BackgroundCancelledRecord) return record.why;
+  return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
 /** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
@@ -375,14 +389,15 @@ export class LogOwner {
 
   /**
    * Take in `record`, a delivery the run took, and `background`, the run's calls after it (`null`
-   * only for a run's cancel). A record that cancels calls (a `background_cancelled`, or the run's
-   * cancel, which also forgets the notes) aborts each call this owner still runs that it settled
-   * `cancelled`, with the record's reason. A withdraw that took notes of this owner's makes them
-   * owed when its `by` is a tool's, as a hold's is, and they go again at once unless a hold stands;
-   * any other `by` took them for good, which the host hears of as `taken`.
+   * only for a run's cancel). A record that cancels calls (a `background_cancelled`, an interrupt
+   * that cancels them, or the run's cancel, which also forgets the notes) aborts each call this
+   * owner still runs that it settled `cancelled`, with the record's reason. A withdraw that took
+   * notes of this owner's makes them owed when its `by` is a tool's, as a hold's is, and they go
+   * again at once unless a hold stands; any other `by` took them for good, which the host hears of
+   * as `taken`.
    */
   sawRecord(record: RunRecord, background: BackgroundState | null): void {
-    const why = record instanceof RunCancelledRecord ? "run_end" : record instanceof BackgroundCancelledRecord ? record.why : null;
+    const why = cancelWhy(record);
     for (const { call } of this.#live.values()) {
       const cancelled = why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled";
       if (why !== null && cancelled) this.#cancel(call, why);
