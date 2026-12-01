@@ -430,6 +430,10 @@ test("a cancel delivery names open calls of its inbox, leaves settled ones out, 
   const scan = emptyRunScan();
   for (const envelope of records) foldRunScan(scan, envelope);
   expect(scan.background).toEqual(state.background);
+  const stop = (handle: string) => new BackgroundCancelledRecord({ inbox: null, handles: [handle], why: "stop" });
+  expect(() => prepareRecord(replayed, stop(OTHER))).toThrow(new RangeError(`the run has no background call '${OTHER}'`));
+  const elsewhere = new BackgroundCancelledRecord({ inbox: "n", handles: [H], why: "host" });
+  expect(() => prepareRecord(replayed, elsewhere)).toThrow(new RangeError(`the run has no background call '${H}' of inbox 'n'`));
 });
 
 test("a cancelled call owes no note: its cancel clears what it owed, its tool's withdraw owes nothing more, and a send again is refused", () => {

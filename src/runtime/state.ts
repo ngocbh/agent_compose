@@ -1563,7 +1563,8 @@ function cancelRefusal(state: RunState, record: BackgroundCancelledRecord): stri
   for (const handle of record.handles) {
     const call = state.background.calls.get(handle);
     if (call === undefined || (record.inbox !== null && call.inbox !== record.inbox)) {
-      return `the run has no background call ${reprText(handle)} of inbox ${reprText(record.inbox ?? "")}`;
+      // A stop's names no inbox: it cancels the run's calls, of any.
+      return `the run has no background call ${reprText(handle)}${record.inbox === null ? "" : ` of inbox ${reprText(record.inbox)}`}`;
     }
     if (call.state !== "open") return `background call ${reprText(handle)} already settled`;
   }
