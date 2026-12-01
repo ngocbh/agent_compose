@@ -787,3 +787,33 @@ test("the watch reads the run's end only once no process holds the log, then abo
   expect(reasons.map((reason) => (reason as BackgroundCancelled).why)).toEqual(["run_end"]);
   await background.detach(null);
 });
+
+/** `scheduler`, counting the sleeps that haven't woken or aborted yet. */
+function countingScheduler(scheduler: Scheduler): Scheduler & { pending(): number } {
+  let pending = 0;
+  return {
+    now: () => scheduler.now(),
+    sleep: (ms, signal) => {
+      pending++;
+      return scheduler.sleep(ms, signal).finally(() => void pending--);
+    },
+    pending: () => pending,
+  };
+}
+
+test("the watch arms no timer once the owner's last call settles, or once it detaches", async () => {
+  const timers = countingScheduler(virtualScheduler(0));
+  const { owner, ended, background } = watchingOwner("stops.jsonl", { timers });
+  await timers.sleep(1_000).then(() => timers.sleep(1_000)); // the watch looks, and sleeps again
+  expect(timers.pending()).toBe(1);
+  ended.resolve(END);
+  await owner.settledAll();
+  await settleTicks();
+  expect(timers.pending()).toBe(0);
+  const detached = watchingOwner("detached.jsonl", { timers });
+  expect(timers.pending()).toBe(1);
+  await detached.background.detach(null);
+  await settleTicks();
+  expect(timers.pending()).toBe(0);
+  await background.detach(null);
+});
