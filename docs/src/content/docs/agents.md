@@ -633,8 +633,8 @@ background**:
 - The run's end (success, failure or cancel) and a host stop settle the calls still running
   `cancelled`, and no note follows. So a flow whose answer ends the run gains nothing from
   `background_tools`. A call this process runs is stopped when such a record lands here. One that
-  another process cancelled, or whose run it ended, runs on to its own end or time limit, and its
-  note is dropped.
+  another process cancelled, or whose run it ended, is stopped when this process next advances the
+  run; until then it runs on, to its own end or time limit at most, and its note is dropped.
 - A moved call runs beside the model's later calls, even for a tool whose calls never run together:
   such a tool must order its own work.
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's

@@ -954,7 +954,8 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   never the call. Once moved, its
   `ctx.signal` is its own, aborted with a `BackgroundCancelled` when this process sees a record
   cancel it (`why`: `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
-  limit; a cancel or a run's end made by another process doesn't stop it. Its
+  limit; a cancel or a run's end made by another process stops it when this process next advances
+  the run. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
   texts: `reply` is the result when the call ends in its window, `note` the end note's text once
   it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the

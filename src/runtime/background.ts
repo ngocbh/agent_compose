@@ -5,11 +5,12 @@
  * yield's shape serves the fold and the reducer's check.
  *
  * Knows about: runtime/log (records, record times, `BackgroundSend`), runtime/waits (`intOrNull`),
- * nodes/base (`BackgroundMove`), diagnostics, typesys.
+ * nodes/base (`BackgroundMove`), tools/background (`BackgroundCancelWhy`), diagnostics, typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
 import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
+import type { BackgroundCancelWhy } from "../tools/background.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
@@ -32,6 +33,7 @@ export type BackgroundOutcome = "done" | "failed" | "cancelled" | "timed_out" | 
 export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdrawn" | "none";
 
 const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
+const CANCEL_WHYS: readonly BackgroundCancelWhy[] = ["model", "host", "interrupt", "stop", "run_end"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
 /**
@@ -64,6 +66,8 @@ export interface BackgroundCall {
   delivered: BackgroundDelivery | null;
   /** The seq of the record that settled it; `null` while open, or when a scan reads the run's end. */
   settledAt: number | null;
+  /** Why it was cancelled: by the model, the host, an interrupt, a stop, or the run's end; `null` unless it was. */
+  why: BackgroundCancelWhy | null;
   /** The number of the last note it sent while it ran (`background:<handle>:<n>`); 0 for none. */
   notes: number;
   /** The seqs of the sends that carried its notes, its end note and owed notes sent again included. */
@@ -80,7 +84,7 @@ export interface BackgroundCall {
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
 const CALL_KEYS = [
   "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
-  "settledAt", "notes", "sent", "owed", "endSent",
+  "settledAt", "why", "notes", "sent", "owed", "endSent",
 ] as const;
 
 /**
@@ -148,7 +152,9 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     throw bad("startedAt, yieldSeq, settledAt, notes and endSent must be ints");
   }
   if ([...sent!, ...owed!].includes(null)) throw bad("sent and owed must be lists of ints");
-  const { moved, state, outcome, delivered } = json;
+  const { moved, state, outcome, delivered, why } = json;
+  if (why !== null && !CANCEL_WHYS.includes(why as BackgroundCancelWhy)) throw bad(`why must be null or one of ${CANCEL_WHYS.join(", ")}`);
+  if ((why !== null) !== (outcome === "cancelled")) throw bad("only a cancelled call has a why, and it has one");
   if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) throw bad(`moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   if (state === "open") {
     if (outcome !== null || delivered !== null || settledAt !== null) throw bad("an open call has no outcome, delivered or settledAt");
@@ -172,6 +178,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     outcome: outcome as BackgroundOutcome | null,
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
+    why: why as BackgroundCancelWhy | null,
     notes,
     sent: sent as number[],
     owed: owed as number[],
@@ -262,6 +269,7 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     outcome: settled ? "cancelled" : null,
     delivered: settled ? "none" : null,
     settledAt: settled ? seq : null,
+    why: settled ? "interrupt" : null,
     notes: 0,
     sent: [],
     owed: [],
@@ -308,13 +316,13 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     return;
   }
   if (record instanceof BackgroundCancelledRecord) {
-    for (const handle of record.handles) cancelAt(b.calls.get(handle), seq);
+    for (const handle of record.handles) cancelAt(b.calls.get(handle), seq, record.why);
     if (record.why === "interrupt") b.interruptCancels.set(record.inbox!, seq);
     return;
   }
   if (record instanceof InterruptedRecord) {
     if (!record.cancelBackground) return;
-    for (const call of openOnInbox(b, record.inbox)) cancelAt(call, seq);
+    for (const call of openOnInbox(b, record.inbox)) cancelAt(call, seq, "interrupt");
     b.interruptCancels.set(record.inbox, seq);
     return;
   }
@@ -357,15 +365,15 @@ export function backgroundSendRefusal(
   return null;
 }
 
-/** Settle `call`, when it is open, `cancelled` at `seq`; none was delivered. */
-function cancelAt(call: BackgroundCall | undefined, seq: number): void {
+/** Settle `call`, when it is open, `cancelled` at `seq` as `why` says; none was delivered. */
+function cancelAt(call: BackgroundCall | undefined, seq: number, why: BackgroundCancelWhy): void {
   // A cancelled call's notes never go again: no note follows a cancel.
-  if (call?.state === "open") Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", settledAt: seq, owed: [] });
+  if (call?.state === "open") Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", settledAt: seq, why, owed: [] });
 }
 
 /** Settle every open call `cancelled` at `seq`, the commit that ended the run; none was delivered. */
 export function settleAtEnd(b: BackgroundState, seq: number): void {
-  for (const call of b.calls.values()) cancelAt(call, seq);
+  for (const call of b.calls.values()) cancelAt(call, seq, "run_end");
 }
 
 /** Whether an interrupt recorded after the record at `seq` cancelled the calls of `inbox`. */

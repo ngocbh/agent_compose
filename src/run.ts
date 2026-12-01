@@ -2056,8 +2056,11 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       } else if (apiKey !== null || headers !== null) {
         checkHostHeaderNames(state.effectiveLlmByStaticPath, headers, callTime);
       }
-      // A finished run opens no tools.
-      if (state.result !== null) return resultFromState(state, log, []);
+      // A finished run opens no tools. Another process may have ended it: the calls it ran here stop.
+      if (state.result !== null) {
+        BACKGROUND.ownerOf(key)?.sawState(state.background, state.waits);
+        return resultFromState(state, log, []);
+      }
       const gate = options.beforeToolCall ?? null;
       // Without the hook, a model-made call of a run the host checked would run unchecked.
       if (state.gated && gate === null) {

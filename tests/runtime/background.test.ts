@@ -392,6 +392,26 @@ test("an interrupt record can cancel its inbox's background calls, and a false o
   expect([plain.calls.get(H)!.state, cancelledSince(plain, "m", 0)]).toEqual(["open", false]);
 });
 
+test("a cancelled call keeps why it was cancelled: by whom, an interrupt, or the run's end", () => {
+  const b = mapWithOpen(H, OTHER, `${RUN_ID}/chat/9/1`, `${RUN_ID}/chat/9/2`);
+  applyBackgroundRecord(b, { seq: 20, record: new BackgroundCancelledRecord({ inbox: "m", handles: [H], why: "host" }) });
+  applyBackgroundRecord(b, { seq: 21, record: new InterruptedRecord("m", ["chat"], { cancelBackground: false }) });
+  applyBackgroundRecord(b, { seq: 22, record: new BackgroundCancelledRecord({ inbox: "m", handles: [OTHER], why: "model" }) });
+  applyBackgroundRecord(b, { seq: 23, record: new InterruptedRecord("m", ["chat"], { cancelBackground: true }) });
+  applyBackgroundRecord(b, { seq: 24, record: yieldRecord("chat", { handle: `${RUN_ID}/chat/9/3`, label: "build 9", cancelled: true }) });
+  applyBackgroundRecord(b, { seq: 25, record: yieldRecord("chat", { handle: `${RUN_ID}/chat/9/4`, label: "build 10" }) });
+  settleAtEnd(b, 26);
+  expect([...b.calls.values()].map((call) => [call.settledAt, call.why])).toEqual([
+    [20, "host"], [22, "model"], [23, "interrupt"], [23, "interrupt"], [24, "interrupt"], [26, "run_end"],
+  ]);
+  expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
+  const open = mapWithOpen(H);
+  expect(open.calls.get(H)!.why).toBeNull();
+  const [[, call]] = (JSON.parse(JSON.stringify(open)) as { calls: [string, Record<string, unknown>][] }).calls as [[string, Record<string, unknown>]];
+  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "host" }]], interruptCancels: [] })).toThrow("only a cancelled call has a why");
+  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "later" }]], interruptCancels: [] })).toThrow(RangeError);
+});
+
 test("a cancel delivery names open calls of its inbox, leaves settled ones out, and a replay refuses one that names a settled call", () => {
   const { log, state } = withOpenHandle();
   const cancel = (inbox: string, handles: string[] | null) => prepareDelivery(state, { kind: "background_cancel", inbox, handles, why: "host" });

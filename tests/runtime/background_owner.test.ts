@@ -10,7 +10,7 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
-import { BackgroundCancelled, BackgroundTimedOut } from "../../src/tools/background.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
@@ -261,7 +261,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [], endSent: null });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, why: null, notes: 0, sent: [], owed: [], endSent: null });
   });
   return map;
 }
@@ -382,8 +382,9 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
 });
 
 /** `map` with call `handle` settled as `outcome`. */
-function settledIn(map: BackgroundState, handle: string, outcome: "cancelled" | "done"): BackgroundState {
-  Object.assign(map.calls.get(handle)!, { state: "settled", outcome, delivered: outcome === "done" ? "held" : "none", settledAt: 30 });
+function settledIn(map: BackgroundState, handle: string, outcome: "cancelled" | "done", why: BackgroundCancelWhy = "host"): BackgroundState {
+  const how = outcome === "done" ? { delivered: "held", why: null } : { delivered: "none", why };
+  Object.assign(map.calls.get(handle)!, { state: "settled", outcome, settledAt: 30, ...how });
   return map;
 }
 
@@ -398,7 +399,7 @@ test("the owner aborts a live call only when a record settles it cancelled, with
   log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [h1], why: "host" }), settledIn(map, h1, "cancelled"));
   log.sawRecord(new BackgroundSettledRecord({ handle: h2, outcome: "done", delivered: "held", result: "x" }), settledIn(map, h2, "done"));
   log.sawRecord(new InterruptedRecord("m", ["chat"]), map);
-  log.sawRecord(new InterruptedRecord("m", ["chat"], { cancelBackground: true }), settledIn(map, h3, "cancelled"));
+  log.sawRecord(new InterruptedRecord("m", ["chat"], { cancelBackground: true }), settledIn(map, h3, "cancelled", "interrupt"));
   const whys = aborts.map(([handle, reason]) => [handle, (reason as BackgroundCancelled).why]);
   expect(whys).toEqual([[h1, "host"], [h3, "interrupt"]]);
   // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.

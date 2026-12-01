@@ -25,20 +25,23 @@ import {
   type NoteEvent,
   pendingCalls,
   release,
+  replayRunLog,
   runFlow,
   send,
   withdraw,
 } from "../src/run.ts";
+import { type DeliveryOp, prepareDelivery } from "../src/runtime/engine.ts";
 import {
   BackgroundCancelledRecord,
   BackgroundSettledRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  JsonlRunLog,
   NodeStepRecord,
   readRunLog,
   type RunLog,
 } from "../src/runtime/log.ts";
-import { DeliveryRefused } from "../src/runtime/state.ts";
+import { commitPrepared, DeliveryRefused, type PreparedTransition } from "../src/runtime/state.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -470,6 +473,38 @@ test("a note owed under a hold isn't sent after its call is cancelled", async ()
   await hold.release();
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.seq > seq!)).toEqual([]);
+});
+
+/** Deliver `op` to the waiting run of `flowText` at `log` as another process would: this process's owner never sees it. */
+async function deliverElsewhere(log: string, flowText: string, op: DeliveryOp): Promise<void> {
+  const authority = JsonlRunLog.resume(log);
+  try {
+    const state = replayRunLog(await loadFlow(flowText), authority);
+    commitPrepared(authority, state, prepareDelivery(state, op) as PreparedTransition);
+  } finally {
+    authority.close();
+  }
+}
+
+test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run", async () => {
+  const flowText = chatLoop({ times: 3 });
+  const moved = async () => {
+    const build = slowTool({ wait: 0 });
+    const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("again")], CONFIG);
+    return { build, ...(await chat(flowText, { tools: { build: build.tool }, models: serving(model) }, "go")) };
+  };
+  const cancelled = await moved();
+  await deliverElsewhere(cancelled.log, flowText, { kind: "background_cancel", inbox: "m", why: "host" });
+  await settleTicks();
+  expect(cancelled.build.calls[0]!.ctx.signal.aborted).toBe(false);
+  await send(cancelled.log, "m", userText("again"), { env: cancelled.env });
+  await advance(cancelled.drive);
+  expect((cancelled.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
+  // A run another process ended: this process's advance finds it over, and stops the call then.
+  const ended = await moved();
+  await deliverElsewhere(ended.log, flowText, { kind: "cancel" });
+  expect((await advance(ended.drive)).status).toBe("cancelled");
+  expect((ended.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
 });
 
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {

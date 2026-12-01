@@ -399,7 +399,7 @@ export function backgroundOf(scan: RunScan): readonly BackgroundCall[] {
   const ended = status === "succeeded" || status === "failed" || status === "cancelled";
   return [...scan.background.calls.values()].map((call) =>
     ended && call.state === "open"
-      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null }
+      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null, why: "run_end" }
       : { ...call },
   );
 }

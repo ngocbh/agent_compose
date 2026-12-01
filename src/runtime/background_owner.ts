@@ -391,12 +391,13 @@ export class LogOwner {
 
   /**
    * Abort each call this owner still runs that `background` (the run's calls) settled `cancelled`,
-   * as the run's end does; its end then sends nothing. Forget the notes `waits` shows no longer
-   * withdrawable: read.
+   * as the run's end or a cancel made by another process does, with the reason the run recorded;
+   * its end then sends nothing. Forget the notes `waits` shows no longer withdrawable: read.
    */
   sawState(background: BackgroundState, waits: WaitsState): void {
     for (const { call } of this.#live.values()) {
-      if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call, "run_end");
+      const settled = background.calls.get(call.handle);
+      if (settled?.outcome === "cancelled") this.#cancel(call, settled.why ?? "run_end");
     }
     for (const [seq, { call }] of this.#unread) if (!withdrawableEvents(waits, call.inbox).includes(seq)) this.#unread.delete(seq);
   }
@@ -412,11 +413,13 @@ export class LogOwner {
    */
   sawRecord(record: RunRecord, background: BackgroundState | null): void {
     const why = cancelWhy(record);
-    for (const { call } of this.#live.values()) {
-      const cancelled = why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled";
-      if (why !== null && cancelled) this.#cancel(call, why);
+    if (why !== null) {
+      for (const { call } of this.#live.values()) {
+        if (why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call, why);
+      }
+      if (record instanceof RunCancelledRecord) this.#forget();
+      return;
     }
-    if (record instanceof RunCancelledRecord) this.#forget();
     if (!(record instanceof InboxWithdrawnRecord)) return;
     const owes = record.by?.kind === "tool";
     for (const seq of record.events) {
