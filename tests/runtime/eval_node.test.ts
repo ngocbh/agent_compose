@@ -551,13 +551,14 @@ describe("the background capability", () => {
       openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,
+      cancelledSince: () => false,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
       adopt: (call) => void (calls.push(`adopt ${call.handle}`), refuse()),
       note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),
     };
     return { given, calls };
   }
-  const CALL: AdoptedCall = { handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt: 0, ended: new Promise(() => {}), abort: () => {} };
+  const CALL: AdoptedCall = { handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt: 0, timeLimitS: null, ended: new Promise(() => {}), abort: () => {} };
 
   test("claimLabel and adopt reach the owner while the node runs, and are refused once it settled", async () => {
     const seen = new Map<string, NodeCaps>();

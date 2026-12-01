@@ -217,6 +217,7 @@ function backgroundCapability(
     openAt: (inbox, seq) => background.openAt(inbox, seq),
     labels: background.labels,
     holdsMessages: (inbox) => background.holdsMessages(inbox),
+    cancelledSince: (inbox, seq) => background.cancelledSince(inbox, seq),
     claimLabel: (label, tool, stem, failed) => guarded(() => background.claimLabel(label, tool, stem, failed)),
     adopt: (call) => guarded(() => background.adopt(call)),
     note: (handle, text, quiet) => background.note(handle, text, quiet),

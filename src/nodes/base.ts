@@ -670,9 +670,9 @@ export interface BackgroundCallView {
   readonly startedAt: number;
 }
 
-/** How an adopted call ended, in the text the agent rendered for it. */
+/** How an adopted call ended, in the text the agent rendered for it, or its owner's when its time limit stopped it. */
 export interface CallEnd {
-  readonly outcome: "done" | "failed";
+  readonly outcome: "done" | "failed" | "timed_out";
   /** The end note's text. */
   readonly text: string;
   /** The call's whole result. */
@@ -689,6 +689,8 @@ export interface AdoptedCall {
   readonly node: string;
   /** When it started, in epoch milliseconds. */
   readonly startedAt: number;
+  /** The longest it runs from its start, in seconds, as its tool's background is recorded; `null` for no limit. */
+  readonly timeLimitS: number | null;
   /** Settles when the call ends; never rejects. */
   readonly ended: Promise<CallEnd>;
   /** Abort the call, with one of the background abort reasons. */
@@ -719,6 +721,8 @@ export interface NodeBackground {
   readonly labels: BackgroundLabels;
   /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */
   holdsMessages(inbox: string): boolean;
+  /** Whether an interrupt recorded after the record at `seq` cancelled the background calls of `inbox`. */
+  cancelledSince(inbox: string, seq: number): boolean;
   /**
    * Claim a label for a call of `tool` (the name the model sees) about to move: `label`, its hook's
    * or else `stem`, the tool's own (numbered when it ends in no number), unless the run's labels or

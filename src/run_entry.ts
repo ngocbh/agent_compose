@@ -64,6 +64,8 @@ export {
   type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
+  cancelBackground,
+  type CancelBackgroundOptions,
   checkConversation,
   checkMessage,
   checkRecordedLlmFields,

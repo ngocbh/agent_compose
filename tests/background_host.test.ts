@@ -15,8 +15,33 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send, withdraw } from "../src/run.ts";
-import { BackgroundSettledRecord, InboxWithdrawnRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import {
+  advance,
+  cancel,
+  cancelBackground,
+  close,
+  holdNotes,
+  interrupt,
+  type NoteEvent,
+  pendingCalls,
+  release,
+  replayRunLog,
+  runFlow,
+  send,
+  withdraw,
+} from "../src/run.ts";
+import { type DeliveryOp, prepareDelivery } from "../src/runtime/engine.ts";
+import {
+  BackgroundCancelledRecord,
+  BackgroundSettledRecord,
+  InboxWithdrawnRecord,
+  InterruptedRecord,
+  JsonlRunLog,
+  NodeStepRecord,
+  readRunLog,
+  type RunLog,
+} from "../src/runtime/log.ts";
+import { commitPrepared, DeliveryRefused, type PreparedTransition } from "../src/runtime/state.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
@@ -48,7 +73,7 @@ import {
   yieldOf,
 } from "./helpers/background_flows.ts";
 import { hostEnv } from "./helpers/mcp_helpers.ts";
-import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
+import { callReply, rejected, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -297,6 +322,202 @@ test("cancel(log) from this process ends the run and aborts its calls", async ()
   expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
   await cancel(log, { env });
   expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
+});
+
+test("cancelBackground cancels one, some, or all of the inbox's calls, and the owner aborts them", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("started")], CONFIG);
+  const { log, env } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const [h1, h2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  const { seq, handles } = await cancelBackground(log, "m", { env, handles: [h1] });
+  expect(handles).toEqual([h1]);
+  expect(readRunLog(log).find((envelope) => envelope.seq === seq)!.record).toMatchObject({ inbox: "m", handles: [h1], by: null, why: "host" });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
+  expect(build.calls[1]!.ctx.signal.aborted).toBe(false);
+  // A settled call is left out, so nothing is appended.
+  expect(await cancelBackground(log, "m", { env, handles: [h1] })).toEqual({ seq: null, handles: [] });
+  const by = { kind: "user", name: "Ada" } as const;
+  expect((await cancelBackground(log, "m", { env, by })).handles).toEqual([h2]);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ handles: [h2], by });
+  await expect(cancelBackground(log, "m", { env, handles: ["r/nope/1/0"] })).rejects.toThrow(DeliveryRefused);
+  await expect(cancelBackground(log, "m", { env, handles: [] })).rejects.toThrow("handles must name at least one call");
+  await expect(cancelBackground(log, "m", { env, handles: [1] as never })).rejects.toThrow("handles must be a list of call handles");
+  build.finish("late");
+  build.finish("late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+  expect(backgroundOfLog(log).map((call) => [call.outcome, call.delivered])).toEqual([["cancelled", "none"], ["cancelled", "none"]]);
+});
+
+/**
+ * Run the chat loop with `build` on a fresh log and send "go", all under an append hook that
+ * refuses every append once the log holds an interrupt that cancels background calls. Once `build`
+ * has started, interrupt with `cancelBackground`: that record lands, the yield after it is refused,
+ * and the run raises. Returns the cut log and what `advance` takes.
+ */
+async function cutRightAfterInterruptCancel(build: ReturnType<typeof slowTool>) {
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  const cut = () => {
+    if (readRunLog(log).some(({ record }) => record instanceof InterruptedRecord && record.cancelBackground)) throw new Error("cut");
+  };
+  await withAppendHook(cut, async () => {
+    await runFlow(flow, {}, { ...opts, log });
+    await send(log, "m", userText("go"), { env });
+    const running = advance({ ...opts, log });
+    await until(() => build.calls.length === 1);
+    await interrupt(log, "m", { env, cancelBackground: true });
+    await expect(running).rejects.toThrow("cut");
+  });
+  return { log, opts };
+}
+
+test("a crash between an interrupt-cancel and the yield of a call it moved: the resend is cancelled at its yield", async () => {
+  const build = slowTool({ wait: 5 }, {}, { resumable: true });
+  const { log, opts } = await cutRightAfterInterruptCancel(build);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ inbox: "m", cancelBackground: true });
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined();
+  await advance({ log, ...opts, models: serving(new ScriptedModel([], CONFIG)) }); // the resume sends build again
+  const resent = build.calls.at(-1)!;
+  expect(resent.ctx.attempt).toBe(2);
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt", cancelled: true });
+  expect((resent.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
+  expect(backgroundOfLog(log).map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
+  build.finish("late");
+  build.finish("late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]); // nothing was adopted
+});
+
+test("a cancel press while an earlier interrupt's move is still committing cancels it at its yield, though no call is open yet", async () => {
+  const hold = Promise.withResolvers<void>();
+  const build = slowTool({ wait: 5, onYield: () => hold.promise.then(() => ({})) });
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, log, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  await runFlow(flow, {}, opts);
+  await send(log, "m", userText("go"), { env });
+  const running = advance(opts);
+  await until(() => build.calls.length === 1);
+  await interrupt(log, "m", { env }); // moves the call, whose hook holds its yield
+  const press = await interrupt(log, "m", { env, cancelBackground: true }); // the agent is already stopping
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "interrupt" }));
+  expect(press.cancelled).toEqual([]);
+  hold.resolve();
+  expect((await running).status).toBe("waiting");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt", cancelled: true });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
+});
+
+/**
+ * Advance the chat loop under a host stop: its reply moves `build` (wait 0), then the next one runs
+ * `stall`, which ends only when its signal aborts; once `stall` has started, the stop aborts.
+ * Returns the log, `build`, and the run's rejection.
+ */
+async function stoppedRunWithMovedCall() {
+  const build = slowTool({ wait: 0 });
+  let stalled = false;
+  const stall = tool({
+    name: "stall",
+    description: "Stall.",
+    parameters: { type: "object" },
+    execute: (_args, ctx) => ((stalled = true), new Promise((_resolve, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason)))),
+  });
+  const flow = await loadFlow(chatLoop({ tools: ["build", "stall"], times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["stall", {}, "s1"])], CONFIG);
+  const stop = new AbortController();
+  const opts = { env, log, tools: { build: build.tool, stall }, models: serving(model) };
+  await runFlow(flow, {}, opts);
+  await send(log, "m", userText("go"), { env });
+  const running = advance({ ...opts, signal: stop.signal });
+  await until(() => stalled);
+  stop.abort(new Error("stop"));
+  return { log, build, raised: await rejected(running) };
+}
+
+test("a host stop records the end of the run's background calls before the segment lets go of the log", async () => {
+  const { log, raised } = await stoppedRunWithMovedCall();
+  expect((raised as Error).message).toBe("stop");
+  expect(readRunLog(log).slice(-2).map((envelope) => envelope.kind)).toEqual(["run_stopped", "background_cancelled"]);
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: null, handles: [handleOf(log, "c1")], why: "stop" }));
+  expect(backgroundOfLog(log).map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
+});
+
+test("a host stop while an advance sets up its segment records the end of the run's background calls too", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, env, drive } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  await send(log, "m", userText("again"), { env });
+  const stop = new AbortController();
+  // The check runs while the log is held, before the segment's engine runs: the stop lands there.
+  const checkLlmConfigs = async () => stop.abort(new Error("stop"));
+  expect(((await rejected(advance({ ...drive, signal: stop.signal, checkLlmConfigs }))) as Error).message).toBe("stop");
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: null, handles: [handleOf(log, "c1")], why: "stop" }));
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("stop");
+});
+
+test("a host stop aborts this process's calls; a crash before its record leaves the handles open", async () => {
+  const stopped = await stoppedRunWithMovedCall();
+  expect((stopped.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("stop");
+  const crash = (_log: RunLog, record: unknown) => {
+    if (record instanceof BackgroundCancelledRecord) throw new Error("crash");
+  };
+  const crashed = await withAppendHook(crash, () => stoppedRunWithMovedCall());
+  expect((crashed.raised as Error).message).toBe("stop");
+  expect(backgroundOfLog(crashed.log).map((call) => call.state)).toEqual(["open"]);
+  expect(crashed.build.calls[0]!.ctx.signal.aborted).toBe(false); // left to the restart rule
+});
+
+test("a note owed under a hold isn't sent after its call is cancelled", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, env } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const handle = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  expect(await build.calls[0]!.ctx.background!.note("50%")).toEqual({ sent: true }); // withheld at once, so owed
+  expect(callOf(log, handle)!.owed).toHaveLength(1);
+  const { seq } = await cancelBackground(log, "m", { env });
+  expect(callOf(log, handle)).toMatchObject({ outcome: "cancelled", owed: [] });
+  await hold.release();
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.seq > seq!)).toEqual([]);
+});
+
+/** Deliver `op` to the waiting run of `flowText` at `log` as another process would: this process's owner never sees it. */
+async function deliverElsewhere(log: string, flowText: string, op: DeliveryOp): Promise<void> {
+  const authority = JsonlRunLog.resume(log);
+  try {
+    const state = replayRunLog(await loadFlow(flowText), authority);
+    commitPrepared(authority, state, prepareDelivery(state, op) as PreparedTransition);
+  } finally {
+    authority.close();
+  }
+}
+
+test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run", async () => {
+  const flowText = chatLoop({ times: 3 });
+  const moved = async () => {
+    const build = slowTool({ wait: 0 });
+    const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("again")], CONFIG);
+    return { build, ...(await chat(flowText, { tools: { build: build.tool }, models: serving(model) }, "go")) };
+  };
+  const cancelled = await moved();
+  await deliverElsewhere(cancelled.log, flowText, { kind: "background_cancel", inbox: "m", why: "host" });
+  await settleTicks();
+  expect(cancelled.build.calls[0]!.ctx.signal.aborted).toBe(false);
+  await send(cancelled.log, "m", userText("again"), { env: cancelled.env });
+  await advance(cancelled.drive);
+  expect((cancelled.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
+  // A run another process ended: this process's advance finds it over, and stops the call then.
+  const ended = await moved();
+  await deliverElsewhere(ended.log, flowText, { kind: "cancel" });
+  expect((await advance(ended.drive)).status).toBe("cancelled");
+  expect((ended.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("run_end");
 });
 
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {

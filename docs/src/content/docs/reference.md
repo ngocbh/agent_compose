@@ -301,8 +301,8 @@ tool never runs again.
 
 A background call's end note is a send to its agent's steer inbox, keyed `background:<handle>:end`,
 by `{kind: tool, name, run, node}` (the tool, as the model sees it, and the call's run and node).
-Its `pool_commit` also holds `background: {handle, outcome, result}`: `outcome` is `done` or
-`failed`, and `result` is the call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. That
+Its `pool_commit` also holds `background: {handle, outcome, result}`: `outcome` is `done`, `failed`
+or `timed_out` (stopped at its time limit), and `result` is the call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. That
 send settles the call. A second one for a settled call is refused `settled`. A note the call sends
 while it runs is keyed `background:<handle>:<n>` and holds `background: {handle, note: n}`; it
 settles nothing. When the run refuses the end note, `background_settled` (`handle`, `outcome`,
@@ -311,6 +311,13 @@ ends while the host holds notes. A hold withdraws a note by its call's own `by`,
 its release sends it again, keyed `background:<handle>:end:again:<seq>` and holding `background:
 {handle, again: seq}`, where `seq` is that of the withdrawn send or of the `held` settle. A
 withdraw by any other `by` that takes the send of a call's end leaves it `delivered: withdrawn`.
+
+`background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
+one record. `why` is `host` (`cancelBackground`), `interrupt` (an interrupt that cancels, when it
+appends no `interrupted`) or `stop` (a host stop, whose record names every open call and no inbox).
+An `interrupted` record with `cancel_background: true` settles every open call of its inbox
+`cancelled`. A yield whose inbox has such an interrupt recorded after its reply's `model_call`
+holds `cancelled: true`: it opens and settles the call at once.
 
 `yian status` reads these records to say where a run stands. See [How yian works](/how-it-works/)
 for how yian replays a log to recover a run.

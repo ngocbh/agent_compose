@@ -17,6 +17,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { current } from "../../defaults.ts";
 import { type Scheduler, warn } from "../../platform.ts";
 import {
+  BackgroundCancelled,
   isBackgroundEnd,
   type RecordedBackground,
   recordedBackground,
@@ -60,6 +61,8 @@ export interface WindowPlan {
   readonly ask: ((signal: AbortSignal, context: BackgroundContext) => unknown) | null;
   /** How long its move waits for the hook's answer, in milliseconds. */
   readonly graceMs: number;
+  /** Its recorded time limit in seconds, from its start; `null` for none. */
+  readonly timeLimitS: number | null;
 }
 
 /**
@@ -82,7 +85,8 @@ export function windowPlan(
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
   const { label, onYield } = tool.background!;
   const graceMs = current().backgroundYieldGraceSeconds * 1000;
-  return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs };
+  const timeLimitS = shownBackground(ctx, tool)!.time_limit_s;
+  return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs, timeLimitS };
 }
 
 /**
@@ -119,6 +123,8 @@ export interface WindowedCall {
   readonly inbox: string;
   /** The agent that made it. */
   readonly node: string;
+  /** The seq of its reply's `model_call` step: an interrupt-cancel after it cancels the call at its yield. */
+  readonly replySeq: number;
   /** When it started, by the run's clock (epoch milliseconds). */
   readonly startedAt: number;
   /** Aborted once its agent's steer inbox holds a steer, which moves it. */
@@ -169,7 +175,10 @@ const EARLY: Partial<Record<BackgroundMove, string>> = {
  * inside its host's call, so its move runs a microtask later, in the window's own async context.
  * Only once the yield is written does the call's signal stop following `group`'s, so a call that
  * didn't move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and
- * this resolves with `Moved`. A call whose signal aborted (a stop, or a sibling's failure) before
+ * this resolves with `Moved`. A call whose inbox has an interrupt-cancel recorded after its reply
+ * (`NodeBackground.cancelledSince`), whatever moved it, is cancelled at its yield instead: the
+ * yield records `cancelled`, the model reads that the interrupt cancelled it, and the call is
+ * aborted and never adopted. A call whose signal aborted (a stop, or a sibling's failure) before
  * its yield doesn't move. A label claim, an owner id or a yield write that throws gives the label
  * back and stops the window, and this rejects with what it threw, the call still in its group; an
  * adoption that throws aborts the call and rejects too.
@@ -225,9 +234,12 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         const label = failed === null ? (given?.label ?? call.plan.stem) : call.tool;
         claim = background.claimLabel(label, call.tool, call.plan.stem, failed);
         const { handle, inbox, tool } = call;
-        fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled: false };
+        const cancelled = background.cancelledSince(inbox, call.replySeq);
+        fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled };
         const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
-        text = yieldText(fields, seconds, given?.text ?? progress, EARLY[how] ?? null);
+        text = cancelled
+          ? `Cancelled by the interrupt after ${seconds} s.`
+          : yieldText(fields, seconds, given?.text ?? progress, EARLY[how] ?? null);
         ports.write(text, fields);
       } catch (error) {
         // The call never moved, so it stays in its group, whose failure this is.
@@ -241,9 +253,14 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       state = "moved";
       timer.abort();
       unlink();
+      if (fields.cancelled) {
+        own.abort(new BackgroundCancelled("interrupt"));
+        resolve(new Moved(text));
+        return;
+      }
       try {
         const { node, startedAt } = call;
-        background.adopt({ ...fields, node, startedAt, ended, abort: (reason) => own.abort(reason) });
+        background.adopt({ ...fields, node, startedAt, timeLimitS: call.plan.timeLimitS, ended, abort: (reason) => own.abort(reason) });
       } catch (error) {
         own.abort(error);
         reject(error);

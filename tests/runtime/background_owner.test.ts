@@ -10,20 +10,22 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
-import { BackgroundCancelled } from "../../src/tools/background.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
-  endNote,
   type LogOwner,
   type NoteEvent,
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
 import {
+  BackgroundCancelledRecord,
+  BackgroundSettledRecord,
   canonicalTyped,
   InboxWithdrawnRecord,
+  InterruptedRecord,
   NodeWaitingRecord,
   PoolCommitRecord,
   RunCancelledRecord,
@@ -31,9 +33,7 @@ import {
 } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
-import { eventBytes } from "../../src/typesys/json.ts";
-import { builtinType } from "../../src/typesys/types.ts";
-import { fromHost } from "../../src/typesys/values.ts";
+import { settleTicks, until } from "../helpers/background_flows.ts";
 
 /** A call's handle. */
 const H = "r/chat/1/0";
@@ -50,7 +50,7 @@ const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
 /** The call `build 1` of `chat`, which ends when `ended` settles. */
 function buildCall(ended: Promise<CallEnd>, startedAt = 0): AdoptedCall {
-  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} };
+  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, timeLimitS: null, ended, abort: () => {} };
 }
 
 /**
@@ -109,43 +109,6 @@ test("the owner sends with the delivery options, the clock and the limits of the
   const [[options, op]] = seen as [[unknown, DeliveryOp & { event: { parts: { text: string }[] } }]];
   expect(options).toEqual({ second: true });
   expect(op.event.parts[0]!.text).toBe(`build 1 (handle \`${H}\`) ended after 8 s: done.\n\nexit\n… cut at 4 characters`);
-});
-
-/** The run-log bytes of `message` as an event to an `Inbox(Message)`, as a send sizes it. */
-function eventSize(message: unknown): number {
-  const [wire] = canonicalTyped(fromHost(message, "the event"), builtinType("Message")!);
-  return eventBytes(wire.value);
-}
-
-test("the end note names its label, handle, outcome and time, and is cut to fit both limits", () => {
-  const call = { label: "build 1", handle: H, startedAt: 0 };
-  const limits = { now: 40_000, noteChars: 16_000, maxEventBytes: 1024 * 1024 };
-  const ok = endNote(call, { outcome: "done", text: "ok", result: "ok" }, limits);
-  expect(ok.text).toBe(`build 1 (handle \`${H}\`) ended after 40 s: done.\n\nok`);
-  expect(ok.message).toEqual({ role: "user", author: "build 1", parts: [{ type: "text", text: ok.text }] });
-  expect(endNote(call, { outcome: "failed", text: "boom", result: "boom" }, limits).text).toContain("ended after 40 s: failed.\n\nboom");
-  // Cut at the note's characters, which a surrogate pair counts as one; the result stays whole.
-  const cut = endNote(call, { outcome: "done", text: "x".repeat(20), result: "x".repeat(20) }, { ...limits, noteChars: 10 });
-  expect(cut.text.endsWith("\n\nxxxxxxxxxx\n… cut at 10 characters")).toBe(true);
-  expect(cut.text).not.toContain("background_wait");
-  expect(cut.result).toBe("x".repeat(20));
-  const faces = endNote(call, { outcome: "done", text: "😀".repeat(20), result: "😀" }, { ...limits, noteChars: 10 });
-  expect(faces.text.endsWith(`\n\n${"😀".repeat(10)}\n… cut at 10 characters`)).toBe(true);
-  // Cut further until the message fits the run's events, as long as fits; the result too.
-  const wide = endNote(call, { outcome: "done", text: "é".repeat(5000), result: "é".repeat(5000) }, { ...limits, maxEventBytes: 2_000 });
-  expect(eventSize(wide.message)).toBeLessThanOrEqual(2_000);
-  const kept = Number(/… cut at (\d+) characters$/.exec(wide.text)![1]);
-  const head = wide.text.slice(0, wide.text.indexOf("é"));
-  const cutAfter = (chars: number) => `${head}${"é".repeat(chars)}\n… cut at ${chars} characters`;
-  expect(wide.text).toBe(cutAfter(kept));
-  expect(eventSize({ ...wide.message, parts: [{ type: "text", text: cutAfter(kept + 1) }] })).toBeGreaterThan(2_000);
-  expect(wide.result.length).toBeLessThan(5000);
-  expect(eventBytes(wide.result)).toBeLessThanOrEqual(2_000);
-  expect(wide.result.endsWith(" characters")).toBe(true);
-  // A head over the limit is cut too.
-  const tight = endNote(call, { outcome: "done", text: "ok", result: "ok" }, { ...limits, maxEventBytes: 120 });
-  expect(eventSize(tight.message)).toBeLessThanOrEqual(120);
-  expect(tight.text).toMatch(/^build 1 \(handle .*\n… cut at \d+ characters$/s);
 });
 
 /** Adopt `build 1` on `log`, ended as `end`, and wait until the owner is done with it. */
@@ -292,21 +255,13 @@ test("a call this owner still has is refused a second adoption, and adopted agai
   expect(sent).toHaveLength(2);
 });
 
-test("a lone surrogate in a call's text or result is made U+FFFD, so the note can be written", () => {
-  const call = { label: "build 1", handle: H, startedAt: 0 };
-  const note = endNote(call, { outcome: "done", text: "a\ud800b", result: "c\udc00" }, { ...LIMITS, now: 0 });
-  expect(note.text.endsWith("\n\na�b")).toBe(true);
-  expect(note.result).toBe("c�");
-  expect(eventSize(note.message)).toBeGreaterThan(0);
-});
-
 /** A run's calls signed `labels`, the first `r/chat/1/0`, all open. */
 function mapWith(labels: readonly string[]): BackgroundState {
   const map = new BackgroundState();
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [], endSent: null });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, why: null, notes: 0, sent: [], owed: [], endSent: null });
   });
   return map;
 }
@@ -424,6 +379,60 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   ended.resolve(END);
   await log.settledAll();
   expect([sent, log.live()]).toEqual([[], []]);
+});
+
+/** `map` with call `handle` settled as `outcome`. */
+function settledIn(map: BackgroundState, handle: string, outcome: "cancelled" | "done", why: BackgroundCancelWhy = "host"): BackgroundState {
+  const how = outcome === "done" ? { delivered: "held", why: null } : { delivered: "none", why };
+  Object.assign(map.calls.get(handle)!, { state: "settled", outcome, settledAt: 30, ...how });
+  return map;
+}
+
+test("the owner aborts a live call only when a record settles it cancelled, with the record's why, and waits no longer for it", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, SEGMENT);
+  const aborts: [string, unknown][] = [];
+  const never = (handle: string): AdoptedCall => ({ ...buildCall(new Promise(() => {})), handle, abort: (reason) => void aborts.push([handle, reason]) });
+  const [h1, h2, h3] = ["r/chat/1/0", "r/chat/1/1", "r/chat/1/2"];
+  for (const handle of [h1, h2, h3]) log.adopt(never(handle));
+  const map = mapWith(["build 1", "build 2", "build 3"]);
+  log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [h1], why: "host" }), settledIn(map, h1, "cancelled"));
+  log.sawRecord(new BackgroundSettledRecord({ handle: h2, outcome: "done", delivered: "held", result: "x" }), settledIn(map, h2, "done"));
+  log.sawRecord(new InterruptedRecord("m", ["chat"]), map);
+  log.sawRecord(new InterruptedRecord("m", ["chat"], { cancelBackground: true }), settledIn(map, h3, "cancelled", "interrupt"));
+  const whys = aborts.map(([handle, reason]) => [handle, (reason as BackgroundCancelled).why]);
+  expect(whys).toEqual([[h1, "host"], [h3, "interrupt"]]);
+  // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.
+  await settleTicks();
+  expect(log.live().map((call) => call.handle)).toEqual([h2]);
+  expect(await log.note(h1, "still here", false)).toEqual({ sent: false, reason: "the call has ended" });
+  expect(sent).toEqual([]);
+});
+
+test("a call past its time limit is aborted on the owner's timers, and its end note says so; null sets no timer", async () => {
+  const timers = virtualScheduler(0);
+  const run = virtualScheduler(600_000); // the segment's clock, 10 minutes after the calls started: only its now() is read
+  const { owners: background, sent } = owners({ timers });
+  const log = background.forLog(LOG, { ...SEGMENT, scheduler: run });
+  const aborts: [string, unknown][] = [];
+  const late = Promise.withResolvers<CallEnd>();
+  const call = (handle: string, timeLimitS: number | null, ended: Promise<CallEnd>): AdoptedCall =>
+    ({ ...buildCall(ended), handle, timeLimitS, abort: (reason) => void aborts.push([handle, reason]) });
+  log.adopt(call(H, 1800, late.promise));
+  log.adopt(call("r/chat/1/1", null, new Promise(() => {})));
+  await timers.sleep(1_199_000); // what is left of its limit by the run's clock, less a second
+  expect(aborts).toEqual([]);
+  await timers.sleep(1_000);
+  await until(() => sent.length === 1);
+  expect(aborts.map(([handle, reason]) => [handle, reason instanceof BackgroundTimedOut && reason.seconds])).toEqual([[H, 1800]]);
+  expect(run.now()).toBe(600_000); // the run's clock never moved
+  expect(sent[0]).toMatchObject({ key: `background:${H}:end`, background: { handle: H, outcome: "timed_out" } });
+  const text = (sent[0] as { event: { parts: { text: string }[] } }).event.parts[0]!.text;
+  expect(text).toBe(`build 1 (handle \`${H}\`) ended after 1800 s: timed_out.\n\nIt was stopped at its time limit (30m).`);
+  // A tool that ignores its abort is dropped: its late value is never sent.
+  late.resolve(END);
+  await settleTicks();
+  expect([sent.length, log.live().map((each) => each.handle)]).toEqual([1, ["r/chat/1/1"]]);
 });
 
 test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
@@ -559,11 +568,26 @@ test("a note a waiting take holds but hasn't read is still withheld by a later h
   await log.settledAll();
 });
 
+test("a cancel forgets what the owner owes or may withhold for that call alone", async () => {
+  const { owners, log, ops } = holding();
+  const other = Promise.withResolvers<CallEnd>();
+  log.adopt({ ...buildCall(other.promise), handle: "r/chat/1/1", label: "build 2" });
+  const hold = await owners.hold(LOG);
+  await log.note(H, "n1", false); // owed
+  await log.note("r/chat/1/1", "m1", false); // owed
+  const map = mapWith(["build 1", "build 2"]);
+  log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [H], why: "host" }), settledIn(map, H, "cancelled"));
+  await hold.release();
+  expect(ops).toEqual(["send background:H:1", "withdraw [21]", "send background:r/chat/1/1:1", "withdraw [23]", "send background:r/chat/1/1:end:again:23"]);
+  other.resolve(END);
+  await log.settledAll();
+});
+
 test("the run's end forgets what the owner owes and may withhold, and a refused ended send stops the rest", async () => {
   const cancelled = holding();
   const hold = await cancelled.owners.hold(LOG);
   await cancelled.log.note(H, "n1", false); // owed
-  cancelled.log.sawRecord(new RunCancelledRecord());
+  cancelled.log.sawRecord(new RunCancelledRecord(), null);
   await hold.release();
   await (await cancelled.owners.hold(LOG)).release();
   expect(cancelled.ops).toEqual(["send background:H:1", "withdraw [21]"]);

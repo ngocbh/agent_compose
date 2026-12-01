@@ -61,7 +61,7 @@ import { applyWaitsRecord, nodeCalls, type WaitInfo, WaitsState, wakeableNodes, 
 const INDEX_FILE = "index.sqlite";
 
 /** The index layout's version. */
-const INDEX_VERSION = 18;
+const INDEX_VERSION = 19;
 
 /**
  * What `PRAGMA user_version` holds: the layout version and the run-log schema the stored scans
@@ -399,7 +399,7 @@ export function backgroundOf(scan: RunScan): readonly BackgroundCall[] {
   const ended = status === "succeeded" || status === "failed" || status === "cancelled";
   return [...scan.background.calls.values()].map((call) =>
     ended && call.state === "open"
-      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null }
+      ? { ...call, state: "settled", outcome: "cancelled", delivered: "none", settledAt: null, why: "run_end" }
       : { ...call },
   );
 }

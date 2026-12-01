@@ -287,7 +287,10 @@ A case can't hold code, so its host is declared under `host`.
   ends with the abort. Such an entry may add `notes: [{text, quiet?}, ...]`, on a stub with no
   `on_yield`: right after the call moves, it sends each with `ctx.background.note(text, {quiet})`,
   in order, and its end waits for them. The runner waits for the call's end, its end note or a
-  settle that held it or that the run refused, not for these. The classes are `PermanentToolError`,
+  settle that held it or that the run refused, not for these. An entry may add `ends: never`
+  instead: the call never ends on its own, only when its signal aborts (a cancel, a stop, the run's
+  end, its time limit). For a stub that declares `time_limit`, the runner, while the run waits,
+  waits for such a call's end note, which its time limit sends. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
@@ -310,10 +313,10 @@ A case can't hold code, so its host is declared under `host`.
   <value>}`, `{close: <name>}`, `{withdraw: <name>}`, `{interrupt: <name>}`, `{complete:
   <call id>, output: <value>}` or `{complete: <call id>, error: <text>}`, and `{release: <call
   id>, note: <text>}` (`note` optional) items. Each time the run ends `waiting`, the runner first
-  ends the calls of `ends: waiting` entries whose yields the log holds; when any ended, it waits
-  for their notes to land (`onNote`) and moves the run on. Otherwise, while items are left,
-  the runner delivers the next one (`send`, `close`, `withdraw`, `interrupt`, `complete` or
-  `release`) and moves the run on with `advance`, with the same host, clock and observers, so
+  ends the calls of `ends: waiting` entries whose yields the log holds; when any ended, or an `ends:
+  never` call waits for its time limit, it waits for their notes to land (`onNote`) and moves the
+  run on. Otherwise, while items are left, the runner delivers the next one (`send`, `close`,
+  `withdraw`, `interrupt`, `cancelBackground`, `complete` or `release`) and moves the run on with `advance`, with the same host, clock and observers, so
   `events` and `stream` cover the whole run. An item with `hold: true` is delivered with no
   `advance` after it, so the next item lands on the same waiting run. Any item may say who makes
   it, `by: {kind, name, run?, node?}`, which the runner passes as the call's `by`. A run still
@@ -338,6 +341,11 @@ A case can't hold code, so its host is declared under `host`.
     waiting.
   - `{interrupt, standing: false}`, with or without `after`, calls `interrupt(log, inbox,
     {standing: false})`, which cuts only the AGENTs reading the inbox then and leaves no Stop.
+  - `{interrupt, cancel_background: true}`, with or without `after`, calls `interrupt(log, inbox,
+    {cancelBackground: true})`.
+  - `{cancel_background: <name>}` calls `cancelBackground(log, inbox)`, while the run waits; with
+    `handles: [<n>, ...]`, it names the run's yields at those places, in log order, `0` the first
+    (a place past them fails the case).
   - `{withdraw, after: {node: <node id>, <point>}}` calls `withdraw(log, inbox)` while the run is
     live, when it reaches the point, through the run's engine.
   - `{release, note, after: {node: <node id>, <point>}}` calls `release(log, callId, {note})`
@@ -409,7 +417,7 @@ A case can't hold code, so its host is declared under `host`.
   counting are a `sends` item's, and `after` is required. When the run reaches the point, the
   runner aborts the run's `signal` with a `ConformanceStop` error, so the run rejects with it: a
   `run` case expects `raises: {class: ConformanceStop, message: conformance stop}`, and its trace
-  ends with `run_stopped`. A stop whose point is never reached fails the case after the
+  ends with `run_stopped`, then, when background calls were open, the stop's `background_cancelled`. A stop whose point is never reached fails the case after the
   comparisons, like a leftover entry.
 - **`memory`**: memories the host binds to the flow's memory inputs, by input name. An entry is
   `{type: FileMemory, id: <identity>, files: {<path>: <text>}, held: {node: <node id>, <point>}}`
@@ -568,8 +576,9 @@ they are, except as the rules below say), and an empty payload is left out.
 | `run_waiting` | null | `node_ids` |
 | `inbox_closed` | null | `inbox`, `by` |
 | `inbox_withdrawn` | null | `inbox`, `events`, `by`, `chosen` |
-| `interrupted` | null | `inbox`, `nodes` (may be empty), `by`, `standing` |
+| `interrupted` | null | `inbox`, `nodes` (may be empty), `by`, `standing`, `cancel_background` |
 | `background_settled` | null | `handle`, `outcome`, `delivered`, `result` |
+| `background_cancelled` | null | `inbox` (left out for a stop's), `handles`, `by`, `why` |
 | `run_cancelled` | null | `by` |
 | `run_failed` | null | `failure` |
 | `node_started` | `node_id` | none |
@@ -704,7 +713,8 @@ The runner's selection flags, each repeatable, are `--group`, `--kind`, `--case 
 `--diagnostic-code`; `bun run build && node dist/tests/conformance.js` runs it on Node. It prints
 one `FAIL` line per failing case and a summary, counts a failing `pending` case as expected, and
 exits 1 when any case fails. On every `run` and `resume` case with a log it also checks the log's
-invariants (in-flight nodes within `num_workers`, no record after the terminal outcome,
+invariants (in-flight nodes within `num_workers`, no record after the terminal outcome, only node
+steps and the stop's `background_cancelled` after a `run_stopped` until a `run_resumed`,
 `inspectRun` agreeing with a replay, a finished log resumed read-only).
 `--crash-sweep` also cuts each serial `run` case that expects `output`, isn't `pending`, and has no
 `host.stop`, no `host.sends` item sent at a point or while down (`after`, `down`), and no `held`

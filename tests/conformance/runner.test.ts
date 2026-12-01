@@ -174,7 +174,7 @@ const TEXT_REPLY = "{format: yian.message.v1, role: assistant, parts: [{type: te
 const MODEL = (entry: string) => `${RUN}host: {models: {n: {agent: [${entry}]}}}\n`;
 const AT = "host.models.n.agent[0]";
 const SENDS =
-  "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
+  "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false? | cancel_background: true?}, {cancel_background, handles?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
   "`hold: true` marks an item sent while the run waits that isn't followed by an advance";
 const COUNTS = "`host.sends[0].after` counts must be ints from 1, `chunk` from 0";
 const STOP_COUNTS = "`host.stop.a.after` counts must be ints from 1, `chunk` from 0";
@@ -351,6 +351,13 @@ describe("checkCase", () => {
       "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: 1}]}]}",
       "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: a, quiet: 1}]}]}",
     ].map((stub) => [`${RUN}host: {tools: {t: ${stub}}}`, "`host.tools.t.results[0].notes` is a list of `{text, quiet?}`, for an entry that `ends: waiting`"]),
+    ...["{parameters: {}, results: [{return: 1, ends: never}]}", "{parameters: {}, background: {}, results: [{return: 1, ends: later}]}"].map(
+      (stub) => [`${RUN}host: {tools: {t: ${stub}}}`, "`host.tools.t.results[0].ends` is `waiting` or `never`, for a stub that declares `background`"],
+    ),
+    [
+      `${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: never, notes: [{text: a}]}]}}}`,
+      "`host.tools.t.results[0].notes` is a list of `{text, quiet?}`, for an entry that `ends: waiting`",
+    ],
     [
       `${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{x: a}]}]}}}`,
       "unknown key `host.tools.t.results[0].notes.x`",
@@ -423,6 +430,12 @@ describe("checkCase", () => {
       "[{hold_notes: true, after: {node: chat, model_call: 1}}]",
       "[{release_notes: 1}]",
       "[{release_notes: true, inbox: m}]",
+      "[{interrupt: m, cancel_background: false}]",
+      "[{interrupt: m, cancel_background: m}]",
+      "[{interrupt: m, cancel_background: true, standing: false}]",
+      "[{cancel_background: true}]",
+      "[{cancel_background: m, handles: [a]}]",
+      "[{cancel_background: m, after: {node: chat, model_call: 1}}]",
     ].map((items) => [`${RUN}host: {sends: ${items}}`, SENDS]),
     [`${RUN}host: {sends: [{release: r/n, after: {tool_call: 1}}]}`, "`host.sends[0].after.node` must be a node id"],
     [`${RUN}host: {sends: [{release: r/n, after: {node: chat, gate_call: 0}}]}`, COUNTS],

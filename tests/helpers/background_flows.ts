@@ -301,10 +301,18 @@ export interface FakeBackground extends NodeBackground {
  * `options.holds` is false, and labels claimed by a real owner over a run whose settled calls
  * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
  * checked against `options.labels`. It keeps each call it adopts, which joins the open calls, as its
- * yield joins a run's.
+ * yield joins a run's. An interrupt cancelled an inbox's calls at the seq `options.cancels` holds
+ * for it, which a test may set as the run goes.
  */
 export function fakeBackground(
-  options: { owner?: string; holds?: boolean; labels?: BackgroundLabels; used?: readonly string[]; open?: readonly string[] } = {},
+  options: {
+    owner?: string;
+    holds?: boolean;
+    labels?: BackgroundLabels;
+    used?: readonly string[];
+    open?: readonly string[];
+    cancels?: Map<string, number>;
+  } = {},
 ): FakeBackground {
   const adopted: AdoptedCall[] = [];
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
@@ -314,7 +322,7 @@ export function fakeBackground(
   const run = new BackgroundState();
   // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
   const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`, yieldSeq = 0) => {
-    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const, notes: 0, sent: [], owed: [], endSent: null };
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const, why: null, notes: 0, sent: [], owed: [], endSent: null };
     const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 0 } as const;
     run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
   };
@@ -329,6 +337,7 @@ export function fakeBackground(
     openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
     labels,
     holdsMessages: () => options.holds ?? true,
+    cancelledSince: (inbox, seq) => (options.cancels?.get(inbox) ?? -1) > seq,
     adopt: (call) => {
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);

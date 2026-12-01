@@ -88,10 +88,12 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, settleAtEnd, yieldFacts } from "./background.ts";
+import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, openOnInbox, settleAtEnd, yieldFacts } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
+  type BackgroundCancelBy,
+  BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
   canonicalSeed,
@@ -866,6 +868,12 @@ interface BackgroundSettledDelta {
   readonly handle: string;
 }
 
+/** Cancelling background calls; the background fold applies it. */
+interface BackgroundCancelledDelta {
+  readonly kind: "backgroundCancelled";
+  readonly handles: readonly string[];
+}
+
 /** Interrupting steer-inbox readers; the waits fold applies it. `closedCalls` are the host calls it closes. */
 interface InterruptedDelta {
   readonly kind: "interrupted";
@@ -911,7 +919,8 @@ interface FrontierPlan extends PlanAnchors {
     | InboxClosedDelta
     | InboxWithdrawnDelta
     | InterruptedDelta
-    | BackgroundSettledDelta;
+    | BackgroundSettledDelta
+    | BackgroundCancelledDelta;
 }
 
 /** The touched coordinates of one successful output commit. */
@@ -1517,6 +1526,52 @@ function settleRefusal(state: RunState, record: BackgroundSettledRecord): { reas
 }
 
 /**
+ * Prepare the cancel of background calls of the top-level inbox `inbox`, or of any inbox for a host
+ * stop (`inbox` null): those `handles` names, else every one open. A named call that already
+ * settled is left out, so a cancel made again appends nothing.
+ *
+ * @returns The canonical `BackgroundCancelledRecord` and its plan, with no observers; `null` when
+ *   none of the calls is open.
+ * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
+ *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no such
+ *   inbox; `unknown_call` when a named handle is no call of the inbox.
+ */
+export function prepareBackgroundCancelled(
+  state: RunState,
+  cancel: { inbox: string | null; handles: readonly string[] | null; why: BackgroundCancelBy; by?: Author | null },
+): PreparedTransition | null {
+  if (!isExactly(state, RunState)) throw new YianTypeError("prepareBackgroundCancelled expects a RunState");
+  requireDeliverable(state);
+  const { inbox, handles, why, by = null } = cancel;
+  if (inbox !== null) requireDeclaredInbox(state, inbox);
+  const calls = [...state.background.calls.values()].filter((call) => inbox === null || call.inbox === inbox);
+  for (const handle of handles ?? []) {
+    if (!calls.some((call) => call.handle === handle)) {
+      const of = inbox === null ? "" : ` of inbox ${reprText(inbox)}`;
+      throw new DeliveryRefused("unknown_call", `the run has no background call ${reprText(handle)}${of}`);
+    }
+  }
+  const open = calls.filter((call) => call.state === "open" && (handles === null || handles.includes(call.handle)));
+  if (open.length === 0) return null;
+  const sorted = open.map((call) => call.handle).sort(compareCodeUnits);
+  return prepareRecord(state, new BackgroundCancelledRecord({ inbox, handles: sorted, by, why }));
+}
+
+/** Why the run refuses `record`: a handle it names is no open call of its inbox; `null` when it doesn't. */
+function cancelRefusal(state: RunState, record: BackgroundCancelledRecord): string | null {
+  if (record.inbox !== null && inboxElementType(state, record.inbox) === null) return `the run has no inbox ${reprText(record.inbox)}`;
+  for (const handle of record.handles) {
+    const call = state.background.calls.get(handle);
+    if (call === undefined || (record.inbox !== null && call.inbox !== record.inbox)) {
+      // A stop's names no inbox: it cancels the run's calls, of any.
+      return `the run has no background call ${reprText(handle)}${record.inbox === null ? "" : ` of inbox ${reprText(record.inbox)}`}`;
+    }
+    if (call.state !== "open") return `background call ${reprText(handle)} already settled`;
+  }
+  return null;
+}
+
+/**
  * Prepare a host's withdraw of the unread sends of the top-level inbox `inbox` (`withdrawnSends`):
  * its unread sends and those assigned to a take whose node hasn't woken, every one or only those
  * `events` names, and every sender's or, with `by`, only those `by` made. A take that loses its
@@ -1667,7 +1722,10 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
  * `standing` false the record leaves no Stop: it cuts only the readers it names, and with none to
  * name nothing is recorded. The record closes the named nodes' open calls, and a waiting node's
  * released calls (`interrupted`, `interruptedCalls`); a closed inbox can still be interrupted,
- * since a reply may still run on what it already read.
+ * since a reply may still run on what it already read. With `cancelBackground` it also cancels
+ * the inbox's background calls; when it would record nothing, a `background_cancelled` by the
+ * interrupt cancels them instead, if any is open or a reader is in flight, whose replies may
+ * still be moving calls.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1678,11 +1736,13 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
  * @param by Who makes the Stop, recorded with it, and copied by the record the run applies for
  *   it; `null` for none.
  * @param standing Whether the Stop stands for a reader that opens the inbox later.
+ * @param cancelBackground Whether it also cancels the inbox's background calls.
  * @returns The canonical `InterruptedRecord`, its plan and a `CallClosed {reason: "interrupted"}`
  *   per open host call of the named nodes; `null` when the run waits for the inbox's next message
  *   (a take of it waits with nothing unread and no reader is open), when it is already stopping
  *   (a Stop on the inbox stands, or every current reader holds or has honored an interrupt), or,
- *   with `standing` false, when it would name no reader.
+ *   with `standing` false, when it would name no reader. With `cancelBackground`, a
+ *   `background_cancelled` in place of `null`, as above.
  * @throws TypeError when an argument has the wrong type.
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
  *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no
@@ -1695,6 +1755,7 @@ export function prepareInterrupt(
   running: readonly string[] | null = null,
   by: Author | null = null,
   standing = true,
+  cancelBackground = false,
 ): PreparedTransition | null {
   if (!isExactly(state, RunState)) throw new YianTypeError("prepareInterrupt expects a RunState");
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
@@ -1702,8 +1763,29 @@ export function prepareInterrupt(
     throw new YianTypeError("running must be null or an array of node ids");
   }
   if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
+  const named = interruptNames(state, inbox, running, standing);
+  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing, cancelBackground }));
+  if (!cancelBackground) return null;
+  const open = openOnInbox(state.background, inbox).map((call) => call.handle).sort(compareCodeUnits);
+  // A reader still in flight may be moving calls of a reply an earlier interrupt cut: the record cancels them at their yield.
+  if (open.length === 0 && runningReaders(state, running).length === 0) return null;
+  return prepareRecord(state, new BackgroundCancelledRecord({ inbox, handles: open, by, why: "interrupt" }));
+}
+
+/** The in-flight readers of a steer inbox: `running` live, else every in-flight node that reads one. */
+function runningReaders(state: RunState, running: readonly string[] | null): readonly string[] {
+  return running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
+}
+
+/**
+ * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), or `null` when it records
+ * nothing: the run waits for the inbox's next message, is already stopping, or, with `standing`
+ * false, it would name no reader.
+ */
+function interruptNames(state: RunState, inbox: string, running: readonly string[] | null, standing: boolean): readonly string[] | null {
   const w = state.waits;
   // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
   const readersOpen = running === null ? state.inFlight.size > 0 : running.length > 0;
@@ -1714,17 +1796,17 @@ export function prepareInterrupt(
   // as a current reader, but none is named. Only an interrupt of this inbox makes one stopping
   // (a crashed reader of it still holding its interrupt); one of another inbox leaves it a
   // possible reader of this one.
-  const runningReaders = running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
+  const reading = runningReaders(state, running);
   const stopping = (nodeId: string): boolean =>
     w._interruptInboxes.get(nodeId) === inbox &&
-    (w.interrupts.has(nodeId) || (runningReaders.includes(nodeId) && w._honored.has(nodeId)));
+    (w.interrupts.has(nodeId) || (reading.includes(nodeId) && w._honored.has(nodeId)));
   const waiting = waitingReaders(state, inbox);
-  const readers = [...runningReaders, ...waiting];
+  const readers = [...reading, ...waiting];
   if (readers.length > 0 && readers.every(stopping)) return null;
   const named = (running === null ? waiting : readers).filter((nodeId) => !stopping(nodeId));
   // Without a standing Stop an interrupt naming no one would change nothing.
   if (!standing && named.length === 0) return null;
-  return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing }));
+  return named;
 }
 
 /**
@@ -2451,6 +2533,7 @@ const FRONTIER_RECORDS = [
   InboxWithdrawnRecord,
   InterruptedRecord,
   BackgroundSettledRecord,
+  BackgroundCancelledRecord,
 ] as const;
 
 /**
@@ -2582,6 +2665,10 @@ export function prepareRecord(
     const refused = settleRefusal(state, canonical);
     if (refused !== null) throw new YianRangeError(refused.message);
     delta = { kind: "backgroundSettled", handle: canonical.handle };
+  } else if (isExactly(canonical, BackgroundCancelledRecord)) {
+    const refused = cancelRefusal(state, canonical);
+    if (refused !== null) throw new YianRangeError(refused);
+    delta = { kind: "backgroundCancelled", handles: canonical.handles };
   } else if (isExactly(canonical, InboxClosedRecord)) {
     validateInboxClosed(state, canonical);
     delta = { kind: "inboxClosed", inbox: canonical.inbox };
@@ -2636,6 +2723,7 @@ function frontierObservers(record: RunRecord, delta: FrontierPlan["delta"]): Run
     case "inboxClosed":
     case "withdrawn":
     case "backgroundSettled":
+    case "backgroundCancelled":
       return [];
   }
 }
@@ -3581,6 +3669,8 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     if (!sameItems(delta.nodeIds, record.nodes)) throw new YianRangeError("frontier interrupt delta disagrees with its record");
   } else if (isExactly(record, BackgroundSettledRecord) && delta.kind === "backgroundSettled") {
     if (delta.handle !== record.handle) throw new YianRangeError("frontier settle delta disagrees with its record");
+  } else if (isExactly(record, BackgroundCancelledRecord) && delta.kind === "backgroundCancelled") {
+    if (!sameItems(delta.handles, record.handles)) throw new YianRangeError("frontier cancel delta disagrees with its record");
   } else {
     throw new YianTypeError("frontier record and prevalidated delta disagree");
   }
@@ -3655,6 +3745,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     case "runWaiting":
     case "inboxClosed":
     case "backgroundSettled":
+    case "backgroundCancelled":
       break;
   }
   state.nextSequence = prepared.expectedSequence + 1;

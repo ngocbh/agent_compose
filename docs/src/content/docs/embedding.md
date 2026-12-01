@@ -12,7 +12,7 @@ runs on disk, move messages and answers into them, and watch what they do. Insta
 | Import | What it's for |
 |---|---|
 | `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`; `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
-| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, `holdNotes` and its `NoteHold`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
+| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, `holdNotes` and its `NoteHold`, `cancelBackground` and its `CancelBackgroundOptions`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
 | `@ngocbh/yian/tools` | Tools without the run API: `registerTool`, `registeredTools`, `invokeTool`, `mcpServer` and the `Mcp*` errors, `pending`, `isPending`, the ask handler types `AskHandler` and `AskRequest`, and the `beforeToolCall` types |
 | `@ngocbh/yian/skills` | `loadSkills`, `loadSkillDir`, `defaultSkillRoots`, `Skill`, `SkillError` |
 | `@ngocbh/yian/platform` | yian's file lock and SQLite wrapper, for hosts that lock files the same way: `lockFile`, `waitForLock`, `isLocked`, `FileLockError`, `openSqlite`, `sqliteErrorCode`; and `syncFolder`, which makes a folder's new entries durable |
@@ -441,6 +441,13 @@ const stopped = await interrupt(log, "notes"); // { seq, nodes, calls, released 
 const closed = await cancel(log);              // the open host calls it closed
 ```
 
+```ts check=fragment
+import { cancelBackground } from "@ngocbh/yian/run";
+
+const pressed = await interrupt(log, "notes", { cancelBackground: true }); // { ..., cancelled }
+const { seq, handles } = await cancelBackground(log, "notes", { handles: [handle] });
+```
+
 `interrupt` stops the agents whose `steer_inbox:` is that inbox (see
 [Agents](/agents/#steering-and-interrupts)). Each one's reply is cut: an `Optional(...)` output
 succeeds with `null`, any other fails with `agent.interrupted`. A later `complete` of the open
@@ -458,12 +465,25 @@ process isn't running the run, only waiting agents count: an agent a crash or a 
 isn't stopped when the run resumes. Use it when others share the inbox: otherwise a turn that has
 already taken another sender's message could be stopped before it answers.
 
+`interrupt(log, inbox, {cancelBackground: true})` also cancels the agents'
+[background calls](/agents/#background-calls) on the inbox, in the same record
+(`cancel_background`), and lists them in `cancelled`. A call one of their replies is still moving
+then is cancelled as it moves. When the interrupt alone would append nothing (the agent waits at its
+take, or is already stopping), one `background_cancelled` cancels them instead, if one is open or an
+agent reading the inbox is still running. `cancelBackground(log, inbox, {handles?})` cancels the
+named calls, or every open one, without an interrupt, and returns the seq (`null` when none was
+open) and the handles it cancelled; a handle of no call of the inbox is refused `unknown_call`. A
+cancelled call settles `cancelled`, the process that runs it aborts it, and no note follows. Either
+works from any process, so it also settles the calls of a process that exited. A host whose Esc may
+land while notes are queued passes `standing: false`, so the Stop can't swallow one.
+
 `cancel` ends the run with no output, and closes its open calls. If your process
 is running the run, its running nodes are stopped at once. Otherwise `cancel` reads only the
 log's records, so it ends a run whose flow no longer loads (a CODE file it ran is gone) and
 needs no `flow`; a log that ends inside its run start is refused with `not_started`. To stop a
 run you may want to resume, abort its `signal` instead: the run records a stop, rejects with the
-signal's reason, and `advance` runs the stopped nodes again.
+signal's reason, and `advance` runs the stopped nodes again. A stop also ends the run's background
+calls: one `background_cancelled` records it before the run lets go of its log.
 
 ## Gate tool calls
 
@@ -932,8 +952,10 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   far. The move waits for the answer up to `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) on the run's
   clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
   never the call. Once moved, its
-  `ctx.signal` is its own, aborted with a `BackgroundCancelled` (`why: "run_end"`) when its run
-  ends in this process or is cancelled from it; a run another process ends doesn't stop it. Its
+  `ctx.signal` is its own, aborted with a `BackgroundCancelled` when this process sees a record
+  cancel it (`why`: `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
+  limit; a cancel or a run's end made by another process stops it when this process next advances
+  the run. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
   texts: `reply` is the result when the call ends in its window, `note` the end note's text once
   it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the

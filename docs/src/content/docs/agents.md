@@ -622,10 +622,20 @@ background**:
   `refused`: a `background_settled` record keeps its result, and `onNote` hears of it. Any reason
   but a closed inbox is warned of too. (A note refused because the run ended, or the call settled
   some other way, is dropped.)
-- The run's end (success, failure or cancel) settles the calls still running `cancelled`, and no
-  note follows. So a flow whose answer ends the run gains nothing from `background_tools`. A call
-  this process runs is stopped when its run ends here, or by a `cancel` made here. One whose run
-  another process ended runs to its own end, and its note is dropped.
+- A call runs at most its **time limit** from its start: its tool's `timeLimit`, else
+  `YIAN_BACKGROUND_TIME_LIMIT_SECONDS` (30 minutes); `timeLimit: null`, or a setting of -1, sets
+  none. Past it, yian stops the call and sends its end note at once, `… ended after 1800 s:
+  timed_out.` then `It was stopped at its time limit (30m).`; a value it gives later is dropped. A
+  call a crash cut off before it moved, sent again, starts its limit over.
+- The host can cancel calls with `cancelBackground` or an interrupt that cancels them (see
+  [Interrupt and cancel](/embedding/#interrupt-and-cancel)): they settle `cancelled`, and no note
+  follows. A call that interrupt's reply was still moving is cancelled as it moves: the model reads
+  `Cancelled by the interrupt after 3 s.`
+- The run's end (success, failure or cancel) and a host stop settle the calls still running
+  `cancelled`, and no note follows. So a flow whose answer ends the run gains nothing from
+  `background_tools`. A call this process runs is stopped when such a record lands here. One that
+  another process cancelled, or whose run it ended, is stopped when this process next advances the
+  run; until then it runs on, to its own end or time limit at most, and its note is dropped.
 - A moved call runs beside the model's later calls, even for a tool whose calls never run together:
   such a tool must order its own work.
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
@@ -634,7 +644,8 @@ background**:
   another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
   and it counts toward the cap. So does a call whose end note can't be sent at all (a disk error,
   say), which is only warned of. A note a [hold](/embedding/#hold-background-notes) withheld stays
-  owed, and no later process sends it.
+  owed, and no later process sends it. `cancelBackground` settles the calls a process left open,
+  and a cancelled call's owed notes are never sent.
 
 ## Skills
 

@@ -1,0 +1,142 @@
+# `build` declares `background: {wait: 0, time_limit: 0.1}` and its call never ends on its own, so
+# it moves to the background at once and the agent answers "started". A tenth of a second after the
+# call started, on the owner's own timers, never the run's clock, its time limit passes: this process
+# aborts it and sends its end note at once, `timed_out`, which gives the limit as its time. The note
+# starts the second turn. The stub is resumable, so the crash sweep's cut before the yield sends the
+# call again, which moves again.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    loop:
+      kind: loop
+      input:
+        m: ${input.m}
+        said: !Optional(str) null
+      times: 2
+      nodes:
+        heard: {kind: call, call: take, input: {from: "${input.m}", take: all}}
+        chat:
+          kind: agent
+          input: {got: "${heard.output.events}"}
+          prompt: "heard ${got}"
+          tools: [build]
+          steer_inbox: ${input.m}
+          background_tools: true
+          output: !Optional(str)
+      output:
+        said: ${chat.output}
+  output: ${loop.output.said}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      resumable: true
+      background: {wait: 0, time_limit: 0.1}
+      parameters: {type: object, properties: {}}
+      results:
+      - {return: built, ends: never}
+  sends:
+  - inbox: m
+    event: {role: user, parts: [{type: text, text: go}]}
+  models:
+    "loop#0/chat":
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: started}]}
+    "loop#1/chat":
+      agent:
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: it timed out}]}
+expect:
+  output: {status: succeeded, output: it timed out}
+  trace:
+    [
+      [run_started, null, {effective_llm_by_static_path: {loop/chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}],
+      [pool_commit, __start__, {key: system.now}],
+      [pool_commit, __start__, {key: system.run_id, value: r1}],
+      [pool_commit, __start__, {key: system.today}],
+      [pool_commit, __start__, {value: {}}],
+      [node_started, __start__],
+      [pool_commit, __start__, {value: {m: {inbox: m}}}],
+      [node_succeeded, __start__, {commit: 6}],
+      [node_started, loop],
+      [pool_commit, loop, {from: {__start__: 6}, key: loop#0/__start__}],
+      [node_expanded, loop, {prune_ids: []}],
+      [node_started, loop#0/__start__],
+      [node_succeeded, loop#0/__start__, {commit: 9}],
+      [node_started, loop#0/heard],
+      [node_waiting, loop#0/heard, {call_ids: [r1/loop#0/heard], waits: [{call_id: r1/loop#0/heard, inbox: m, mode: all, tool: take}]}],
+      [run_waiting, null, {node_ids: [loop#0/heard]}],
+      [pool_commit, __start__, {key: __start__.m, value: {parts: [{text: go, type: text}], role: user}}],
+      [node_woken, loop#0/heard],
+      [pool_commit, loop#0/heard, {closed: false, events: [16], inbox: m}],
+      [node_succeeded, loop#0/heard, {commit: 18}],
+      [node_started, loop#0/chat],
+      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 2c7d1eb301d1f3126f32560857ce128c8bd0b0fe7fe0a2d6a1217b0c759f8150, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [node_step, loop#0/chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: 2f18d49665e863620867baeeea83a0e3c6f1c1922b6291e902df80925712b848, response_id: null, usage: null}}],
+      [pool_commit, loop#0/chat, {value: started}],
+      [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [21, 22, 23]}],
+      [node_succeeded, loop#0/chat, {commit: 24, messages: 25}],
+      [node_started, loop#0/__end__],
+      [pool_commit, loop#0/__end__, {from: {loop#0/chat: 24}}],
+      [node_succeeded, loop#0/__end__, {commit: 28}],
+      [node_started, loop~1],
+      [pool_commit, loop~1, {from: {loop#0/__end__: 28}, key: loop#1/__start__}],
+      [node_expanded, loop~1, {prune_ids: [loop#0/__end__, loop#0/__start__, loop#0/chat, loop#0/heard, loop~1]}],
+      [node_started, loop#1/__start__],
+      [node_succeeded, loop#1/__start__, {commit: 31}],
+      [node_started, loop#1/heard],
+      [node_waiting, loop#1/heard, {call_ids: [r1/loop#1/heard], waits: [{call_id: r1/loop#1/heard, inbox: m, mode: all, tool: take}]}],
+      [run_waiting, null, {node_ids: [loop#1/heard]}],
+      [
+          pool_commit,
+          __start__,
+          {
+              background: {handle: r1/loop#0/chat/1/0, outcome: timed_out, result: It was stopped at its time limit (0.1s).},
+              by: {kind: tool, name: build, node: loop#0/chat, run: r1},
+              key: __start__.m,
+              value:
+                {
+                  author: build 1,
+                  parts:
+                    [
+                      {
+                          text: 'build 1 (handle `r1/loop#0/chat/1/0`) ended after 0 s: timed_out.
+
+
+                            It was stopped at its time limit (0.1s).',
+                          type: text
+                        }
+                    ],
+                  role: user
+                }
+            }
+        ],
+      [node_woken, loop#1/heard],
+      [pool_commit, loop#1/heard, {closed: false, events: [38], inbox: m}],
+      [node_succeeded, loop#1/heard, {commit: 40}],
+      [node_started, loop#1/chat],
+      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: it timed out, type: text}], role: assistant}, purpose: chat, request_sha256: 3a1cc9c71c87559d161314dcad13decaaa73197ffe07ac2f96a2b17f8c1c97f3, response_id: null, usage: null}}],
+      [pool_commit, loop#1/chat, {value: it timed out}],
+      [pool_commit, loop#1/chat, {key: loop#1/chat.new_messages, steps: [43]}],
+      [node_succeeded, loop#1/chat, {commit: 44, messages: 45}],
+      [node_started, loop#1/__end__],
+      [pool_commit, loop#1/__end__, {from: {loop#1/chat: 44}}],
+      [node_succeeded, loop#1/__end__, {commit: 48}],
+      [node_started, loop~2],
+      [pool_commit, loop~2, {from: {loop#1/__end__: 48}, key: loop}],
+      [node_succeeded, loop~2, {commit: 51}],
+      [node_started, __end__],
+      [pool_commit, __end__, {value: it timed out}],
+      [node_succeeded, __end__, {commit: 54}]
+    ]

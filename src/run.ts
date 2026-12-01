@@ -140,7 +140,7 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
+import { type BackgroundDelivery, type BackgroundOutcome, cancelledSince, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
 import {
   BackgroundOwners,
   type DeliverResult,
@@ -154,6 +154,7 @@ import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
 import { bindStarted } from "./runtime/eval_node.ts";
 import {
+  BackgroundCancelledRecord,
   decodeRecord,
   encodeRecord,
   isRunLogLocked,
@@ -207,6 +208,7 @@ import {
   DeliveryRefused,
   inboxHoldsMessages,
   PreparedTransition,
+  prepareBackgroundCancelled,
   prepareRunResumed,
   prepareRunStarted,
   requireWorkerCount,
@@ -637,6 +639,7 @@ function segmentBackground(
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
+    cancelledSince: (inbox, seq) => cancelledSince(state.background, inbox, seq),
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
@@ -2029,6 +2032,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     let memories: RunMemories | null = null;
     let primary: { error: unknown } | null = null;
     let keep: () => IdleRun | null = () => null;
+    // The run's state while the segment is set up, before its engine runs.
+    let settingUp: RunState | null = null;
     try {
       authority = openLog(locator, clock, runHold.idle);
       const opened = authority;
@@ -2040,6 +2045,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const kept = reusable(runHold.idle, authority, key, { hostFlow, credentials });
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
       const state = kept?.state ?? replayRunLog(flow, authority, credentials);
+      settingUp = state;
       // The caller's credentials, which the replay used, before a flow that sends no host key
       // drops them below: a later call passing the same ones then reuses the entry.
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
@@ -2053,8 +2059,11 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       } else if (apiKey !== null || headers !== null) {
         checkHostHeaderNames(state.effectiveLlmByStaticPath, headers, callTime);
       }
-      // A finished run opens no tools.
-      if (state.result !== null) return resultFromState(state, log, []);
+      // A finished run opens no tools. Another process may have ended it: the calls it ran here stop.
+      if (state.result !== null) {
+        BACKGROUND.ownerOf(key)?.sawState(state.background, state.waits);
+        return resultFromState(state, log, []);
+      }
       const gate = options.beforeToolCall ?? null;
       // Without the hook, a model-made call of a run the host checked would run unchecked.
       if (state.gated && gate === null) {
@@ -2130,6 +2139,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
       const delivery = { env, flow: hostFlow, ...credentials };
       const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
+      settingUp = null;
       const events = await driveSegment(state, appender, lead, {
         options,
         numWorkers,
@@ -2146,6 +2156,11 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       return resultFromState(state, log, events, reopened.drift, background?.owner);
     } catch (error) {
       primary = { error };
+      // A stop while the segment was set up (its servers, modules or memories opening) ends the
+      // run's background calls too; once its engine runs, the segment records that itself.
+      if (settingUp !== null && signal?.aborted === true && error === signal.reason) {
+        stopBackground(settingUp, authority!, BACKGROUND.ownerOf(key), error);
+      }
       throw error;
     } finally {
       // A segment that returned its result has every record in the log.
@@ -2436,12 +2451,11 @@ async function deliverTo(
     if (root !== null) checkCodeRoot(log, readStart(locator, null), root);
     const found = await liveOrHold(key, (engine) => {
       before(engine.state);
-      return engine.deliver(op);
+      const delivered = engine.deliver(op);
+      if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record, engine.state.background);
+      return delivered;
     });
-    if ("delivered" in found) {
-      if (found.delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(found.delivered.record);
-      return found.delivered;
-    }
+    if ("delivered" in found) return found.delivered;
     const runHold = found.hold;
     let authority: JsonlRunLog | null = null;
     let primary: { error: unknown } | null = null;
@@ -2458,7 +2472,8 @@ async function deliverTo(
       if (kept === null && fromRecords !== null) {
         const delivered = fromRecords(opened, by);
         appended = delivered.record !== null;
-        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record);
+        // Only a run's cancel delivers from the records alone.
+        if (delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(delivered.record, null);
         return delivered;
       }
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
@@ -2472,7 +2487,7 @@ async function deliverTo(
       if (!(prepared instanceof PreparedTransition)) return { seq: prepared.repeatOf, events: [], record: null };
       const events = commitPrepared(authority, state, prepared);
       appended = true;
-      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record);
+      BACKGROUND.ownerOf(key)?.sawRecord(prepared.record, state.background);
       return { seq: prepared.expectedSequence, events, record: prepared.record };
     } catch (error) {
       primary = { error };
@@ -2810,6 +2825,43 @@ export async function cancel(log: string, options: DeliveryOptions = {}): Promis
   return open;
 }
 
+/** The options of `cancelBackground`: `DeliveryOptions`, and the calls to cancel. */
+export interface CancelBackgroundOptions extends DeliveryOptions {
+  /** The handles of the calls to cancel, as `RunResult.background` lists them; `null` (the default) cancels every open one. */
+  handles?: readonly string[] | null;
+}
+
+/**
+ * Cancel background calls of the top-level inbox `inbox` of the run at `log`, without an
+ * interrupt: those `options.handles` names, else every open one. One `background_cancelled` record
+ * settles them `cancelled`, and the process that runs each aborts it with a `BackgroundCancelled`
+ * (`why: "host"`) once it sees the record; no note follows. A named call that already settled is
+ * left out, and nothing is appended when none is open. Delivered as `send` is, from any process,
+ * so it also settles the calls of a process that exited.
+ *
+ * @returns The record's seq (`null` when nothing was appended) and the handles it cancelled, sorted.
+ * @throws TypeError when `inbox` isn't a string, `options.handles` isn't a list of handles, or
+ *   `options.by` isn't an author or `null`.
+ * @throws RangeError when `options.handles` is empty, or a field of `options.by` is empty.
+ * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
+ *   result, `not_started`, `unknown_inbox`, or `unknown_call` when a handle is no call of `inbox`.
+ * @throws RunBusyError, RangeError, LoadError, DefaultsMismatchError and `ENOENT`, as `send`.
+ */
+export async function cancelBackground(
+  log: string,
+  inbox: string,
+  options: CancelBackgroundOptions = {},
+): Promise<{ readonly seq: number | null; readonly handles: readonly string[] }> {
+  if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
+  const handles = options.handles ?? null;
+  if (handles !== null && (!Array.isArray(handles) || !handles.every((handle) => typeof handle === "string"))) {
+    throw new YianTypeError("handles must be a list of call handles");
+  }
+  if (handles?.length === 0) throw new YianRangeError("handles must name at least one call");
+  const { seq, record } = await deliverTo(log, { kind: "background_cancel", inbox, handles, why: "host" }, options);
+  return { seq, handles: record instanceof BackgroundCancelledRecord ? [...record.handles] : [] };
+}
+
 /** What `interrupt` did. */
 export interface InterruptResult {
   /** The `interrupted` record's seq; `null` when nothing was appended. */
@@ -2823,6 +2875,8 @@ export interface InterruptResult {
   readonly calls: readonly PendingCall[];
   /** The ids of the waiting agents' released calls it closed before they ran. */
   readonly released: readonly string[];
+  /** With `cancelBackground`, the handles of the background calls it cancelled, sorted; absent otherwise. */
+  readonly cancelled?: readonly string[];
 }
 
 /** The options of `interrupt`: `DeliveryOptions`, and whether its Stop stands. */
@@ -2833,6 +2887,12 @@ export interface InterruptOptions extends DeliveryOptions {
    * nothing is appended, so a later turn, and a message another sender queued for it, go on.
    */
   standing?: boolean;
+  /**
+   * Whether it also cancels the agents' background calls on the inbox (default `false`): those open
+   * settle `cancelled` in the same record, and those a reply of theirs was moving are cancelled at
+   * their yield.
+   */
+  cancelBackground?: boolean;
 }
 
 /**
@@ -2855,6 +2915,9 @@ export interface InterruptOptions extends DeliveryOptions {
  * events report it. With `options.standing` false no Stop is remembered: only the agents reading
  * `inbox` now are cut, and nothing is appended when none is. Delivered as `send` is; offline only
  * waiting agents are named, and under a standing Stop a crashed run's agents stop when they reopen.
+ * With `options.cancelBackground` it also cancels the inbox's background calls, in the same record
+ * (`cancel_background`). When it would append nothing, a `background_cancelled` cancels them
+ * instead, if one is open or an agent reading the inbox is still running; else nothing is appended.
  *
  * @param log The run's JSONL log.
  * @param inbox The name of one of the flow's `Inbox(T)` inputs.
@@ -2862,7 +2925,8 @@ export interface InterruptOptions extends DeliveryOptions {
  * @returns The record's seq, the agents it named, and the open host calls and released calls it
  *   closed.
  * @throws TypeError when `inbox` isn't a string, `options.by` isn't an author or `null`,
- *   `options.standing` isn't a boolean, or `options.flow` isn't a `ComposedFlow` or `null`.
+ *   `options.standing` or `options.cancelBackground` isn't a boolean, or `options.flow` isn't a
+ *   `ComposedFlow` or `null`.
  * @throws RangeError when a field of `options.by` is empty.
  * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
  *   result, `not_started`, or `unknown_inbox`.
@@ -2870,18 +2934,25 @@ export interface InterruptOptions extends DeliveryOptions {
  */
 export async function interrupt(log: string, inbox: string, options: InterruptOptions = {}): Promise<InterruptResult> {
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
-  const standing = options.standing ?? true;
+  const { standing = true, cancelBackground = false } = options;
   if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   let open: readonly PendingCall[] = [];
   let released: string[] = [];
-  const { seq, events, record } = await deliverTo(log, { kind: "interrupt", inbox, standing }, options, (state) => {
+  let inBackground: string[] = [];
+  const op: DeliveryOp = { kind: "interrupt", inbox, standing, cancelBackground };
+  const { seq, events, record } = await deliverTo(log, op, options, (state) => {
     open = openHostCalls(state.waits, (call) => stateArguments(state, call));
     released = [...state.waits.calls.values()].filter((call) => call.state === "released").map((call) => call.callId);
+    inBackground = openOnInbox(state.background, inbox).map((call) => call.handle);
   });
   const closed = new Set(events.flatMap((event) => (event instanceof CallClosed ? [event.callId] : [])));
   const nodes = record instanceof InterruptedRecord ? [...record.nodes] : [];
   const calls = open.filter((call) => closed.has(call.callId));
-  return { seq, nodes, calls, released: released.filter((id) => closed.has(id)) };
+  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)) };
+  if (!cancelBackground) return result;
+  if (record instanceof BackgroundCancelledRecord) return { ...result, cancelled: [...record.handles] };
+  return { ...result, cancelled: record === null ? [] : inBackground.sort(compareCodeUnits) };
 }
 
 /** One open host call of a run, as `pendingCalls` lists it. */
@@ -5221,11 +5292,30 @@ async function driveSegment(
   parts.hold?.live(engine);
   try {
     events.push(...(await running));
+  } catch (error) {
+    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, parts.background?.owner, error);
+    throw error;
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
     parts.background?.owner.sawState(state.background, state.waits);
   }
   return events;
+}
+
+/**
+ * Record, after a host stop and while the segment still holds the log, that it ended the run's open
+ * background calls: one `background_cancelled{why: stop}`, after which `owner`, this process's
+ * owner of the log, aborts its own. A refused append is noted on `error`, and leaves the calls open.
+ */
+function stopBackground(state: RunState, appender: RunLog, owner: LogOwner | undefined, error: unknown): void {
+  try {
+    const prepared = prepareBackgroundCancelled(state, { inbox: null, handles: null, why: "stop" });
+    if (prepared === null) return;
+    commitPrepared(appender, state, prepared);
+    owner?.sawRecord(prepared.record, state.background);
+  } catch (refusal) {
+    noteCleanup(error, refusal, "recording the end of its background calls also raised");
+  }
 }
 
 /**

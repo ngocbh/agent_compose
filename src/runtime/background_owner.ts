@@ -5,12 +5,14 @@
  *
  * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
- * only on its own timers. It aborts a call the run's end cancelled.
+ * only on its own timers. It aborts a call a record cancelled (a cancel, or the run's end), and
+ * waits no longer for it.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), runtime/waits (`withdrawableEvents`), tools/background (label
- * rules, abort reasons), tools/gate (`isThenable`), typesys.
+ * runtime/background, runtime/background_notes (the notes' texts), runtime/engine (`DeliveryOp`),
+ * runtime/log (`BackgroundSend`, records), runtime/state (`DeliveryRefused`), runtime/waits
+ * (`withdrawableEvents`), tools/background (label rules, abort reasons), tools/gate (`isThenable`),
+ * typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -18,15 +20,28 @@ import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
-import { BackgroundCancelled, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
+import {
+  BackgroundCancelled,
+  type BackgroundCancelWhy,
+  type BackgroundLabels,
+  BackgroundTimedOut,
+  labelStem,
+  toolLabelRefusal,
+} from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
-import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
-import { codePointCount } from "../typesys/values.ts";
 import type { BackgroundState } from "./background.ts";
+import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
 import type { DeliveryOp } from "./engine.ts";
-import { type BackgroundSend, InboxWithdrawnRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
+import {
+  BackgroundCancelledRecord,
+  type BackgroundSend,
+  InboxWithdrawnRecord,
+  InterruptedRecord,
+  RunCancelledRecord,
+  type RunRecord,
+} from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 import { type WaitsState, withdrawableEvents } from "./waits.ts";
 
@@ -59,19 +74,6 @@ interface Sent {
  * @throws DeliveryRefused when the run refuses it; nothing was appended.
  */
 export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) => Promise<DeliverResult>;
-
-/** The run's recorded limits on a call's notes. */
-export interface NoteLimits {
-  /** `YIAN_BACKGROUND_NOTE_CHARS`: the most characters of a call's text the agent reads. */
-  readonly noteChars: number;
-  /** `YIAN_MAX_EVENT_BYTES`: the largest event the run's inboxes take. */
-  readonly maxEventBytes: number;
-  /** `YIAN_BACKGROUND_MAX_NOTES`: the most notes a call sends while it runs, besides its end note. */
-  readonly maxNotes: number;
-}
-
-/** The limits that cut a note's text. */
-type Cut = Pick<NoteLimits, "noteChars" | "maxEventBytes">;
 
 /** What `note()` answers once the call's end is out of its hands. */
 const ENDED = "the call has ended";
@@ -200,11 +202,22 @@ export class BackgroundOwners {
   }
 }
 
-/** A call an owner adopted: the notes it numbered, and whether its function returned. */
+/** A call an owner adopted: the notes it numbered, whether its function returned, and how its end stops being waited for. */
 interface LiveCall {
   readonly call: AdoptedCall;
   notes: number;
   over: boolean;
+  /** Resolves with `null` once a record cancelled the call, which then sends nothing, or with its end at its time limit. */
+  readonly stopped: PromiseWithResolvers<CallEnd | null>;
+  /** Aborted once the call is over, which clears its time limit's timer. */
+  readonly timer: AbortController;
+}
+
+/** Why `record` cancels background calls, or `null` when it cancels none. */
+function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
+  if (record instanceof RunCancelledRecord) return "run_end";
+  if (record instanceof BackgroundCancelledRecord) return record.why;
+  return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
 /** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
@@ -231,7 +244,7 @@ export class LogOwner {
   readonly #claims = new Set<string>();
   /** What this owner warned of once. */
   readonly #warned = new Set<string>();
-  /** The live calls the run's end cancelled, whose ends it would refuse. */
+  /** The live calls a record cancelled, whose ends the run would refuse. */
   readonly #cancelled = new Set<string>();
   /** The notes this owner sent that may be unread, by seq; read ones are dropped as the run is seen. */
   readonly #unread = new Map<number, Sent>();
@@ -270,9 +283,14 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live: LiveCall = { call, notes: 0, over: false };
+    const live: LiveCall = { call, notes: 0, over: false, stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
+    const { timeLimitS: limit, startedAt } = call;
+    // What is left of its limit by the run's clock, slept on the owner's own timers.
+    const left = limit === null ? null : startedAt + limit * 1000 - this.#segment.scheduler.now();
+    if (left !== null) this.#ports.timers.sleep(Math.max(0, left), live.timer.signal).then(() => this.#timeOut(live, limit!), () => {});
     const ending: Promise<void> = this.#end(live).finally(() => {
+      live.timer.abort();
       this.#live.delete(call.handle);
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
@@ -373,26 +391,34 @@ export class LogOwner {
 
   /**
    * Abort each call this owner still runs that `background` (the run's calls) settled `cancelled`,
-   * as the run's end does; its end then sends nothing. Forget the notes `waits` shows no longer
-   * withdrawable: read.
+   * as the run's end or a cancel made by another process does, with the reason the run recorded;
+   * its end then sends nothing. Forget the notes `waits` shows no longer withdrawable: read.
    */
   sawState(background: BackgroundState, waits: WaitsState): void {
     for (const { call } of this.#live.values()) {
-      if (background.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call);
+      const settled = background.calls.get(call.handle);
+      if (settled?.outcome === "cancelled") this.#cancel(call, settled.why ?? "run_end");
     }
     for (const [seq, { call }] of this.#unread) if (!withdrawableEvents(waits, call.inbox).includes(seq)) this.#unread.delete(seq);
   }
 
   /**
-   * Take in `record`, a host's delivery: a cancel aborts every call this owner still runs and
-   * forgets its notes. A withdraw that took notes of this owner's makes them owed when its `by` is
-   * a tool's, as a hold's is, and they go again at once unless a hold stands; any other `by` took
-   * them for good, which the host hears of as `taken`.
+   * Take in `record`, a delivery the run took, and `background`, the run's calls after it (`null`
+   * only for a run's cancel). A record that cancels calls (a `background_cancelled`, an interrupt
+   * that cancels them, or the run's cancel, which also forgets the notes) aborts each call this
+   * owner still runs that it settled `cancelled`, with the record's reason. A withdraw that took
+   * notes of this owner's makes them owed when its `by` is a tool's, as a hold's is, and they go
+   * again at once unless a hold stands; any other `by` took them for good, which the host hears of
+   * as `taken`.
    */
-  sawRecord(record: RunRecord): void {
-    if (record instanceof RunCancelledRecord) {
-      for (const { call } of this.#live.values()) this.#cancel(call);
-      this.#forget();
+  sawRecord(record: RunRecord, background: BackgroundState | null): void {
+    const why = cancelWhy(record);
+    if (why !== null) {
+      for (const { call } of this.#live.values()) {
+        if (why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call, why);
+      }
+      if (record instanceof RunCancelledRecord) this.#forget();
+      return;
     }
     if (!(record instanceof InboxWithdrawnRecord)) return;
     const owes = record.by?.kind === "tool";
@@ -413,11 +439,25 @@ export class LogOwner {
     this.#owed.clear();
   }
 
-  /** Abort `call`, which the run's end cancelled, once. */
-  #cancel(call: AdoptedCall): void {
+  /**
+   * Abort `call`, which a record cancelled as `why` says, once, and wait no longer for its end; forget
+   * the notes of it this owner owes or may withhold, since none follows a cancel.
+   */
+  #cancel(call: AdoptedCall, why: BackgroundCancelWhy): void {
     if (this.#cancelled.has(call.handle)) return;
     this.#cancelled.add(call.handle);
-    call.abort(new BackgroundCancelled("run_end"));
+    call.abort(new BackgroundCancelled(why));
+    this.#live.get(call.handle)?.stopped.resolve(null);
+    for (const notes of [this.#owed, this.#unread]) {
+      for (const [seq, sent] of notes) if (sent.call.handle === call.handle) notes.delete(seq);
+    }
+  }
+
+  /** Stop `live`, still running at its time limit of `seconds`: abort it, and end it as timed out. */
+  #timeOut(live: LiveCall, seconds: number): void {
+    if (live.over || this.#cancelled.has(live.call.handle)) return;
+    live.call.abort(new BackgroundTimedOut(seconds));
+    live.stopped.resolve(timedOutEnd(seconds));
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
@@ -431,11 +471,12 @@ export class LogOwner {
   }
 
   /**
-   * Wait for `call` to end, then send its end note; never rejects. A call the run's end cancelled
-   * sends none, and one that ends while notes are held settles `held`. A note the run refuses as
-   * `ended` or `settled` is dropped, since no one waits for it. Any other refusal settles the call
-   * `refused` with its result, warned of unless the inbox closed, so its handle never stays open;
-   * any other failure leaves it open, with a warning.
+   * Wait for `call` to end, or to reach its time limit, then send its end note; never rejects. A
+   * timed-out call's note gives its limit as its time, and its later value is dropped. A call a
+   * record cancelled sends none, and isn't waited for; one that ends while notes are held settles
+   * `held`. A note the run refuses as `ended` or `settled` is dropped, since no one waits for it.
+   * Any other refusal settles the call `refused` with its result, warned of unless the inbox
+   * closed, so its handle never stays open; any other failure leaves it open, with a warning.
    */
   async #end(live: LiveCall): Promise<void> {
     const { call } = live;
@@ -445,11 +486,13 @@ export class LogOwner {
     let note!: EndNote;
     let seq: number;
     try {
-      end = await call.ended;
+      const ended = await Promise.race([call.ended, live.stopped.promise]);
       live.over = true;
-      // The run would refuse it as ended, after a pointless open of its log.
-      if (this.#cancelled.has(call.handle)) return;
-      note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
+      // The run would refuse it, after a pointless open of its log.
+      if (ended === null || this.#cancelled.has(call.handle)) return;
+      end = ended;
+      const now = end.outcome === "timed_out" ? call.startedAt + call.timeLimitS! * 1000 : this.#segment.scheduler.now();
+      note = endNote(call, end, { ...this.#segment.limits, now });
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;
@@ -586,91 +629,4 @@ export class LogOwner {
       await this.#ports.timers.sleep(wait);
     }
   }
-}
-
-/** A call's end note: the text its agent reads, the message that carries it, and the result to record. */
-export interface EndNote {
-  readonly text: string;
-  /** A user message signed by the call's label, as an `Inbox(Message)` takes it. */
-  readonly message: { readonly role: "user"; readonly author: string; readonly parts: readonly [{ type: "text"; text: string }] };
-  /** The call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. */
-  readonly result: string;
-}
-
-/**
- * Return the end note of `call`, which ended as `end` at `limits.now` (the run's clock): a head
- * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
- * `limits.noteChars` characters (code points), then further until the message fits
- * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
- * `maxEventBytes`. A cut text ends with where it was cut. A lone surrogate in the text or the
- * result is replaced by U+FFFD.
- */
-export function endNote(
-  call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
-  end: CallEnd,
-  limits: Cut & { readonly now: number },
-): EndNote {
-  const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
-  const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
-  const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
-  const text = noteText(head, end.text, limits, message);
-  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
-  const result = fitted(end.result.toWellFormed(), Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
-  return { text, message: message(text), result };
-}
-
-/**
- * Return the message of a note `call` sends while it runs, cut as an end note is: a loud one is
- * signed by its label and names its handle; a quiet one is an action of the tool `background`,
- * whose summary is `text` and whose arguments name the call's handle and tool.
- */
-export function runningNote(call: Pick<AdoptedCall, "label" | "handle" | "tool">, text: string, quiet: boolean, limits: Cut): object {
-  if (!quiet) {
-    const message = (said: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text: said }] });
-    return message(noteText(`${call.label} (handle \`${call.handle}\`) is still running.\n\n`, text, limits, message));
-  }
-  const action = (summary: string) => ({
-    role: "user",
-    author: call.label,
-    parts: [{ type: "action", tool: "background", summary, arguments: { handle: call.handle, tool: call.tool } }],
-  });
-  return action(noteText("", text, limits, action));
-}
-
-/**
- * Return `head`, then `said` cut at `limits.noteChars` characters (code points) and further until
- * `message` of the text fits `limits.maxEventBytes`; a head that alone is over it is cut too. A cut
- * text ends with where it was cut. A lone surrogate in `said` is replaced by U+FFFD.
- */
-function noteText(head: string, said: string, limits: Cut, message: (text: string) => unknown): string {
-  const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
-  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
-  const whole = said.toWellFormed();
-  const body = fitted(whole, limits.noteChars, (cut) => fits(head + cut));
-  return fits(head + body) ? head + body : fitted(head + whole, Number.POSITIVE_INFINITY, fits);
-}
-
-/** `text` cut after its first `chars` characters (code points), with a line saying so. */
-function cutAt(text: string, chars: number): string {
-  let index = 0;
-  for (let count = 0; count < chars; count++) index += text.codePointAt(index)! > 0xffff ? 2 : 1;
-  return `${text.slice(0, index)}\n… cut at ${chars} characters`;
-}
-
-/**
- * Return `text` when it has at most `most` characters and `fits` holds for it; else the longest
- * `cutAt(text, k)`, `k` at most `most` and under its length, that fits, or `cutAt(text, 0)` when
- * none does.
- */
-function fitted(text: string, most: number, fits: (text: string) => boolean): string {
-  const chars = codePointCount(text);
-  if ((chars <= most && fits(text)) || chars === 0) return text;
-  // A cut of more characters is never shorter, so the cuts that fit are the first ones.
-  let [low, high] = [0, Math.min(most, chars - 1)];
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (fits(cutAt(text, mid))) low = mid;
-    else high = mid - 1;
-  }
-  return cutAt(text, low);
 }
