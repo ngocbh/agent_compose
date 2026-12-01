@@ -67,11 +67,12 @@ written as a tag (`output: !str`), or for a record as an untagged mapping of tag
 A flow file with `{{name}}` holes is a flow template ([Flow
 templates](https://yian.readthedocs.io/flows/#flow-templates)).
 
-- A hole is `{{name}}` (ASCII letters, digits and `_`). It goes anywhere a value goes, but never as
-  a key, in `id`/`name`/`version`, in `system:` or a node's `output:`, as a whole `nodes:`,
-  `input:` or node, or untagged as an input's or variable's whole value (`tone: !str {{tone}}`).
+- A hole is `{{name}}` (ASCII letters, digits and `_`, not starting with a digit). It goes
+  anywhere a value goes, but never as a key, in `id`/`name`/`version`, in `system:` or a node's
+  `output:` type, as a whole `nodes:`, `input:`, node or `defs:` entry, or untagged as an input's
+  or variable's whole value (`tone: !str {{tone}}`).
 - Quote text that starts with a hole or sits in `[...]` or `{...}`: `"{{company}} triage"`.
-- Any other `{{` is an error: write a literal `{{` as `{{"{{"}}`.
+- Any other `{{` is an error: write a literal `{{` as `{{"{{"}}` (`{{\"{{\"}}` in double quotes).
 - A flow template can't run until every hole is filled: loading one fails with
   `compose.flow_template`, naming its open holes.
 

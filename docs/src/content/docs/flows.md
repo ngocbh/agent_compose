@@ -293,8 +293,8 @@ defs:
 
 ## Flow templates
 
-A **flow template** is a flow file with `{{name}}` holes. It can't run until every hole is
-filled.
+A **flow template** is a flow file with `{{name}}` holes. It is refused until every hole is
+filled; fillings come later.
 
 ```yaml title="shared/sops/triage.yaml" check=template
 id: triage
@@ -317,12 +317,7 @@ output: ${triage.output}
 ```
 
 - A hole is `{{name}}`: ASCII letters, digits and `_`, not starting with a digit. Spaces may pad
-  the name.
-- A hole that is a value's whole text takes its fill as a value: text, a number, a map, a list
-  or null. `{{llm}}` and `"{{llm}}"` are the same hole.
-- A hole inside other text takes text or a number, spliced in.
-- Every place a name appears takes the same fill. A hole has no type and no default: a setting
-  the run may change stays an input.
+  the name. `{{llm}}` and `"{{llm}}"` are the same hole.
 - Loading a flow template fails with `compose.flow_template`, naming every open hole.
 - Text an `!include` or `!include(T)` reads is never read for holes.
 
@@ -334,17 +329,23 @@ A hole goes anywhere a value goes, except:
 | Not here | Why |
 |---|---|
 | A mapping key | A flow template's keys (node ids, input names) are fixed |
-| `id:`, `name:`, `version:` at the top | A filling sets its own |
-| The whole `nodes:`, `input:`, `uses:`, `defs:` or `typedefs:`; a node's whole `input:` or `variables:`; a whole node | They are mappings of names |
+| `id:`, `name:`, `version:` at the top | They are the flow's identity |
+| The whole `nodes:`, `input:`, `uses:`, `defs:` or `typedefs:`; a node's whole `input:` or `variables:`; a whole node or `defs:` entry | They are mappings of names |
 | `system:` | It decides where the file's `uses:` refs resolve |
 | An `input:` or `variables:` entry's whole value, untagged | Put it after a tag: `tone: !str {{tone}}` |
-| A node's `output:` | It is a type; fill a typedef: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}` |
+| A node's `output:`, unless the node holds an inline body (`nodes:`) | It is a type; name a typedef there and put the hole in the typedef: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}` |
 | A `<<:` merge source; a compact flow | They change the flow's shape |
-| With an anchor or a core tag | Repeat the hole instead |
+| With an anchor | Repeat the hole instead |
+| With a core tag (`!!str`) | Use a local tag: `!str {{x}}` |
 
-Any `{{` in a flow file is a hole or an error. Write a literal `{{` as `{{"{{"}}`, and GitHub
-Actions' `${{ secrets.TOKEN }}` as `$${{"{{"}} secrets.TOKEN }}`, or put such text in a file you
-`!include`.
+A `defs:` entry without `nodes:` counts as a node: its `output:` is a type, and its `input:` and
+`variables:` entries take a hole after a tag.
+
+Any `{{` in a flow file is a hole or an error. Write a literal `{{` as `{{"{{"}}`, or as
+`{{\"{{\"}}` inside a double-quoted string. GitHub Actions' `${{ secrets.TOKEN }}` is
+`$${{"{{"}} secrets.TOKEN }}` in a text template (a prompt, a binding, the flow's `output:`,
+`llm_config`), where `$$` reads as `$`, and `${{"{{"}} secrets.TOKEN }}` elsewhere (`code:`,
+`description:`, a default, `env`). Or put such text in a file you `!include`.
 
 ## Dependencies and ordering
 
