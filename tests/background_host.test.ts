@@ -553,7 +553,7 @@ output: \${chat.output}
   build.finish("exit 0");
   await until(() => settled(log, "r/chat/1/0"));
   expect(sendsOf(log).at(-1)).toMatchObject({ by: { kind: "tool", name: "build", run: "r", node: "chat" } });
-  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters" }] });
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters; background_wait returns all of it" }] });
 });
 
 test.each(["a new listener", "null"] as const)("an advance that can't move the run still takes its onNote (%s)", async (second) => {
@@ -646,7 +646,7 @@ test("two agents on one steer inbox share its calls and its cap", async () => {
   );
   const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_OPEN: "1" }) };
   const { log } = await chat(TWO_AGENTS_ONE_INBOX, options, "go");
-  expect(resultText(stepsOf(log, "b"), "c1")).toBe("At most 1 background call may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(stepsOf(log, "b"), "c1")).toBe("1 background call is open: wait on one with background_wait, or stop one with background_cancel.");
   expect(backgroundOfLog(log).map((call) => [call.node, call.inbox, call.state])).toEqual([["a", "m", "open"]]);
   expect(build.calls).toHaveLength(1);
 });
@@ -691,7 +691,7 @@ test("the cap counts another reply's calls as they stood at the reply, so a resu
   await until(() => build.calls.length === 2);
   build.finish("A done"); // its note steers turn 2's first call, which moves
   await running;
-  const refusal = "At most 2 background calls may be open at once; wait for a note saying one ended before you start another.";
+  const refusal = "2 background calls are open: wait on one with background_wait, or stop one with background_cancel.";
   expect(resultText(stepsOf(log, "loop#1/chat"), "c2")).toBe(refusal);
   // Cut after the first call's yield, before the refusal: a resume checks the second call again.
   const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "");

@@ -19,6 +19,8 @@ import { current } from "../../defaults.ts";
 import { type Scheduler, warn } from "../../platform.ts";
 import type { ToolSpec } from "../../llm/messages.ts";
 import {
+  BACKGROUND_CANCEL,
+  BACKGROUND_WAIT,
   BackgroundCancelled,
   builtinSpecs,
   isBackgroundEnd,
@@ -162,13 +164,13 @@ export function windowPlan(
 
 /**
  * Return what the model reads for a call in background mode checked with `open` calls open, which
- * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused; `null` under the cap.
+ * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused: it points to the built-ins; `null` under the cap.
  */
 export function capRefusal(open: number): string | null {
   const most = current().backgroundMaxOpen;
   if (open < most) return null;
-  const calls = most === 1 ? "call" : "calls";
-  return `At most ${most} background ${calls} may be open at once; wait for a note saying one ended before you start another.`;
+  const calls = most === 1 ? "call is" : "calls are";
+  return `${most} background ${calls} open: wait on one with ${BACKGROUND_WAIT}, or stop one with ${BACKGROUND_CANCEL}.`;
 }
 
 /**

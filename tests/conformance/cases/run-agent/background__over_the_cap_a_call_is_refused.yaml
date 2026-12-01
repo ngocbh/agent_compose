@@ -1,7 +1,7 @@
 # With `YIAN_BACKGROUND_MAX_OPEN` at 1, one reply calls `build` twice; the tool declares
 # `background: {wait: 0}` and is safe beside itself, so both calls are checked before either
 # starts. The first is in background mode, and open from its check, so the second is refused
-# before the gate, with a text that gives the limit; its tool never runs, and its refusal is
+# before the gate, with a text that points to the built-ins; its tool never runs, and its refusal is
 # written before the first starts. The first moves, and its end note starts the second turn.
 kind: run
 flow: |
@@ -83,9 +83,9 @@ expect:
       [node_succeeded, loop#0/heard, {commit: 18}],
       [node_started, loop#0/chat],
       [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {target: a}, id: c1, name: build, type: tool_call}, {arguments: {target: b}, id: c2, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 86e1aecb647c1c48a32e961c01438defb8331b89e200a210b8650a4bcc094b89, response_id: null, usage: null}}],
-      [node_step, loop#0/chat, {n: 2, step: {call_id: c2, is_error: true, kind: tool_result, output: At most 1 background call may be open at once; wait for a note saying one ended before you start another., closed: refused}}],
+      [node_step, loop#0/chat, {n: 2, step: {call_id: c2, is_error: true, kind: tool_result, output: '1 background call is open: wait on one with background_wait, or stop one with background_cancel.', closed: refused}}],
       [node_step, loop#0/chat, {n: 3, step: {call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it.", background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}}}],
-      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started one, type: text}], role: assistant}, purpose: chat, request_sha256: c5f3a2a71cb102d82dd4ce409d2c36528fc7a92f627485548640b2b3b10fd183, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started one, type: text}], role: assistant}, purpose: chat, request_sha256: 68f79758fb595c292a45513792163768e87436d9cbcb8b03fb0f6f95a886d4c1, response_id: null, usage: null}}],
       [pool_commit, loop#0/chat, {value: started one}],
       [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [21, 22, 23, 24]}],
       [node_succeeded, loop#0/chat, {commit: 25, messages: 26}],

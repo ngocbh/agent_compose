@@ -15,7 +15,7 @@ import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
-import { windowed } from "../../src/nodes/agent/background.ts";
+import { capRefusal, windowed } from "../../src/nodes/agent/background.ts";
 import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
 import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
@@ -569,7 +569,7 @@ test("a call in background mode that rejects with an abort as it moves fails: no
   expect([run.failed, (run.error as Error).name, yieldOf(run.steps, "c1")]).toEqual([true, "AbortError", undefined]);
 });
 
-test("over the cap a background-mode call is refused before the gate, with a text that names no built-in", async () => {
+test("over the cap a background-mode call is refused before the gate, with a text that points to the built-ins", async () => {
   install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 2 });
   const gated: string[] = [];
   const beforeToolCall = (call: GatedCall) => void gated.push(call.callId);
@@ -577,7 +577,7 @@ test("over the cap a background-mode call is refused before the gate, with a tex
   const background = fakeBackground({ open: ["build 1"] }); // one already open on m
   const { steps } = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: build.tool }, background, beforeToolCall }));
   expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
-  expect(resultText(steps, "c2")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c2")).toBe("2 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
   expect(gated).toEqual(["r/chat/1/0"]);
   expect(build.calls).toHaveLength(1);
 });
@@ -589,7 +589,7 @@ test("the cap counts a group's earlier background-mode calls from their check, b
   const model = callsTo(["build", "lookup", "build", "build"]);
   const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool, lookup: lookup.tool }, background: fakeBackground() }));
   expect(["c1", "c2", "c3"].map((id) => yieldOf(steps, id)?.["label"] ?? null)).toEqual(["build 1", null, "build 2"]);
-  expect(resultText(steps, "c4")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c4")).toBe("2 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
 });
 
 test("the cap leaves out a reply's earlier calls that ended in their window or were refused", async () => {
@@ -718,4 +718,11 @@ test("under background_tools the three built-ins are granted after the tools, ne
   const off = new ScriptedModel([textReply("ok")], CONFIG);
   await chat(chatLoop({ times: 1, background: false }), { tools: { build: slowTool().tool }, models: serving(off) }, "go");
   expect(off.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build"]);
+});
+
+test("the cap's text points to the built-ins", () => {
+  expect(capRefusal(7)).toBeNull();
+  expect(capRefusal(8)).toBe("8 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
+  install({ ...BUILTIN, backgroundMaxOpen: 1 });
+  expect(capRefusal(1)).toBe("1 background call is open: wait on one with background_wait, or stop one with background_cancel.");
 });

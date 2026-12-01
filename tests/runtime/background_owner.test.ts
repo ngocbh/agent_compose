@@ -108,7 +108,7 @@ test("the owner sends with the delivery options, the clock and the limits of the
   await log.settledAll();
   const [[options, op]] = seen as [[unknown, DeliveryOp & { event: { parts: { text: string }[] } }]];
   expect(options).toEqual({ second: true });
-  expect(op.event.parts[0]!.text).toBe(`build 1 (handle \`${H}\`) ended after 8 s: done.\n\nexit\n… cut at 4 characters`);
+  expect(op.event.parts[0]!.text).toBe(`build 1 (handle \`${H}\`) ended after 8 s: done.\n\nexit\n… cut at 4 characters; background_wait returns all of it`);
 });
 
 /** Adopt `build 1` on `log`, ended as `end`, and wait until the owner is done with it. */
