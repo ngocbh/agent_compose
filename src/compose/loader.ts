@@ -1327,11 +1327,50 @@ export async function loadFlowSource(
   });
 }
 
-/** Load `source`'s file `key`, its refs resolved through `source` too. */
+/**
+ * Load `source`'s file `key`, its refs resolved through `source` too. A filling's chain is read
+ * through its `template:` refs, as a live load read it; the filled flow's `uses:` refs are in its
+ * flow template's own refs.
+ */
 async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Promise<ComposedFlow> {
-  const read = sourceIncludes(source, key);
-  const document = await parseIncluding(flowText(source.files[key]!.text), basename(key), read, ctx.memoryTools.keys());
-  return loadFlowFile(document, sourceResolver(source, key, ctx), null, ctx, resolvePath(source.dir, dirname(key)));
+  const root = sourceLayer(source, key, basename(key));
+  const { document, base, chain } = await parseFlowText(root, sourceChain(source), ctx.memoryTools.keys());
+  const identity = chain === null ? null : chainIdentity(chain);
+  return loadFlowFile(document, sourceResolver(source, base.key, ctx), null, ctx, base.dir, null, identity);
+}
+
+/** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
+function sourceLayer(source: FlowSource, key: string, label: string): Layer {
+  const dir = resolvePath(source.dir, dirname(key));
+  return { key, label, text: flowText(source.files[key]!.text), dir, includes: sourceIncludes(source, key), file: null };
+}
+
+/**
+ * Return the reader of `template:` refs in `source`: through the filling's `refs`, never from
+ * disk, each file's key inside `source.codeRoot` when it has one and its text at most
+ * `YIAN_MAX_INCLUDE_BYTES`, as when it was read from disk. A file is labelled by its key, its path
+ * from the root's folder, as the live load labelled it.
+ */
+function sourceChain(source: FlowSource): ChainReader {
+  return {
+    async template(from, ref, fail) {
+      const refs = source.files[from.key]!.refs;
+      const name = TEMPLATE_REF + ref.written;
+      // A host may build a source by hand, its ref naming no file.
+      if (!Object.hasOwn(refs, name) || !Object.hasOwn(source.files, refs[name]!)) {
+        const record = `record it under the filling's \`${name}\` ref`;
+        throw fail(`\`template:\` ${reprText(ref.written)} is not among the recorded files; ${record}`);
+      }
+      const key = refs[name]!;
+      const named = `\`template:\` file ${reprText(`${ref.path}.yaml`)}`;
+      if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
+        throw fail(outsideRoot(named));
+      }
+      const limit = current().maxIncludeBytes;
+      if (new TextEncoder().encode(source.files[key]!.text).length > limit) throw fail(tooLarge(named, limit));
+      return sourceLayer(source, key, key);
+    },
+  };
 }
 
 /** Return a resolver for the `uses:` refs written in `source`'s file `from`, through its `refs`. */
