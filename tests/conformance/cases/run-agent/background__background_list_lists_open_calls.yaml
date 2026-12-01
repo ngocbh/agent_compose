@@ -1,0 +1,117 @@
+# `build` declares `background: {wait: 0}`, so its call moves at once. The agent's next call,
+# `background_list`, lists it: its label, handle and tool, how long it has run by the run's clock,
+# and that it runs in this process. The run's end then cancels it. The stub's call ends only when
+# its signal aborts, so a cut before the yield is a lost move.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      tools: [build]
+      prompt: build it
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 0}
+      parameters: {type: object, properties: {}}
+      results:
+      - {return: built, ends: never}
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: l1, name: background_list, arguments: {}}
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: one is running}]}
+expect:
+  output: {status: succeeded, output: one is running}
+  trace:
+    [
+      [run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}],
+      [pool_commit, __start__, {key: system.now}],
+      [pool_commit, __start__, {key: system.run_id, value: r1}],
+      [pool_commit, __start__, {key: system.today}],
+      [pool_commit, __start__, {value: {}}],
+      [node_started, __start__],
+      [pool_commit, __start__, {value: {m: {inbox: m}}}],
+      [node_succeeded, __start__, {commit: 6}],
+      [node_started, chat],
+      [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 06f0054382f03ecb6f1f545bcc5c89a36300293349e32d6f1142fe905fc123f4, response_id: null, usage: null}}],
+      [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: l1, name: background_list, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 495af5718291991cea3a13e07ef8aa0437453a79198a581e0f08f9c1ef36c1b6, response_id: null, usage: null}}],
+      [
+          node_step,
+          chat,
+          {
+              n: 4,
+              step:
+                {
+                  call_id: l1,
+                  is_error: false,
+                  kind: tool_result,
+                  output: '1 background call is open:
+
+                    - build 1 (handle `r1/chat/1/0`), build, running 0 s, here'
+                }
+            }
+        ],
+      [node_step, chat, {n: 5, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: one is running, type: text}], role: assistant}, purpose: chat, request_sha256: 0fa1e0d3d7db3b8b38dda26f21aa399a949ddd300aa6f615b906ea47243309e8, response_id: null, usage: null}}],
+      [pool_commit, chat, {value: one is running}],
+      [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11, 12, 13]}],
+      [node_succeeded, chat, {commit: 14, messages: 15}],
+      [node_started, __end__],
+      [pool_commit, __end__, {value: one is running}],
+      [node_succeeded, __end__, {commit: 18}]
+    ]
+  events:
+    [
+      [RunStarted],
+      [NodeStarted, {node_id: __start__}],
+      [NodeSucceeded, {node_id: __start__, output: {m: {inbox: m}}, interrupted: false}],
+      [NodeStarted, {node_id: chat}],
+      [ModelCallStarted, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}],
+      [ModelCallFinished, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}],
+      [ToolCallStarted, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, arguments: {}}],
+      [ToolCallFinished, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, result: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}],
+      [ModelCallStarted, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}],
+      [ModelCallFinished, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}],
+      [ToolCallStarted, {node_id: chat, n: 3, call_index: 0, tool_call_id: l1, name: background_list, arguments: {}}],
+      [
+          ToolCallFinished,
+          {
+              node_id: chat,
+              n: 3,
+              call_index: 0,
+              tool_call_id: l1,
+              name: background_list,
+              result: '1 background call is open:
+
+                - build 1 (handle `r1/chat/1/0`), build, running 0 s, here'
+            }
+        ],
+      [ModelCallStarted, {node_id: chat, n: 5, purpose: chat, provider: openai, model: gpt-5.5}],
+      [ModelCallFinished, {node_id: chat, n: 5, purpose: chat, provider: openai, model: gpt-5.5}],
+      [NodeSucceeded, {node_id: chat, output: one is running, interrupted: false}],
+      [NodeStarted, {node_id: __end__}],
+      [NodeSucceeded, {node_id: __end__, output: one is running, interrupted: false}],
+      [RunSucceeded, {output: one is running}]
+    ]
+  tool_calls: {build: [{args: {}, call_id: r1/chat/1/0, attempt: 1, node: chat}]}

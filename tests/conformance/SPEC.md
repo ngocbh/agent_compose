@@ -289,7 +289,8 @@ A case can't hold code, so its host is declared under `host`.
   in order, and its end waits for them. The runner waits for the call's end, its end note or a
   settle that held it or that the run refused, not for these. An entry may add `ends: never`
   instead: the call never ends on its own, only when its signal aborts (a cancel, a stop, the run's
-  end, its time limit). For a stub that declares `time_limit`, the runner, while the run waits,
+  end, its time limit). Or it may add `ends: {after: <seconds>}`: the call ends that long after it
+  starts, on the run's clock, unless its signal aborts first. For a stub that declares `time_limit`, the runner, while the run waits,
   waits for such a call's end note, which its time limit sends. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
@@ -739,7 +740,8 @@ to a tool module's thread) is closed `crashed`, not made again (`closed: crashed
 resume must close exactly those calls, by node and call id (a call the agent never makes, such as
 an ungranted tool's, has nothing to cut off). A resumable stub's or module tool's cut call (one
 `host.resumable_tools` names) is sent again instead, so it is never closed and gets none of the
-allowances below; an answer the stub gave after the cut goes back with its entry. For each closed
+allowances below; an answer the stub gave after the cut goes back with its entry. So is a cut call of
+a background built-in (`background_list`, `background_wait`, `background_cancel`). For each closed
 call, the script it took from (`host.tools` or `host.human`) may keep one entry, since what the call took
 stays taken; its agent's `host.models` script may run out, since the agent reads the closer and
 may make a model call more; and the agent's later scripted requests are compared with that call's

@@ -1,0 +1,89 @@
+# Under `background_tools: true` the agent is granted `background_list`, `background_wait` and
+# `background_cancel` after its tools, whatever it grants. The request shows them after `build`. The
+# host's gate is asked about `build` alone: the built-ins are never asked about. One reply calls
+# `background_list`, which reads that no call is open, and `build`, which ends in its window.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      tools: [build]
+      system_prompt: Help.
+      prompt: build it
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  gate:
+    build: [{run: true}]
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 5}
+      parameters: {type: object, properties: {}}
+      results:
+      - {return: built}
+  models:
+    chat:
+      agent:
+      - request:
+          messages:
+          - format: yian.message.v1
+            role: system
+            parts:
+            - {type: text, text: Help.}
+          - format: yian.message.v1
+            role: user
+            parts:
+            - {type: text, text: build it}
+          tools:
+          - name: build
+            description: Build the project.
+            parameters:
+              type: object
+              properties:
+                wait:
+                  type: number
+                  minimum: 0
+                  maximum: 120
+                  description: Seconds to wait before moving to the background (default 5, at most 120); 0 runs it in the background at once.
+          - name: background_list
+            description: "List your background calls still running: each one's handle, tool, label, how long it has run, its latest output, and whether it runs here or in another process."
+            parameters: {type: object, properties: {}}
+          - name: background_wait
+            description: Wait for one of your background calls to end and read its result, or a call that has ended to read all of it. It returns early when a new message comes.
+            parameters:
+              type: object
+              properties:
+                handles:
+                  type: array
+                  items: {type: string, description: "A call's handle, as its \"still running\" result names it."}
+                  description: The calls to wait on; all of your calls still running by default.
+                seconds: {type: number, minimum: 0, maximum: 120, description: The most seconds to wait (default and at most 120).}
+          - name: background_cancel
+            description: Stop one of your background calls.
+            parameters:
+              type: object
+              properties:
+                handle: {type: string, description: "A call's handle, as its \"still running\" result names it."}
+              required: [handle]
+        reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: background_list, arguments: {}}
+          - {type: tool_call, id: c2, name: build, arguments: {}}
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: built}]}
+expect:
+  output: {status: succeeded, output: built}
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, gated: true, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: background_list, type: tool_call}, {arguments: {}, id: c2, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 8bf56438036b7ce8b10895671a6a6174a1944a5f051bd50c132167140af402df, response_id: null, usage: null}}], [node_step, chat, {n: 2, step: {call_id: c1, is_error: false, kind: tool_result, output: No background calls are open.}}], [node_step, chat, {n: 3, step: {call_id: c2, is_error: false, kind: tool_result, output: built}}], [node_step, chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: built, type: text}], role: assistant}, purpose: chat, request_sha256: aee3cda09c74fbfd1631ce28d650093f291c4ddc0f729c8f0fe07926a2228078, response_id: null, usage: null}}], [pool_commit, chat, {value: built}], [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11, 12]}], [node_succeeded, chat, {commit: 13, messages: 14}], [node_started, __end__], [pool_commit, __end__, {value: built}], [node_succeeded, __end__, {commit: 17}]]
+  events: [[RunStarted], [NodeStarted, {node_id: __start__}], [NodeSucceeded, {node_id: __start__, output: {m: {inbox: m}}, interrupted: false}], [NodeStarted, {node_id: chat}], [ModelCallStarted, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ToolCallStarted, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: background_list, arguments: {}}], [ToolCallFinished, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: background_list, result: No background calls are open.}], [ToolCallStarted, {node_id: chat, n: 1, call_index: 1, tool_call_id: c2, name: build, arguments: {}}], [ToolCallFinished, {node_id: chat, n: 1, call_index: 1, tool_call_id: c2, name: build, result: built}], [ModelCallStarted, {node_id: chat, n: 4, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 4, purpose: chat, provider: openai, model: gpt-5.5}], [NodeSucceeded, {node_id: chat, output: built, interrupted: false}], [NodeStarted, {node_id: __end__}], [NodeSucceeded, {node_id: __end__, output: built, interrupted: false}], [RunSucceeded, {output: built}]]
+  tool_calls: {build: [{args: {}, call_id: r1/chat/1/1, attempt: 1, node: chat}]}
+  gate_calls: [{tool: build, call_id: r1/chat/1/1, node: chat, source: {kind: host, group: null, tool: build}, arguments: {}, attempt: 1, scopes: []}]

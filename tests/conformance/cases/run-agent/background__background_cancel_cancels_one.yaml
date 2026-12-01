@@ -1,0 +1,48 @@
+# `build` moves at once. The agent cancels it with `background_cancel`: one
+# `background_cancelled{why: model}`, signed by the agent, settles it `cancelled`, then its result
+# reads `Cancelled build 1.` The crash sweep's cut between the cancel's record and its result sends
+# the built-in again, which reads that the call has already ended: cancelled.
+kind: run
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      tools: [build]
+      prompt: build it
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+  output: ${chat.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 0}
+      parameters: {type: object, properties: {}}
+      results:
+      - {return: built, ends: never}
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: x1, name: background_cancel, arguments: {handle: r1/chat/1/0}}
+      - reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: cancelled one}]}
+expect:
+  output: {status: succeeded, output: cancelled one}
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 06f0054382f03ecb6f1f545bcc5c89a36300293349e32d6f1142fe905fc123f4, response_id: null, usage: null}}], [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}], [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {handle: r1/chat/1/0}, id: x1, name: background_cancel, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 495af5718291991cea3a13e07ef8aa0437453a79198a581e0f08f9c1ef36c1b6, response_id: null, usage: null}}], [background_cancelled, null, {by: {kind: agent, name: chat, node: chat, run: r1}, handles: [r1/chat/1/0], inbox: m, why: model}], [node_step, chat, {n: 4, step: {call_id: x1, is_error: false, kind: tool_result, output: Cancelled build 1.}}], [node_step, chat, {n: 5, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: cancelled one, type: text}], role: assistant}, purpose: chat, request_sha256: f9e9db7b231f6f795361b6fffef3e83d8f62f78fac795b9c83cefa38ae89e4ff, response_id: null, usage: null}}], [pool_commit, chat, {value: cancelled one}], [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11, 13, 14]}], [node_succeeded, chat, {commit: 15, messages: 16}], [node_started, __end__], [pool_commit, __end__, {value: cancelled one}], [node_succeeded, __end__, {commit: 19}]]
+  events: [[RunStarted], [NodeStarted, {node_id: __start__}], [NodeSucceeded, {node_id: __start__, output: {m: {inbox: m}}, interrupted: false}], [NodeStarted, {node_id: chat}], [ModelCallStarted, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 1, purpose: chat, provider: openai, model: gpt-5.5}], [ToolCallStarted, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, arguments: {}}], [ToolCallFinished, {node_id: chat, n: 1, call_index: 0, tool_call_id: c1, name: build, result: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}], [ModelCallStarted, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 3, purpose: chat, provider: openai, model: gpt-5.5}], [ToolCallStarted, {node_id: chat, n: 3, call_index: 0, tool_call_id: x1, name: background_cancel, arguments: {handle: r1/chat/1/0}}], [ToolCallFinished, {node_id: chat, n: 3, call_index: 0, tool_call_id: x1, name: background_cancel, result: Cancelled build 1.}], [ModelCallStarted, {node_id: chat, n: 5, purpose: chat, provider: openai, model: gpt-5.5}], [ModelCallFinished, {node_id: chat, n: 5, purpose: chat, provider: openai, model: gpt-5.5}], [NodeSucceeded, {node_id: chat, output: cancelled one, interrupted: false}], [NodeStarted, {node_id: __end__}], [NodeSucceeded, {node_id: __end__, output: cancelled one, interrupted: false}], [RunSucceeded, {output: cancelled one}]]
+  tool_calls: {build: [{args: {}, call_id: r1/chat/1/0, attempt: 1, node: chat}]}

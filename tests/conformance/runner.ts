@@ -93,7 +93,7 @@ import { type ExprNode, parseExpr } from "../../src/expr/grammar.ts";
 import { evalBinding, renderTemplateRecord } from "../../src/expr/template.ts";
 import { typeToSchema } from "../../src/nodes/agent/structured.ts";
 import { ToolNode } from "../../src/nodes/tool/node.ts";
-import { type FileLock, lockFile, openSqlite, virtualScheduler } from "../../src/platform.ts";
+import { type FileLock, lockFile, openSqlite, type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import {
   inspectRun,
   replayRunLog,
@@ -143,7 +143,7 @@ import {
   ToolCheckError,
   TransientToolError,
 } from "../../src/tools/errors.ts";
-import type { BackgroundOptions } from "../../src/tools/background.ts";
+import { BACKGROUND_TOOL_NAMES, type BackgroundOptions } from "../../src/tools/background.ts";
 import { type FunctionTool, tool } from "../../src/tools/function_tools.ts";
 import { visibleToolName } from "../../src/tools/grants.ts";
 import type { AskRequest, AskTool, ToolEntry } from "../../src/tools/registry.ts";
@@ -716,8 +716,10 @@ function checkStub(where: string, entry: Value | undefined): void {
       if (Object.hasOwn(step, "return") === Object.hasOwn(step, "raise")) {
         throw new Error(`\`${at}\` takes \`return\` or \`raise\``);
       }
-      if (Object.hasOwn(step, "ends") && (!["waiting", "never"].includes(step["ends"] as string) || !Object.hasOwn(tool, "background"))) {
-        throw new Error(`\`${at}.ends\` is \`waiting\` or \`never\`, for a stub that declares \`background\``);
+      const after = isMapping(step["ends"]) ? keys(`${at}.ends`, step["ends"], new Set(["after"]), { required: ["after"] })["after"] : null;
+      const timed = (typeof after === "bigint" || typeof after === "number") && after >= 0;
+      if (Object.hasOwn(step, "ends") && ((!["waiting", "never"].includes(step["ends"] as string) && !timed) || !Object.hasOwn(tool, "background"))) {
+        throw new Error(`\`${at}.ends\` is \`waiting\`, \`never\` or \`{after: <seconds>}\`, for a stub that declares \`background\``);
       }
       if (Object.hasOwn(step, "notes")) {
         const notes = step["notes"];
@@ -2361,6 +2363,8 @@ interface Host {
   endWaiting: () => readonly string[];
   /** Forget the `ends: waiting` calls still pending, as a cut run's are: none of them ends. */
   abandon: () => void;
+  /** The clock of the host's latest run (`runHooks`), which an `ends: {after}` entry sleeps on. */
+  clock: { current: Scheduler | null };
   /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s. */
   notes: (handles: readonly string[]) => Promise<void>;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
@@ -2418,6 +2422,8 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   const ended = new Set<{ readonly callId: string; readonly end: () => void }>();
   // The calls of `ends: never` entries whose owner ends them at their time limit.
   const timing = new Set<{ readonly callId: string | undefined }>();
+  // The clock of the latest run, which `runHooks` sets.
+  const clock: { current: Scheduler | null } = { current: null };
   const landed = new Set<string>();
   const heard: (() => void)[] = [];
   const stopper = new AbortController();
@@ -2539,6 +2545,10 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
           if (limited) timing.add(call);
           ctx.signal.addEventListener("abort", () => (timing.delete(call), reject(ctx.signal.reason)), { once: true });
         });
+      }
+      if (isMapping(step["ends"])) {
+        // Its work ends so many seconds after it starts, on the run's clock, unless its signal aborts.
+        return clock.current!.sleep(Number((step["ends"] as Case)["after"]) * 1000, ctx.signal).then(end);
       }
       if (step["ends"] !== "waiting") return end();
       // Its notes go one after another once it moved, its yield written; its end waits for them.
@@ -2714,7 +2724,7 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   };
   return {
     tools: Object.fromEntries(tools), random, models, inbox, stop, calls, runs, gate, resumeGate, gateCalls, taken, putBack, crashed,
-    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear()), notes,
+    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear()), notes, clock,
   };
 }
 
@@ -3107,18 +3117,19 @@ async function cutFirstRun(
 function runHooks(
   log: string,
   env: Env,
-  { tools, random, models, gate, inbox, background }: Host,
+  { tools, random, models, gate, inbox, background, clock }: Host,
   start: number,
   events: RunEvent[] = [],
   chunks: StreamChunk[] = [],
 ) {
+  clock.current = virtualScheduler(start);
   return {
     log,
     env,
     tools,
     random,
     models,
-    scheduler: virtualScheduler(start),
+    scheduler: clock.current,
     onEvent: (event: RunEvent) => {
       events.push(event);
       if (!(event instanceof ToolCallFinished) || event.error !== "refused") return;
@@ -4108,8 +4119,9 @@ export async function crashSweep(
   }
   const resumableTools = new Set(get(spec, "resumable_tools", []) as string[]);
   /** Whether a resume sends a cut call to tool `name` again, rather than closing it `crashed`. */
+  // The background built-ins are resumable: a cut call of one is sent again.
   const resumable = (name: string, callId: string) =>
-    hostless.has(callId) || resumableTools.has(name) || stubCalled(spec, name)?.stub["resumable"] === true;
+    hostless.has(callId) || resumableTools.has(name) || BACKGROUND_TOOL_NAMES.has(name) || stubCalled(spec, name)?.stub["resumable"] === true;
   // Every AGENT call of the uncut run with its tool's name, the seq of each reply, each call's
   // `pending` steps (registrations and holds) and release, the seq of each hold, and each released
   // call it ran with the seq of its node's first start or wake after the release.
