@@ -48,3 +48,13 @@ test("yian run refuses a flow template, naming its holes", async () => {
   expect(stderr()).toContain("greet.yaml is a flow template; fill who");
   expect(FLOW_TEMPLATE).toBe("compose.flow_template");
 });
+
+test("yian check --json reports a bad {{ holding a lone surrogate as a clean diagnostic", async () => {
+  // `\ud83d` in double quotes decodes to a lone surrogate, which the message shows escaped.
+  writeFileSync(join(tmp, "s.yaml"), 'id: s\nname: s\nnodes:\n  v: !str "{{\\ud83d}}"\noutput: ${v.output}\n');
+  const { io, stdout } = testIo();
+  expect(await main(["check", "--json", join(tmp, "s.yaml")], io)).toBe(1);
+  const [diagnostic] = JSON.parse(stdout()).flows[0].diagnostics;
+  expect(diagnostic.code).toBe("compose.load");
+  expect(diagnostic.message).toStartWith("'{{\\ud83d}}' is not a hole");
+});

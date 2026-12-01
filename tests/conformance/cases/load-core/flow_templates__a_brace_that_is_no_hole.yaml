@@ -1,4 +1,4 @@
-# A `{{` that is neither a hole nor the escape `{{"{{"}}` fails at load, showing the escape.
+# A `{{` that is neither a hole nor the escape `{{"{{"}}` fails at load, showing the escape as its double-quoted scalar writes it.
 kind: load
 flow: |
   id: f
@@ -9,7 +9,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: "`{{café}}` is not a hole: a hole's name is ASCII letters, digits and `_`, not starting with a digit; write a literal `{{` as `{{\"{{\"}}`"
+      message: '''{{café}}'' is not a hole: a hole''s name is ASCII letters, digits and `_`, not starting with a digit; write a literal `{{` as `{{\"{{\"}}`'
       frames:
       - label: flow.yaml
         range: [4, 9, 4, 19]

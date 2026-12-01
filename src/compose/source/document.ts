@@ -48,6 +48,7 @@ import {
   holePlaceError,
   type HoleSite,
   QUOTE_HINT,
+  QUOTED_ESCAPE_HINT,
   type ReadHoles,
   readHoles,
   type TextHole,
@@ -533,8 +534,11 @@ export class SourceDocument {
         const at = error.pos[0] < source.length ? error.pos[0] : openAtEnd(source);
         const lineStart = source.lastIndexOf("\n", at - 1) + 1;
         const lineEnd = source.indexOf("\n", at);
-        if (mode === "holes" && source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd).includes("{{")) {
-          message += `\n${QUOTE_HINT}`;
+        const line = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
+        if (mode === "holes" && line.includes("{{")) {
+          // The escape written as is after a `"` ends a double-quoted scalar at its own quote.
+          const escapeAt = line.indexOf(HOLE_ESCAPE);
+          message += `\n${escapeAt > 0 && line.lastIndexOf('"', escapeAt - 1) >= 0 ? QUOTED_ESCAPE_HINT : QUOTE_HINT}`;
         }
         throw new SourceSyntaxError(message, pointRange(starts, at));
       }
@@ -1102,7 +1106,7 @@ function build(
       );
     }
     // The path is the text as written: a plain `3` or `true` names a file too.
-    const read = readAt(node.source, range);
+    const read = readAt(node.source, range, node.type === Scalar.QUOTE_DOUBLE);
     if (read.holes.length > 0) return internPathHole(node, read, INCLUDE_TAG, range);
     const path = read.text;
     const text = included.get(path);
@@ -1139,7 +1143,7 @@ function build(
         at,
       );
     }
-    const read = readAt(node.source, range);
+    const read = readAt(node.source, range, node.type === Scalar.QUOTE_DOUBLE);
     if (read.holes.length > 0) return internPathHole(node, read, `${INCLUDE_TAG}(${type})`, range);
     const path = read.text;
     // Messages quote the `!include(T)` as written, never the file.
@@ -1238,10 +1242,13 @@ function build(
     }
     return offset + value._rootDefinition;
   };
-  /** Read `text`, the value at `range`, for `{{`; a refusal is located at `range`. */
-  const readAt = (text: string, range: SourceRange) => {
+  /**
+   * Read `text`, the value at `range`, for `{{`; a refusal is located at `range`, and spells the
+   * escape as a double-quoted scalar writes it when `doubleQuoted`.
+   */
+  const readAt = (text: string, range: SourceRange, doubleQuoted = false) => {
     try {
-      return readHoles(text, mode);
+      return readHoles(text, mode, doubleQuoted);
     } catch (error) {
       if (error instanceof HoleError) throw new HoleError(error.message, range);
       throw error;
@@ -1257,7 +1264,7 @@ function build(
     const written = source.slice(node.range![0], node.range![1]);
     if (shape === "bad") {
       readAt(written, range); // throws the reader's message, with its hint
-      throw new HoleError(`\`${written}\` is not a hole; write a literal \`{{\` as \`${HOLE_ESCAPE}\``, range);
+      throw new HoleError(`${reprText(written)} is not a hole; write a literal \`{{\` as \`${HOLE_ESCAPE}\``, range);
     }
     const tag = localTag(node, span, starts);
     if (shape === "hole") {
@@ -1316,7 +1323,7 @@ function build(
       let lineRanges = literalLineRanges(source, starts, node, value);
       let held: HoleDef | null = null;
       if (typeof value === "string") {
-        const read = readAt(value, range);
+        const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE);
         // An escape read as `{{` changes the text, so its lines no longer align with the source.
         if (read.text !== value) {
           value = read.text;

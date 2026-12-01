@@ -2,20 +2,27 @@
  * The `{{` reader of a flow file: a flow template's holes, `{{name}}`, and the escape
  * `{{"{{"}}`, which reads as `{{`; and the places a hole may not stand.
  *
- * Knows about: diagnostics.
+ * Knows about: diagnostics, typesys.
  */
 
-import type { SourceRange } from "../../diagnostics.ts";
+import { reprText, type SourceRange } from "../../diagnostics.ts";
+import { shownText } from "../../typesys/values.ts";
 import { HoleError } from "./common.ts";
 
-/** How a parse reads `{{`: holes and the escape (a flow file), the escape alone (a filling), or not at all (a data file). */
-export type HoleMode = "holes" | "escape" | "off";
+/** How a parse reads `{{`: holes and the escape (a flow file), or not at all (a data file or a literal). */
+export type HoleMode = "holes" | "off";
 
 /** The escape as written: `{{"{{"}}` reads as `{{`. */
 export const HOLE_ESCAPE = '{{"{{"}}';
 
+/** The escape as a double-quoted scalar writes it. */
+const QUOTED_ESCAPE = '{{\\"{{\\"}}';
+
 /** The hint YAML's error gets on a line holding `{{`: an unquoted hole that starts text, or sits in `[...]` or `{...}`, breaks the YAML. */
 export const QUOTE_HINT = 'hint: quote text that starts with a hole or sits inside [...] or {...}, as in "{{company}} triage"';
+
+/** The hint YAML's error gets on a line where the escape, written as is, ends a double-quoted scalar. */
+export const QUOTED_ESCAPE_HINT = `hint: inside "...", write the escape as ${QUOTED_ESCAPE}`;
 
 /** A hole's name follows the input-name rule: ASCII letters, digits and `_`, not starting with a digit. */
 const HOLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -46,13 +53,13 @@ export function holeName(text: string): string | null {
 }
 
 /**
- * Read a scalar's decoded `text` for `{{`: each escape reads as `{{`, and in mode `holes` each
- * `{{name}}` whose braces and name sit on one line is a hole. Mode `off` reads nothing.
+ * Read a scalar's decoded `text` for `{{`: each escape reads as `{{`, and each `{{name}}` whose
+ * braces and name sit on one line is a hole. Mode `off` reads nothing. `doubleQuoted` says the
+ * scalar is written in double quotes, where a refusal spells the escape `{{\"{{\"}}`.
  *
- * @throws HoleError, with no range, at the first `{{` that is neither the escape nor, in mode
- *   `holes`, a hole.
+ * @throws HoleError, with no range, at the first `{{` that is neither the escape nor a hole.
  */
-export function readHoles(text: string, mode: HoleMode): ReadHoles {
+export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): ReadHoles {
   if (mode === "off" || !text.includes("{{")) return { text, holes: [], whole: false };
   let out = "";
   const holes: TextHole[] = [];
@@ -73,8 +80,9 @@ export function readHoles(text: string, mode: HoleMode): ReadHoles {
     while (first < last && text[first] === " ") first++;
     while (last > first && text[last - 1] === " ") last--;
     const name = text.slice(first, last);
-    if (mode === "escape" || !closed || !HOLE_NAME.test(name)) {
-      throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, mode));
+    if (!closed || !HOLE_NAME.test(name)) {
+      const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
+      throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
     }
     holes.push(Object.freeze({ name, start: out.length, end: out.length + close + 2 - at }));
     out += text.slice(at, close + 2);
@@ -85,31 +93,40 @@ export function readHoles(text: string, mode: HoleMode): ReadHoles {
   return { text: out, holes: Object.freeze(holes), whole };
 }
 
-/** The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its line). */
-function notAHole(text: string, at: number, end: number, mode: HoleMode): string {
-  const fix = `write a literal \`{{\` as \`${HOLE_ESCAPE}\``;
-  if (mode === "escape") return `\`${shown(text, at, end)}\` in a fill: a fill holds no hole; ${fix}`;
+/**
+ * The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its
+ * line); `escape` is the escape as the scalar writes it.
+ */
+function notAHole(text: string, at: number, end: number, escape: string): string {
+  const fix = `write a literal \`{{\` as \`${escape}\``;
   if (text[at - 1] === "$") {
-    // GitHub Actions' `${{ ... }}` (or `$${{ ... }}`, already escaped for `${`): shown with its
-    // run of `$` as written. The fix keeps the run even, each `$$` a literal `$`, so no `$` left
-    // before the escape opens a `${` once the escape reads as `{{`.
+    // GitHub Actions' `${{ ... }}`. In a text template `$$` reads as `$`, so the run of `$` before
+    // the escape must be even there, or its last `$` opens a `${` once the escape reads as `{{`;
+    // any other field reads each `$` as written.
     let from = at;
     while (from > 0 && text[from - 1] === "$") from--;
     const run = at - from;
-    const fixed = `${"$".repeat(run + (run % 2))}${HOLE_ESCAPE}${shown(text, at + 2, end)}`;
-    return `\`${shown(text, from, end)}\` is not a hole: write \`${fixed}\`, or put the text in a file you \`!include\``;
+    const head = `${"$".repeat(run)}{{`;
+    const inTemplate = `${"$".repeat(run + (run % 2))}${escape}`;
+    const asWritten = `${"$".repeat(run)}${escape}`;
+    const write =
+      inTemplate === asWritten
+        ? `write its \`${head}\` as \`${inTemplate}\``
+        : `write its \`${head}\` as \`${inTemplate}\` in a text template (a prompt, a binding, the flow's ` +
+          `\`output:\`, \`llm_config\`) and as \`${asWritten}\` elsewhere (\`code:\`, \`description:\`, a default, \`env\`)`;
+    return `${shown(text, from, end)} is not a hole: ${write}, or put the text in a file you \`!include\``;
   }
-  if (end < 0) return `\`${shown(text, at, end)}\` is not a hole: close it as \`{{x}}\` on the same line; ${fix}`;
+  if (end < 0) return `${shown(text, at, end)} is not a hole: close it as \`{{x}}\` on the same line; ${fix}`;
   return (
-    `\`${shown(text, at, end)}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not ` +
+    `${shown(text, at, end)} is not a hole: a hole's name is ASCII letters, digits and \`_\`, not ` +
     `starting with a digit; ${fix}`
   );
 }
 
-/** Return `text` from `at` to `end` (`-1`: to the end of its line), cut at 40 characters. */
+/** Return `text` from `at` to `end` (`-1`: to the end of its line), cut by `shownText` and quoted by `reprText`. */
 function shown(text: string, at: number, end: number): string {
-  const whole = end < 0 ? text.slice(at).split("\n", 1)[0]! : text.slice(at, end);
-  return whole.length > 40 ? `${whole.slice(0, 39)}…` : whole;
+  const lineEnd = text.indexOf("\n", at);
+  return reprText(shownText(text.slice(at, end >= 0 ? end : lineEnd >= 0 ? lineEnd : text.length)));
 }
 
 /** A hole as pass 1 finds it. */
@@ -180,7 +197,7 @@ export function holePlaceError(site: HoleSite, compact: boolean): string | null 
     } else {
       if (last && whole && tag === null) {
         return (
-          `\`${section}:\` entry ${quotedName(step)} declares its type with a tag, and a fill carries none; put ` +
+          `\`${section}:\` entry ${reprText(String(step))} declares its type with a tag, and a fill carries none; put ` +
           "the hole after a tag, one entry at a time: `tone: !str {{tone}}`"
         );
       }
@@ -188,9 +205,4 @@ export function holePlaceError(site: HoleSite, compact: boolean): string | null 
     }
   }
   return null;
-}
-
-/** Return an entry name as messages quote it. */
-function quotedName(step: string | number): string {
-  return typeof step === "string" ? `'${step}'` : String(step);
 }

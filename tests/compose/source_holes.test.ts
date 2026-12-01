@@ -15,7 +15,7 @@ import { loadError } from "../helpers/declarations.ts";
 
 describe("readHoles", () => {
   test("text with no {{ reads as it is, in every mode", () => {
-    for (const mode of ["holes", "escape", "off"] as const) {
+    for (const mode of ["holes", "off"] as const) {
       expect(readHoles("Triage ${issue}.", mode)).toEqual({ text: "Triage ${issue}.", holes: [], whole: false });
     }
   });
@@ -44,7 +44,6 @@ describe("readHoles", () => {
       holes: [{ name: "x", start: 7, end: 12 }],
       whole: false,
     });
-    expect(readHoles(HOLE_ESCAPE, "escape")).toEqual({ text: "{{", holes: [], whole: false });
   });
 
   test("the reader takes time linear in the text", () => {
@@ -55,44 +54,65 @@ describe("readHoles", () => {
     expect(performance.now() - start).toBeLessThan(5000);
   });
 
-  test("in escape mode a hole is refused; off, nothing is read", () => {
-    expect(() => readHoles("{{x}}", "escape")).toThrow(HoleError);
+  test("off, nothing is read", () => {
     expect(readHoles("{{café}} {{x", "off").holes).toEqual([]);
   });
 });
 
 const ESC = '{{"{{"}}';
 const FIX = `write a literal \`{{\` as \`${ESC}\``;
+const NAME = "a hole's name is ASCII letters, digits and `_`, not starting with a digit";
+const IN_TEMPLATE = "in a text template (a prompt, a binding, the flow's `output:`, `llm_config`)";
+const ELSEWHERE = "elsewhere (`code:`, `description:`, a default, `env`)";
+const INCLUDE = "or put the text in a file you `!include`";
 
 describe("readHoles refuses", () => {
   test.each([
-    ["{{café}}", `\`{{café}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
-    ["a {{a.b}} c", `\`{{a.b}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
-    ["{{1}}", `\`{{1}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
-    ["{{}}", `\`{{}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
-    ["run {{x and more", `\`{{x and more\` is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
-    ["{{x\n}}", `\`{{x\` is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
+    ["{{café}}", `'{{café}}' is not a hole: ${NAME}; ${FIX}`],
+    ["a {{a.b}} c", `'{{a.b}}' is not a hole: ${NAME}; ${FIX}`],
+    ["{{1}}", `'{{1}}' is not a hole: ${NAME}; ${FIX}`],
+    ["{{}}", `'{{}}' is not a hole: ${NAME}; ${FIX}`],
+    ["run {{x and more", `'{{x and more' is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
+    ["{{x\n}}", `'{{x' is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
+    // A lone `$` opens a `${` in a text template, so the two kinds of field write it differently.
     [
       "token: ${{ secrets.TOKEN }}",
-      `\`\${{ secrets.TOKEN }}\` is not a hole: write \`$$${ESC} secrets.TOKEN }}\`, or put the text in a file you \`!include\``,
+      `'\${{ secrets.TOKEN }}' is not a hole: write its \`\${{\` as \`$$${ESC}\` ${IN_TEMPLATE} and as \`$${ESC}\` ${ELSEWHERE}, ${INCLUDE}`,
     ],
-    // Already escaped for `${`: shown as written, and the fix keeps its `$$`.
+    // An even run reads the same either way: `$$` is a literal `$` in a text template, and as written elsewhere.
+    ["token: $${{ secrets.TOKEN }}", `'$\${{ secrets.TOKEN }}' is not a hole: write its \`$\${{\` as \`$$${ESC}\`, ${INCLUDE}`],
     [
-      "token: $${{ secrets.TOKEN }}",
-      `\`$\${{ secrets.TOKEN }}\` is not a hole: write \`$$${ESC} secrets.TOKEN }}\`, or put the text in a file you \`!include\``,
+      "a $$${{ x.y }}",
+      `'$$\${{ x.y }}' is not a hole: write its \`$$\${{\` as \`$$$$${ESC}\` ${IN_TEMPLATE} and as \`$$$${ESC}\` ${ELSEWHERE}, ${INCLUDE}`,
     ],
-    // An odd run: the fix makes it even, so no `$` before the escape opens a `${`.
-    ["a $$${{ x.y }}", `\`$$\${{ x.y }}\` is not a hole: write \`$$$$${ESC} x.y }}\`, or put the text in a file you \`!include\``],
   ])("%j", (text, message) => {
     expect(() => readHoles(text, "holes")).toThrow(message);
   });
 
-  test("a hole after a `$` is still a hole", () => {
-    expect(readHoles("cost: ${{amount}}", "holes").holes).toEqual([{ name: "amount", start: 7, end: 17 }]);
+  test("in a double-quoted scalar the fix spells the escape as that scalar writes it", () => {
+    expect(() => readHoles("{{a.b}}", "holes", true)).toThrow('write a literal `{{` as `{{\\"{{\\"}}`');
   });
 
-  test("a fill holds no hole", () => {
-    expect(() => readHoles("Acme {{x}}", "escape")).toThrow(`\`{{x}}\` in a fill: a fill holds no hole; ${FIX}`);
+  test("a message never splits a character, and escapes a lone surrogate", () => {
+    const messageOf = (text: string) => {
+      try {
+        readHoles(text, "holes");
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error("expected a refusal");
+    };
+    const long = messageOf(`{{${"a".repeat(36)}\u{1F600}b}}`);
+    expect(long.isWellFormed()).toBe(true);
+    expect(long).toStartWith(`'{{${"a".repeat(36)}\u{1F600}b}}' is not a hole`);
+    const lone = messageOf("{{\ud83d}}");
+    expect(lone.isWellFormed()).toBe(true);
+    expect(lone).toStartWith("'{{\\ud83d}}' is not a hole");
+    expect(messageOf(`{{${"x".repeat(300)}`)).toStartWith(`'{{${"x".repeat(197)}…' is not a hole`);
+  });
+
+  test("a hole after a `$` is still a hole", () => {
+    expect(readHoles("cost: ${{amount}}", "holes").holes).toEqual([{ name: "amount", start: 7, end: 17 }]);
   });
 
   test("three braces are no hole", () => {
@@ -209,7 +229,7 @@ describe("pass 1, unquoted", () => {
   test("an unquoted {{ that isn't a hole fails at its braces", () => {
     const error = refusal("a: {{a.b}}\n");
     expect(error).toBeInstanceOf(HoleError);
-    expect(error.message).toStartWith("`{{a.b}}` is not a hole");
+    expect(error.message).toStartWith("'{{a.b}}' is not a hole");
     expect(at(error.range!)).toEqual([1, 4, 1, 11]);
   });
 });
@@ -287,7 +307,7 @@ describe("pass 1, keys and merges", () => {
 
   // Only a hole gets the hole's error: a bad `{{` keeps the reader's, and the escape is a mapping as written.
   test.each(["{{a.b}}: 1\n", "a:\n  <<: {{a.b}}\n"])("%j: a bad {{ keeps the reader's message", (text) => {
-    expect(refusal(text).message).toStartWith("`{{a.b}}` is not a hole");
+    expect(refusal(text).message).toStartWith("'{{a.b}}' is not a hole");
   });
 
   test('an unquoted escape as a key is a mapping, as written; quoted it is the text "{{"', () => {
@@ -349,6 +369,20 @@ describe("pass 1, messages", () => {
     expect(refusal(text).message).toEndWith(
       'hint: quote text that starts with a hole or sits inside [...] or {...}, as in "{{company}} triage"',
     );
+  });
+
+  test("the escape a refusal shows is spelled as the scalar writes it", () => {
+    expect(refusal('p: "a {{a.b}}"\n').message).toEndWith('write a literal `{{` as `{{\\"{{\\"}}`');
+    expect(refusal("p: 'a {{a.b}}'\n").message).toEndWith('write a literal `{{` as `{{"{{"}}`');
+    expect(refusal('"{{a.b}}": 1\n').message).toEndWith('write a literal `{{` as `{{\\"{{\\"}}`');
+    expect(refusal('a: !include "p/{{a.b}}"\n').message).toEndWith('write a literal `{{` as `{{\\"{{\\"}}`');
+    expect(SourceDocument.parse('p: "Use {{\\"{{\\"}} user.name }}"\n', "t.yaml").root.value).toEqual({ p: "Use {{ user.name }}" });
+  });
+
+  test("the escape written as is inside double quotes gets the hint to write it as they need", () => {
+    const message = refusal('p: "Use {{"{{"}} user.name }} here"\n').message;
+    expect(message).toEndWith('hint: inside "...", write the escape as {{\\"{{\\"}}');
+    expect(message).not.toContain("hint: quote text");
   });
 
   test("a hole error is the flow template's, not invalid YAML", () => {
