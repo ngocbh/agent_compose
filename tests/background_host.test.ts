@@ -1303,3 +1303,26 @@ test("list() reads a claimed call whose end came here as here, until its claimer
   await advance(drive);
   expect(listed).toEqual({ here: true, progress: "90%", held: false });
 });
+
+test("a crash between background_cancel's record and its result: the resend finds the call cancelled and says so", async () => {
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), callReply(["background_cancel", { handle }, "x1"])];
+  const first = { env, log, tools: { build: build.tool }, models: serving(new ScriptedModel(replies, CONFIG)) };
+  // The cancel's result is refused, as a crash right after its record would leave it.
+  const cut = (_log: RunLog, record: unknown) => {
+    if (record instanceof NodeStepRecord && record.step["call_id"] === "x1") throw new Error("cut");
+  };
+  await withAppendHook(cut, async () => {
+    await runFlow(flow, {}, { ...first, runId: "r" });
+    await send(log, "m", userText("go"), { env });
+    await expect(advance(first)).rejects.toThrow("cut");
+  });
+  expect(readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord)).toHaveLength(1);
+  await advance({ env, log, tools: { build: build.tool }, models: serving(new ScriptedModel([textReply("done")], CONFIG)) });
+  expect(resultText(stepsOf(log, "loop#0/chat"), "x1")).toBe("build 1 has already ended: cancelled.");
+  expect(readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord)).toHaveLength(1);
+});

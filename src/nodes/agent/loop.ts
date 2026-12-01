@@ -283,12 +283,12 @@ export async function runAgent(ctx: AgentRunContext): Promise<Output | Pending |
     return new ToolSpec({ name, description, parameters: shownParameters(ctx, tool) });
   };
   const bound = requestToolSpecs(granted, specOf, skills.size > 0 ? loadSkillTool() : null, shownBuiltins(ctx))!;
-  // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.
-  const resumable = new Set(
-    granted
-      .filter((each) => toolset.resolve([{ group: each.group, name: each.tool }])[0]!.resumable === true)
-      .map((each) => each.visible),
-  );
+  // A tool built by an older copy of yian has no `resumable` field, and isn't resumable. The
+  // background built-ins are: a cut call of one is sent again.
+  const resumable = new Set([
+    ...granted.filter((each) => toolset.resolve([{ group: each.group, name: each.tool }])[0]!.resumable === true).map((each) => each.visible),
+    ...(ctx.backgroundTools === true ? BACKGROUND_TOOL_NAMES : []),
+  ]);
   const backgrounds = new Set(
     granted
       .filter((each) => shownBackground(ctx, toolset.resolve([{ group: each.group, name: each.tool }])[0]!) !== null)
