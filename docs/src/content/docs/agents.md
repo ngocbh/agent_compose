@@ -728,8 +728,9 @@ output: ${worker.output :- "(stopped)"}
 
 - **Steers.** Before each model call, the agent reads everything queued in the inbox and sends it
   with that request as a user message. A steer that arrives during the final answer gets one more
-  model call, within `max_tool_iterations`. An agent with [structured output](/agents/#structured-output) and
-  no tools or skills reads its steers once, before its only call.
+  model call, within `max_tool_iterations`. An agent with
+  [structured output](/agents/#structured-output) and no tools or skills reads its steers once,
+  before its only call.
 - **Waiting tools.** A tool call that waits, such as a long command, can end early when a steer
   arrives, so the agent reads it at its next step, once the reply's other calls end: the tool
   watches [`ctx.steered`](/embedding/#tools-and-skills), which is already aborted when the steer
