@@ -20,12 +20,19 @@ import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
-import { BackgroundCancelled, type BackgroundCancelWhy, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
+import {
+  BackgroundCancelled,
+  type BackgroundCancelWhy,
+  type BackgroundLabels,
+  BackgroundTimedOut,
+  labelStem,
+  toolLabelRefusal,
+} from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
-import { type EndNote, endNote, type NoteLimits, runningNote } from "./background_notes.ts";
+import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
 import type { DeliveryOp } from "./engine.ts";
 import {
   BackgroundCancelledRecord,
@@ -200,8 +207,10 @@ interface LiveCall {
   readonly call: AdoptedCall;
   notes: number;
   over: boolean;
-  /** Resolves once a record cancelled the call, which then sends nothing. */
-  readonly dropped: PromiseWithResolvers<null>;
+  /** Resolves with `null` once a record cancelled the call, which then sends nothing, or with its end at its time limit. */
+  readonly stopped: PromiseWithResolvers<CallEnd | null>;
+  /** Aborted once the call is over, which clears its time limit's timer. */
+  readonly timer: AbortController;
 }
 
 /** Why `record` cancels background calls, or `null` when it cancels none. */
@@ -274,9 +283,14 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live: LiveCall = { call, notes: 0, over: false, dropped: Promise.withResolvers() };
+    const live: LiveCall = { call, notes: 0, over: false, stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
+    const { timeLimitS: limit, startedAt } = call;
+    // What is left of its limit by the run's clock, slept on the owner's own timers.
+    const left = limit === null ? null : startedAt + limit * 1000 - this.#segment.scheduler.now();
+    if (left !== null) this.#ports.timers.sleep(Math.max(0, left), live.timer.signal).then(() => this.#timeOut(live, limit!), () => {});
     const ending: Promise<void> = this.#end(live).finally(() => {
+      live.timer.abort();
       this.#live.delete(call.handle);
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
@@ -427,7 +441,14 @@ export class LogOwner {
     if (this.#cancelled.has(call.handle)) return;
     this.#cancelled.add(call.handle);
     call.abort(new BackgroundCancelled(why));
-    this.#live.get(call.handle)?.dropped.resolve(null);
+    this.#live.get(call.handle)?.stopped.resolve(null);
+  }
+
+  /** Stop `live`, still running at its time limit of `seconds`: abort it, and end it as timed out. */
+  #timeOut(live: LiveCall, seconds: number): void {
+    if (live.over || this.#cancelled.has(live.call.handle)) return;
+    live.call.abort(new BackgroundTimedOut(seconds));
+    live.stopped.resolve(timedOutEnd(seconds));
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
@@ -441,11 +462,12 @@ export class LogOwner {
   }
 
   /**
-   * Wait for `call` to end, then send its end note; never rejects. A call a record cancelled sends
-   * none, and isn't waited for; one that ends while notes are held settles `held`. A note the run refuses as
-   * `ended` or `settled` is dropped, since no one waits for it. Any other refusal settles the call
-   * `refused` with its result, warned of unless the inbox closed, so its handle never stays open;
-   * any other failure leaves it open, with a warning.
+   * Wait for `call` to end, or to reach its time limit, then send its end note; never rejects. A
+   * timed-out call's note gives its limit as its time, and its later value is dropped. A call a
+   * record cancelled sends none, and isn't waited for; one that ends while notes are held settles
+   * `held`. A note the run refuses as `ended` or `settled` is dropped, since no one waits for it.
+   * Any other refusal settles the call `refused` with its result, warned of unless the inbox
+   * closed, so its handle never stays open; any other failure leaves it open, with a warning.
    */
   async #end(live: LiveCall): Promise<void> {
     const { call } = live;
@@ -455,12 +477,13 @@ export class LogOwner {
     let note!: EndNote;
     let seq: number;
     try {
-      const ended = await Promise.race([call.ended, live.dropped.promise]);
+      const ended = await Promise.race([call.ended, live.stopped.promise]);
       live.over = true;
       // The run would refuse it, after a pointless open of its log.
       if (ended === null || this.#cancelled.has(call.handle)) return;
       end = ended;
-      note = endNote(call, end, { ...this.#segment.limits, now: this.#segment.scheduler.now() });
+      const now = end.outcome === "timed_out" ? call.startedAt + call.timeLimitS! * 1000 : this.#segment.scheduler.now();
+      note = endNote(call, end, { ...this.#segment.limits, now });
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;

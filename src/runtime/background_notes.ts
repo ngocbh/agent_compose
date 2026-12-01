@@ -22,6 +22,16 @@ export interface NoteLimits {
 /** The limits that cut a note's text. */
 type Cut = Pick<NoteLimits, "noteChars" | "maxEventBytes">;
 
+/**
+ * Return the end of a call its owner stopped at its time limit of `seconds`: its note says so, with
+ * the limit in its largest whole unit (`30m`).
+ */
+export function timedOutEnd(seconds: number): CallEnd {
+  const [unit, size] = ([["d", 86_400], ["h", 3_600], ["m", 60]] as const).find(([, size]) => seconds % size === 0) ?? ["s", 1];
+  const text = `It was stopped at its time limit (${seconds / size}${unit}).`;
+  return { outcome: "timed_out", text, result: text };
+}
+
 /** A call's end note: the text its agent reads, the message that carries it, and the result to record. */
 export interface EndNote {
   readonly text: string;

@@ -61,6 +61,8 @@ export interface WindowPlan {
   readonly ask: ((signal: AbortSignal, context: BackgroundContext) => unknown) | null;
   /** How long its move waits for the hook's answer, in milliseconds. */
   readonly graceMs: number;
+  /** Its recorded time limit in seconds, from its start; `null` for none. */
+  readonly timeLimitS: number | null;
 }
 
 /**
@@ -83,7 +85,8 @@ export function windowPlan(
   if (steps === undefined || callId === undefined || !background.holdsMessages(steerInbox.inbox)) return null;
   const { label, onYield } = tool.background!;
   const graceMs = current().backgroundYieldGraceSeconds * 1000;
-  return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs };
+  const timeLimitS = shownBackground(ctx, tool)!.time_limit_s;
+  return { stem: label ?? visible, waitMs: waitS * 1000, ask: onYield === null ? null : ask, graceMs, timeLimitS };
 }
 
 /**
@@ -257,7 +260,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       }
       try {
         const { node, startedAt } = call;
-        background.adopt({ ...fields, node, startedAt, ended, abort: (reason) => own.abort(reason) });
+        background.adopt({ ...fields, node, startedAt, timeLimitS: call.plan.timeLimitS, ended, abort: (reason) => own.abort(reason) });
       } catch (error) {
         own.abort(error);
         reject(error);

@@ -10,7 +10,7 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
-import { BackgroundCancelled } from "../../src/tools/background.ts";
+import { BackgroundCancelled, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
@@ -33,7 +33,7 @@ import {
 } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
-import { settleTicks } from "../helpers/background_flows.ts";
+import { settleTicks, until } from "../helpers/background_flows.ts";
 
 /** A call's handle. */
 const H = "r/chat/1/0";
@@ -50,7 +50,7 @@ const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
 /** The call `build 1` of `chat`, which ends when `ended` settles. */
 function buildCall(ended: Promise<CallEnd>, startedAt = 0): AdoptedCall {
-  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, ended, abort: () => {} };
+  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, timeLimitS: null, ended, abort: () => {} };
 }
 
 /**
@@ -406,6 +406,32 @@ test("the owner aborts a live call only when a record settles it cancelled, with
   expect(log.live().map((call) => call.handle)).toEqual([h2]);
   expect(await log.note(h1, "still here", false)).toEqual({ sent: false, reason: "the call has ended" });
   expect(sent).toEqual([]);
+});
+
+test("a call past its time limit is aborted on the owner's timers, and its end note says so; null sets no timer", async () => {
+  const timers = virtualScheduler(0);
+  const run = virtualScheduler(600_000); // the segment's clock, 10 minutes after the calls started: only its now() is read
+  const { owners: background, sent } = owners({ timers });
+  const log = background.forLog(LOG, { ...SEGMENT, scheduler: run });
+  const aborts: [string, unknown][] = [];
+  const late = Promise.withResolvers<CallEnd>();
+  const call = (handle: string, timeLimitS: number | null, ended: Promise<CallEnd>): AdoptedCall =>
+    ({ ...buildCall(ended), handle, timeLimitS, abort: (reason) => void aborts.push([handle, reason]) });
+  log.adopt(call(H, 1800, late.promise));
+  log.adopt(call("r/chat/1/1", null, new Promise(() => {})));
+  await timers.sleep(1_199_000); // what is left of its limit by the run's clock, less a second
+  expect(aborts).toEqual([]);
+  await timers.sleep(1_000);
+  await until(() => sent.length === 1);
+  expect(aborts.map(([handle, reason]) => [handle, reason instanceof BackgroundTimedOut && reason.seconds])).toEqual([[H, 1800]]);
+  expect(run.now()).toBe(600_000); // the run's clock never moved
+  expect(sent[0]).toMatchObject({ key: `background:${H}:end`, background: { handle: H, outcome: "timed_out" } });
+  const text = (sent[0] as { event: { parts: { text: string }[] } }).event.parts[0]!.text;
+  expect(text).toBe(`build 1 (handle \`${H}\`) ended after 1800 s: timed_out.\n\nIt was stopped at its time limit (30m).`);
+  // A tool that ignores its abort is dropped: its late value is never sent.
+  late.resolve(END);
+  await settleTicks();
+  expect([sent.length, log.live().map((each) => each.handle)]).toEqual([1, ["r/chat/1/1"]]);
 });
 
 test("an onNote that rejects is warned of, never an unhandled rejection", async () => {

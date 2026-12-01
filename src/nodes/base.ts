@@ -670,9 +670,9 @@ export interface BackgroundCallView {
   readonly startedAt: number;
 }
 
-/** How an adopted call ended, in the text the agent rendered for it. */
+/** How an adopted call ended, in the text the agent rendered for it, or its owner's when its time limit stopped it. */
 export interface CallEnd {
-  readonly outcome: "done" | "failed";
+  readonly outcome: "done" | "failed" | "timed_out";
   /** The end note's text. */
   readonly text: string;
   /** The call's whole result. */
@@ -689,6 +689,8 @@ export interface AdoptedCall {
   readonly node: string;
   /** When it started, in epoch milliseconds. */
   readonly startedAt: number;
+  /** The longest it runs from its start, in seconds, as its tool's background is recorded; `null` for no limit. */
+  readonly timeLimitS: number | null;
   /** Settles when the call ends; never rejects. */
   readonly ended: Promise<CallEnd>;
   /** Abort the call, with one of the background abort reasons. */

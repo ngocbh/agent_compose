@@ -22,7 +22,7 @@ import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
-import { type BackgroundCancelled, backgroundEnd, type YieldInfo } from "../../src/tools/background.ts";
+import { type BackgroundCancelled, backgroundEnd, type BackgroundOptions, type YieldInfo } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
 import type { GatedCall } from "../../src/tools/gate.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
@@ -340,7 +340,7 @@ test("a steer that lands just after the call ended in its window moves nothing: 
   const steer = new AbortController();
   const writes: string[] = [];
   let done: Promise<unknown> = Promise.resolve();
-  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", replySeq: 1, startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
+  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000, timeLimitS: null }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", replySeq: 1, startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
   const ports = {
     background: fakeBackground(),
     scheduler: virtualScheduler(0),
@@ -541,6 +541,15 @@ test("a call moved after an interrupt-cancel that follows its reply is cancelled
   const { steps: kept } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: slowTool({ wait: 0 }).tool }, background: later }));
   expect(yieldOf(kept, "c1")).toMatchObject({ cancelled: false });
   expect(later.adopted).toHaveLength(1);
+});
+
+test("an adopted call carries its tool's recorded time limit: its own, else the setting's, and none for null", async () => {
+  const cases: [BackgroundOptions, number | null][] = [[{ wait: 0 }, 1800], [{ wait: 0, timeLimit: 60 }, 60], [{ wait: 0, timeLimit: null }, null]];
+  for (const [declared, limit] of cases) {
+    const background = fakeBackground();
+    await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: slowTool(declared).tool }, background }));
+    expect(background.adopted[0]!.timeLimitS).toBe(limit);
+  }
 });
 
 test("a call in background mode that rejects with an abort as it moves fails: no interrupt reached its tool", async () => {
