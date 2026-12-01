@@ -445,6 +445,18 @@ test("a host stop records the end of the run's background calls before the segme
   expect(backgroundOfLog(log).map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
 });
 
+test("a host stop aborts this process's calls; a crash before its record leaves the handles open", async () => {
+  const stopped = await stoppedRunWithMovedCall();
+  expect((stopped.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("stop");
+  const crash = (_log: RunLog, record: unknown) => {
+    if (record instanceof BackgroundCancelledRecord) throw new Error("crash");
+  };
+  const crashed = await withAppendHook(crash, () => stoppedRunWithMovedCall());
+  expect((crashed.raised as Error).message).toBe("stop");
+  expect(backgroundOfLog(crashed.log).map((call) => call.state)).toEqual(["open"]);
+  expect(crashed.build.calls[0]!.ctx.signal.aborted).toBe(false); // left to the restart rule
+});
+
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {
   // The agent runs in `runFlow`'s own segment, then the run waits at a take.
   const flow = await loadFlow(`

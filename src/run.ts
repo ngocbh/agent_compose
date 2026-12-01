@@ -5281,7 +5281,7 @@ async function driveSegment(
   try {
     events.push(...(await running));
   } catch (error) {
-    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, error);
+    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, parts.background, error);
     throw error;
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
@@ -5292,12 +5292,15 @@ async function driveSegment(
 
 /**
  * Record, after a host stop and while the segment still holds the log, that it ended the run's open
- * background calls: one `background_cancelled{why: stop}`. A refused append is noted on `error`.
+ * background calls: one `background_cancelled{why: stop}`, after which this process's owner
+ * aborts its own. A refused append is noted on `error`, and leaves the calls open.
  */
-function stopBackground(state: RunState, appender: RunLog, error: unknown): void {
+function stopBackground(state: RunState, appender: RunLog, background: SegmentBackground | null, error: unknown): void {
   try {
     const prepared = prepareBackgroundCancelled(state, { inbox: null, handles: null, why: "stop" });
-    if (prepared !== null) commitPrepared(appender, state, prepared);
+    if (prepared === null) return;
+    commitPrepared(appender, state, prepared);
+    background?.owner.sawRecord(prepared.record, state.background);
   } catch (refusal) {
     noteCleanup(error, refusal, "recording the end of its background calls also raised");
   }
