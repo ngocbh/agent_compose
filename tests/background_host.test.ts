@@ -448,6 +448,19 @@ test("a host stop records the end of the run's background calls before the segme
   expect(backgroundOfLog(log).map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
 });
 
+test("a host stop while an advance sets up its segment records the end of the run's background calls too", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, env, drive } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  await send(log, "m", userText("again"), { env });
+  const stop = new AbortController();
+  // The check runs while the log is held, before the segment's engine runs: the stop lands there.
+  const checkLlmConfigs = async () => stop.abort(new Error("stop"));
+  expect(((await rejected(advance({ ...drive, signal: stop.signal, checkLlmConfigs }))) as Error).message).toBe("stop");
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: null, handles: [handleOf(log, "c1")], why: "stop" }));
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("stop");
+});
+
 test("a host stop aborts this process's calls; a crash before its record leaves the handles open", async () => {
   const stopped = await stoppedRunWithMovedCall();
   expect((stopped.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("stop");

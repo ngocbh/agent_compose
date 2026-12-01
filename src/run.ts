@@ -2032,6 +2032,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     let memories: RunMemories | null = null;
     let primary: { error: unknown } | null = null;
     let keep: () => IdleRun | null = () => null;
+    // The run's state while the segment is set up, before its engine runs.
+    let settingUp: RunState | null = null;
     try {
       authority = openLog(locator, clock, runHold.idle);
       const opened = authority;
@@ -2043,6 +2045,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const kept = reusable(runHold.idle, authority, key, { hostFlow, credentials });
       const flow = kept?.flow ?? (await resumedFlow(log, start, hostFlow));
       const state = kept?.state ?? replayRunLog(flow, authority, credentials);
+      settingUp = state;
       // The caller's credentials, which the replay used, before a flow that sends no host key
       // drops them below: a later call passing the same ones then reuses the entry.
       keep = () => idleRun(state, flow, key, opened, { hostFlow, ...credentials });
@@ -2136,6 +2139,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
       const delivery = { env, flow: hostFlow, ...credentials };
       const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
+      settingUp = null;
       const events = await driveSegment(state, appender, lead, {
         options,
         numWorkers,
@@ -2152,6 +2156,11 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       return resultFromState(state, log, events, reopened.drift, background?.owner);
     } catch (error) {
       primary = { error };
+      // A stop while the segment was set up (its servers, modules or memories opening) ends the
+      // run's background calls too; once its engine runs, the segment records that itself.
+      if (settingUp !== null && signal?.aborted === true && error === signal.reason) {
+        stopBackground(settingUp, authority!, BACKGROUND.ownerOf(key), error);
+      }
       throw error;
     } finally {
       // A segment that returned its result has every record in the log.
@@ -5284,7 +5293,7 @@ async function driveSegment(
   try {
     events.push(...(await running));
   } catch (error) {
-    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, parts.background, error);
+    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, parts.background?.owner, error);
     throw error;
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
@@ -5295,15 +5304,15 @@ async function driveSegment(
 
 /**
  * Record, after a host stop and while the segment still holds the log, that it ended the run's open
- * background calls: one `background_cancelled{why: stop}`, after which this process's owner
- * aborts its own. A refused append is noted on `error`, and leaves the calls open.
+ * background calls: one `background_cancelled{why: stop}`, after which `owner`, this process's
+ * owner of the log, aborts its own. A refused append is noted on `error`, and leaves the calls open.
  */
-function stopBackground(state: RunState, appender: RunLog, background: SegmentBackground | null, error: unknown): void {
+function stopBackground(state: RunState, appender: RunLog, owner: LogOwner | undefined, error: unknown): void {
   try {
     const prepared = prepareBackgroundCancelled(state, { inbox: null, handles: null, why: "stop" });
     if (prepared === null) return;
     commitPrepared(appender, state, prepared);
-    background?.owner.sawRecord(prepared.record, state.background);
+    owner?.sawRecord(prepared.record, state.background);
   } catch (refusal) {
     noteCleanup(error, refusal, "recording the end of its background calls also raised");
   }
