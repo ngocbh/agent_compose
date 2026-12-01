@@ -2,20 +2,18 @@
  * Flow templates: a flow file with `{{name}}` holes, which never loads as a flow, and the
  * fillings that fill them.
  *
- * Knows about: compose's source layer, parse, nodes and helpers, the loader's file types,
- * diagnostics, typesys.
+ * Knows about: compose's source layer, parse, nodes and helpers, defaults, diagnostics, typesys.
  */
 
 import { current } from "../defaults.ts";
 import { compareCodeUnits, getCloseMatches, reprText, SourceRange } from "../diagnostics.ts";
 import { isRecord, type ValueRecord } from "../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
-import { includeFile } from "./helpers/tags.ts";
+import { type IncludeReader, readIncluded, type ReadFile } from "./helpers/includes.ts";
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
-import type { IncludeReader, ReadFile } from "./loader.ts";
 import { notTextError } from "./nodes/base.ts";
 import { type FlowIdentity, keyProblem, parseSourceDocument } from "./parse/file.ts";
-import { type Fill, HoleError, includeExample, includeTag, SourceDocument, SourceSyntaxError } from "./source/index.ts";
+import { type Fill, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
 
 /** The diagnostic code of a load refused because the flow is a flow template: a hole is still open. */
 export const FLOW_TEMPLATE = "compose.flow_template";
@@ -331,13 +329,10 @@ async function parseFillingText(layer: Layer): Promise<SourceDocument> {
   if (first.includes.length === 0) return first;
   const diagnostics = LoadDiagnostics.fromDocument(first);
   const texts = new Map<string, string>();
-  for (const { path, range, type } of first.includes) {
-    if (texts.has(path)) continue;
-    const fail = (message: string) => diagnostics.error(message, { range });
-    const file = includeFile(path, type);
-    if (path === "") throw fail(`${includeTag(type)} needs a file path, e.g. ${includeExample(type)}`);
-    if (path.includes("\0")) throw fail(`${file} holds a NUL character; write the path without it`);
-    texts.set(path, await layer.includes(path, fail, file));
+  for (const site of first.includes) {
+    if (texts.has(site.path)) continue;
+    const fail = (message: string) => diagnostics.error(message, { range: site.range });
+    texts.set(site.path, await readIncluded(site, layer.includes, fail));
   }
   return parseLayer(layer.text, layer.label, texts);
 }

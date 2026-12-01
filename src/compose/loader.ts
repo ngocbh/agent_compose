@@ -82,6 +82,7 @@ import { INLINE_FLOW_PREFIX } from "./desugar/inline_bodies.ts";
 import { LoadDiagnostics, LoadError, rejectRemovedMemoryKey } from "./helpers/errors.ts";
 import { type MemoryClass, type MemoryTypeTable, memoryTypeTools, NO_MEMORY_TYPES } from "./helpers/memory.ts";
 import { boundaryFieldRanges, pathText } from "./helpers/source.ts";
+import { type IncludeReader, readIncluded, type ReadFile } from "./helpers/includes.ts";
 import { includeFile, rejectUnreadTags } from "./helpers/tags.ts";
 import { type ModuleRefParts, moduleRefParts, parseUsesRef } from "./helpers/uses.ts";
 import { checkEnvValues } from "./helpers/value_nesting.ts";
@@ -102,8 +103,6 @@ import {
 import { scopeOrigin, SourceCatalog, SourceCatalogBuilder } from "./source/catalog.ts";
 import {
   type Fill,
-  includeExample,
-  includeTag,
   SourceAccessError,
   SourceCursor,
   SourceDocument,
@@ -385,19 +384,6 @@ function rejectReservedCallableNames(
       );
     }
   }
-}
-
-/**
- * A file a load read from disk, a flow or a file one includes: its text, and the path each `uses:`
- * and `!include` path in it resolved to.
- */
-export interface ReadFile {
-  readonly text: string;
-  /**
-   * Each `uses:` ref written in the file (`usesRef`) and each `!include` path as
-   * `include:<path>`, mapped to the real path it resolved to.
-   */
-  readonly refs: Map<string, string>;
 }
 
 /** The `refs` key prefix of an `!include` path; a local `uses:` ref never has a scheme. */
@@ -1060,12 +1046,6 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
   }
 }
 
-/**
- * Reads the file an `!include` path names; `fail` makes the error, at the value, for one it can't,
- * and `file` is how its messages name the file (`includeFile`).
- */
-export type IncludeReader = (path: string, fail: (message: string) => LoadError, file: string) => Promise<string>;
-
 /** How messages speak of the file that names the one read, and of naming another. */
 interface Naming {
   /** The file that names it: `<owner>'s folder`. */
@@ -1140,18 +1120,15 @@ async function parseIncluding(
   const texts = new Map<string, string>();
   const values = new Map<string, SourceDocument>();
   const textTypes = new Set<string>();
-  for (const { path, range, type } of document.includes) {
+  for (const site of document.includes) {
+    const { path, range, type } = site;
     const fail = (message: string) => diagnostics.error(message, { range });
-    const file = includeFile(path, type);
-    if (!texts.has(path)) {
-      if (path === "") throw fail(`${includeTag(type)} needs a file path, e.g. ${includeExample(type)}`);
-      // No file system takes it; Node and Bun throw a TypeError naming the absolute path.
-      if (path.includes("\0")) throw fail(`${file} holds a NUL character; write the path without it`);
-      texts.set(path, await read(path, fail, file));
-    }
+    if (!texts.has(path)) texts.set(path, await readIncluded(site, read, fail));
     if (type === null) continue;
     if (textual(type)) textTypes.add(type);
-    else if (!values.has(path)) values.set(path, readIncludedValue(texts.get(path)!, path, file, fail));
+    else if (!values.has(path)) {
+      values.set(path, readIncludedValue(texts.get(path)!, path, includeFile(path, type), fail));
+    }
   }
   return parseSourceDocument(text, label, texts, { values, textTypes }, holeFills);
 }
