@@ -52,7 +52,7 @@ describe("parseLayer", () => {
 
   test("a {{ that isn't the escape is the reader's error; bad YAML is an invalid filling", () => {
     expect(loadError(() => parseLayer("id: a\ntemplate: ./t\nfill:\n  x: '{{y}}'\n", "f.yaml")).message).toStartWith(
-      "'{{y}}' in a fill: a fill holds no hole",
+      "'{{y}}' in a filling: a filling holds no hole",
     );
     expect(loadError(() => parseLayer("fill: [\n", "f.yaml")).message).toStartWith("invalid filling: ");
   });

@@ -120,9 +120,15 @@ describe("readHoles refuses", () => {
     expect(() => readHoles("{{{x}}}", "holes")).toThrow(/is not a hole/);
   });
 
-  test("a fill holds no hole; any other {{ in it gets the flow file's message", () => {
-    expect(() => readHoles("Acme {{x}}", "escape")).toThrow(`'{{x}}' in a fill: a fill holds no hole; ${FIX}`);
+  test("a filling holds no hole; any other {{ in it gets the flow file's message", () => {
+    expect(() => readHoles("Acme {{x}}", "escape")).toThrow(`'{{x}}' in a filling: a filling holds no hole; ${FIX}`);
     expect(() => readHoles("{{café}}", "escape")).toThrow(`'{{café}}' is not a hole: ${NAME}; ${FIX}`);
+  });
+
+  test("in a filling, a {{ right after a $ gets the flow file's $ advice, a hole's name or not", () => {
+    for (const text of ["run ${{ x }}", "run ${{ secrets.T }}"]) {
+      expect(() => readHoles(text, "escape")).toThrow(`as \`$$${ESC}\` ${IN_TEMPLATE} and as \`$${ESC}\` ${ELSEWHERE}, ${INCLUDE}`);
+    }
   });
 });
 

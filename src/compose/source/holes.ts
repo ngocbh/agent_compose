@@ -87,10 +87,12 @@ export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): R
     while (last > first && text[last - 1] === " ") last--;
     const name = text.slice(first, last);
     const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
-    if (!closed || !HOLE_NAME.test(name)) throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
+    // In a filling, a `{{` right after a `$` gets the `$` advice a flow file's would.
+    if (!closed || !HOLE_NAME.test(name) || (mode === "escape" && text[at - 1] === "$")) {
+      throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
+    }
     if (mode === "escape") {
-      const fix = `write a literal \`{{\` as \`${escape}\``;
-      throw new HoleError(`${shown(text, at, close + 2)} in a fill: a fill holds no hole; ${fix}`);
+      throw new HoleError(`${shown(text, at, close + 2)} in a filling: a filling holds no hole; ${literalFix(escape)}`);
     }
     holes.push(Object.freeze({ name, start: out.length, end: out.length + close + 2 - at }));
     out += text.slice(at, close + 2);
@@ -101,12 +103,17 @@ export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): R
   return { text: out, holes: Object.freeze(holes), whole };
 }
 
+/** The fix for a `{{` that is no hole: the escape, as `escape` spells it. */
+function literalFix(escape: string): string {
+  return `write a literal \`{{\` as \`${escape}\``;
+}
+
 /**
  * The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its
  * line); `escape` is the escape as the scalar writes it.
  */
 function notAHole(text: string, at: number, end: number, escape: string): string {
-  const fix = `write a literal \`{{\` as \`${escape}\``;
+  const fix = literalFix(escape);
   if (text[at - 1] === "$") {
     // GitHub Actions' `${{ ... }}`. In a text template `$$` reads as `$`, so the run of `$` before
     // the escape must be even there, or its last `$` opens a `${` once the escape reads as `{{`;

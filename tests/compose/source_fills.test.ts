@@ -24,14 +24,38 @@ describe("parseFilling", () => {
   });
 
   test.each([
-    ["a hole", "fill:\n  x: {{y}}\n", "'{{y}}' in a fill: a fill holds no hole"],
-    ["a quoted hole", 'fill:\n  x: "a {{y}}"\n', "'{{y}}' in a fill: a fill holds no hole"],
+    ["a hole", "fill:\n  x: {{y}}\n", "'{{y}}' in a filling: a filling holds no hole"],
+    ["a quoted hole", 'fill:\n  x: "a {{y}}"\n', "'{{y}}' in a filling: a filling holds no hole"],
+    ["a hole outside fill:", "id: '{{y}}'\nfill: {x: 1}\n", "'{{y}}' in a filling: a filling holds no hole"],
     ["a tag", "fill:\n  x: !str y\n", "a tag (`!str`) can't be used here"],
     ["an anchor", "fill:\n  x: &a y\n", "an anchor (`&a`) can't be used here"],
     ["a merge key", "fill:\n  <<: {x: 1}\n", "a `<<:` merge key can't be used here"],
     ["an !include(T) of a YAML type", "fill:\n  x: !include(list(str)) a.yaml\n", "a filling can't use `!include(list(str))`"],
   ])("a filling refuses %s", (_, text, message) => {
     expect(() => SourceDocument.parseFilling(text, "f.yaml")).toThrow(message);
+  });
+
+  test.each([
+    ["id: !include a.md\nfill: {x: 1}\n", "!include"],
+    ["template: !include a.md\nfill: {x: 1}\n", "!include"],
+    ["name: !include(str) a.md\nfill: {x: 1}\n", "!include(str)"],
+    ["version: !include(list(str)) a.yaml\nfill: {x: 1}\n", "!include(list(str))"],
+    ["fill: !include a.md\n", "!include"],
+  ])("%j: a filling's !include goes only on a value under fill:", (text, tag) => {
+    expect(() => SourceDocument.parseFilling(text, "f.yaml", new Map([["a.md", "x"]]))).toThrow(
+      `a filling's \`${tag}\` goes only on a value under \`fill:\`; write this value out here`,
+    );
+  });
+
+  test("a YAML error by the escape written as is in double quotes says how to write it; no other {{ hint", () => {
+    let message = "";
+    try {
+      SourceDocument.parseFilling('fill:\n  x: "a {{"{{"}} b"\n', "f.yaml");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toEndWith('\nhint: inside "...", write the escape as {{\\"{{\\"}}');
+    expect(() => SourceDocument.parseFilling("fill:\n  x: [{{y}}\n", "f.yaml")).toThrow(/^(?![\s\S]*hint: quote)/);
   });
 
   test("a filling's !include and !include(str) read as in a flow file", () => {

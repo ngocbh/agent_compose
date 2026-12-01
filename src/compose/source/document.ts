@@ -575,10 +575,12 @@ export class SourceDocument {
         const lineStart = source.lastIndexOf("\n", at - 1) + 1;
         const lineEnd = source.indexOf("\n", at);
         const line = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
-        if (mode === "holes" && line.includes("{{")) {
-          // The escape written as is after a `"` ends a double-quoted scalar at its own quote.
+        if (mode !== "off" && line.includes("{{")) {
+          // The escape written as is after a `"` ends a double-quoted scalar at its own quote; a
+          // filling holds no hole, so only a flow file gets the quoting hint.
           const escapeAt = line.indexOf(HOLE_ESCAPE);
-          message += `\n${escapeAt > 0 && line.lastIndexOf('"', escapeAt - 1) >= 0 ? QUOTED_ESCAPE_HINT : QUOTE_HINT}`;
+          if (escapeAt > 0 && line.lastIndexOf('"', escapeAt - 1) >= 0) message += `\n${QUOTED_ESCAPE_HINT}`;
+          else if (mode === "holes") message += `\n${QUOTE_HINT}`;
         }
         throw new SourceSyntaxError(message, pointRange(starts, at));
       }
@@ -802,16 +804,19 @@ function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<num
 
 /**
  * Throw at the first tag, anchor, alias or `<<:` merge key in `flow`, in document order: a file
- * `!include(T)` reads is a plain value. A `filling` may use `!include` and `!include(str)`.
+ * `!include(T)` reads is a plain value. A `filling` may use `!include` and `!include(str)` on and
+ * in the values under its top-level `fill:`.
  *
  * @throws SourceSyntaxError at the first one.
  */
 function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf, filling: boolean): void {
   const contents = flow.document.contents;
-  const stack: ParsedNode[] = contents === null ? [] : [contents];
+  // Where a node sits: the top level, the `fill:` mapping, under it, or anywhere else.
+  type Place = "top" | "fill" | "in" | "out";
+  const stack: [ParsedNode, Place][] = contents === null ? [] : [[contents, "top"]];
   const fix = "write the value out in plain YAML";
   while (stack.length > 0) {
-    const node = stack.pop()!;
+    const [node, place] = stack.pop()!;
     if (isAlias(node)) {
       const at = pointRange(starts, node.range[0]);
       throw new SourceSyntaxError(`an alias (\`*${node.source}\`) can't be used here; ${fix}`, at);
@@ -821,7 +826,10 @@ function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: S
     if (node.tag !== undefined || span.bare) {
       const tag = writtenTag(node.tag ?? "!");
       // A filling's own `!include` and `!include(str)` read as in a flow file, from its folder.
-      const read = filling && (tag === `!${INCLUDE_TAG}` || tag === `!${INCLUDE_TAG}(${TEXT_TYPE})`);
+      const read = filling && place === "in" && (tag === `!${INCLUDE_TAG}` || tag === `!${INCLUDE_TAG}(${TEXT_TYPE})`);
+      if (filling && place !== "in" && isIncludeTag(tag)) {
+        throw new SourceSyntaxError(`a filling's \`${tag}\` goes only on a value under \`fill:\`; write this value out here`, at);
+      }
       if (!read && filling && isIncludeTag(tag)) {
         throw new SourceSyntaxError(
           `a filling can't use \`${tag}\`, since it can't see the flow template's typedefs; write the value, ` +
@@ -834,7 +842,8 @@ function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: S
     if (node.anchor !== undefined) {
       throw new SourceSyntaxError(`an anchor (\`&${node.anchor}\`) can't be used here; ${fix}`, at);
     }
-    const children: ParsedNode[] = [];
+    const children: [ParsedNode, Place][] = [];
+    const inner: Place = place === "fill" || place === "in" ? "in" : "out";
     if (isMap(node)) {
       for (const pair of node.items) {
         const key = pair.key as ParsedNode;
@@ -842,11 +851,12 @@ function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: S
           const keyAt = pointRange(starts, key.range[0]);
           throw new SourceSyntaxError(`a \`<<:\` merge key can't be used here; ${fix}`, keyAt);
         }
-        children.push(key);
-        if (pair.value !== null) children.push(pair.value as ParsedNode);
+        children.push([key, inner]);
+        const value = place === "top" && isScalar(key) && key.source === "fill" ? "fill" : inner;
+        if (pair.value !== null) children.push([pair.value as ParsedNode, value]);
       }
     } else if (isSeq(node)) {
-      children.push(...(node.items as ParsedNode[]));
+      for (const item of node.items) children.push([item as ParsedNode, inner]);
     }
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]!);
   }
