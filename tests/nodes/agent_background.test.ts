@@ -726,3 +726,17 @@ test("the cap's text points to the built-ins", () => {
   install({ ...BUILTIN, backgroundMaxOpen: 1 });
   expect(capRefusal(1)).toBe("1 background call is open: wait on one with background_wait, or stop one with background_cancel.");
 });
+
+test("background_list lists the agent's open calls with how long they ran, their progress and where they run", async () => {
+  // build 1 and build 3 run here, their notes held; build 2's owner is another process; build 0 settled.
+  const background = fakeBackground({ used: ["build 0"], open: ["build 1", "build 2", "build 3"], here: { "build 1": "40%", "build 3": null }, held: true });
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("background_list"), background, scheduler: virtualScheduler(12_000) }));
+  expect(resultText(steps, "c1")).toBe(
+    "3 background calls are open:\n" +
+      "- build 1 (handle `r/earlier/1/0`), build, running 12 s, here, its note held: 40%\n" +
+      "- build 2 (handle `r/earlier/2/0`), build, running 12 s, in another process\n" +
+      "- build 3 (handle `r/earlier/3/0`), build, running 12 s, here, its note held",
+  );
+  const none = await runAgentWith(agentContext({ model: oneCall("background_list"), background: fakeBackground() }));
+  expect(resultText(none.steps, "c1")).toBe("No background calls are open.");
+});

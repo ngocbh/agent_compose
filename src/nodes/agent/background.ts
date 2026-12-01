@@ -6,20 +6,22 @@
  * running when the window ends, or when a steer or an interrupt lands, moves to the background:
  * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
  * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
- * for the end note. Any call of such an agent lists its background calls and claims their ends
- * (`ctx.backgroundCalls`).
+ * for the end note. The model's built-ins list, wait on and cancel the agent's calls, and any
+ * call of such an agent lists them and claims their ends (`ctx.backgroundCalls`).
  *
- * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
- * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
+ * Knows about: defaults, platform (`Scheduler`, `warn`), llm (`ToolSpec`), tools (background,
+ * context, errors, function tools), typesys, nodes/base, and the peer AGENT modules context,
+ * flow_tools, live and results.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
-import { type Scheduler, warn } from "../../platform.ts";
+import { realScheduler, type Scheduler, warn } from "../../platform.ts";
 import type { ToolSpec } from "../../llm/messages.ts";
 import {
   BACKGROUND_CANCEL,
+  BACKGROUND_LIST,
   BACKGROUND_WAIT,
   BackgroundCancelled,
   builtinSpecs,
@@ -34,7 +36,7 @@ import type { FunctionTool } from "../../tools/function_tools.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
-import type { BackgroundMove, CallEnd, ClaimedEnd, LabelClaim, NodeBackground, ShownEnd } from "../base.ts";
+import type { BackgroundCallFacts, BackgroundMove, CallEnd, ClaimedEnd, LabelClaim, NodeBackground, ShownEnd } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
@@ -77,7 +79,32 @@ export interface BuiltinPorts {
  * with the text the model reads.
  */
 export async function runBuiltin(ctx: AgentRunContext, name: string, args: Record<string, unknown>, ports: BuiltinPorts): Promise<string> {
+  const { background, steerInbox } = ctx;
+  const calls = background === undefined || steerInbox === undefined ? [] : background.calls(steerInbox.inbox);
+  const scheduler = ctx.scheduler ?? realScheduler;
+  if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
   return `${name} is not available yet`;
+}
+
+/** `count` calls, as a sentence's subject: `1 background call is`, `2 background calls are`. */
+const callsAre = (count: number) => `${count} background ${count === 1 ? "call is" : "calls are"}`;
+
+/** What the model reads when none of its background calls is open. */
+const NONE_OPEN = "No background calls are open.";
+
+/** A call as the built-ins name it: its label and handle. */
+const nameOf = (call: BackgroundCallFacts) => `${call.label} (handle \`${call.handle}\`)`;
+
+/** What `background_list` reads: each `open` call, how long it has run by `now`, where it runs, and its progress. */
+function listText(open: readonly BackgroundCallFacts[], now: number): string {
+  if (open.length === 0) return NONE_OPEN;
+  const lines = open.map((call) => {
+    const seconds = Math.max(0, Math.round((now - call.startedAt) / 1000));
+    const progress = call.progress === null || call.progress === "" ? "" : `: ${call.progress}`;
+    const where = call.here ? `here${call.held ? ", its note held" : ""}${progress}` : "in another process";
+    return `- ${nameOf(call)}, ${call.tool}, running ${seconds} s, ${where}`;
+  });
+  return `${callsAre(open.length)} open:\n${lines.join("\n")}`;
 }
 
 /** The agent's background calls as one of its calls reaches them, and the ends that call showed. */
@@ -169,8 +196,7 @@ export function windowPlan(
 export function capRefusal(open: number): string | null {
   const most = current().backgroundMaxOpen;
   if (open < most) return null;
-  const calls = most === 1 ? "call is" : "calls are";
-  return `${most} background ${calls} open: wait on one with ${BACKGROUND_WAIT}, or stop one with ${BACKGROUND_CANCEL}.`;
+  return `${callsAre(most)} open: wait on one with ${BACKGROUND_WAIT}, or stop one with ${BACKGROUND_CANCEL}.`;
 }
 
 /**
