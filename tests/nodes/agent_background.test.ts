@@ -705,3 +705,17 @@ test("a tool claims one of the agent's background calls under its own call id, a
   expect(shown).toEqual(["show() comes after the call has ended", { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" }]);
   expect(background.claimed).toEqual([["r/chat/1/0", H1]]);
 });
+
+test("under background_tools the three built-ins are granted after the tools, never asked about, and rebuilt", async () => {
+  const gated: GatedCall[] = [];
+  const on = new ScriptedModel([callReply(["background_list", {}, "c1"]), textReply("ok")], CONFIG);
+  const beforeToolCall = (call: GatedCall) => void gated.push(call);
+  const { log, env } = await chat(chatLoop({ times: 1 }), { tools: { build: slowTool().tool }, models: serving(on), beforeToolCall }, "go");
+  expect(on.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build", "background_list", "background_wait", "background_cancel"]);
+  expect(on.requests[0]!.tools[2]!.parameters["properties"]).toMatchObject({ seconds: { type: "number", minimum: 0, maximum: 120 } });
+  expect(gated).toEqual([]);
+  expect((await agentCall(log, { nodeId: "loop#0/chat", n: 1 }, { env })).digestMismatch).toBe(false);
+  const off = new ScriptedModel([textReply("ok")], CONFIG);
+  await chat(chatLoop({ times: 1, background: false }), { tools: { build: slowTool().tool }, models: serving(off) }, "go");
+  expect(off.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build"]);
+});

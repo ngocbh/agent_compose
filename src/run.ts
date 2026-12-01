@@ -219,7 +219,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
-import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
+import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -4222,7 +4222,8 @@ function recordedGrants(
       const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
       return new ToolSpec({ name, description, parameters: shown });
     };
-    return requestToolSpecs(granted, specOf, loadSkill);
+    const builtins = backgroundTools ? builtinSpecs(state.runDefaults.backgroundMaxWaitSeconds) : [];
+    return requestToolSpecs(granted, specOf, loadSkill, builtins);
   };
   const modules = state.recordedToolModules;
   const moduleSpecs = (refs: readonly ToolModuleRef[]) =>

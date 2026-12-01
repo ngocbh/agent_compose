@@ -17,8 +17,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
 import { type Scheduler, warn } from "../../platform.ts";
+import type { ToolSpec } from "../../llm/messages.ts";
 import {
   BackgroundCancelled,
+  builtinSpecs,
   isBackgroundEnd,
   type RecordedBackground,
   recordedBackground,
@@ -44,10 +46,36 @@ export function shownBackground(ctx: AgentRunContext, tool: FunctionTool): Recor
   return ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
 }
 
+/** Return the background built-ins' specs the agent is granted: all three under `background_tools: true`, else none. */
+export function shownBuiltins(ctx: AgentRunContext): ToolSpec[] {
+  return ctx.backgroundTools === true ? builtinSpecs(current().backgroundMaxWaitSeconds) : [];
+}
+
 /** Return the parameters the model sees for `tool`: its own, with yian's `wait` when `shownBackground` has one. */
 export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
   const recorded = shownBackground(ctx, tool);
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
+}
+
+/** What a background built-in's call runs with. */
+export interface BuiltinPorts {
+  /** The agent's background calls as the call reaches them; `null` without. */
+  readonly claims: CallClaims | null;
+  /** Its group's signal: a stop, or a sibling's failure. */
+  readonly signal: AbortSignal;
+  /** Aborted once the agent's steer inbox holds a steer. */
+  readonly steered: AbortSignal;
+  /** Aborted once the agent takes a host interrupt. */
+  readonly interrupted: AbortSignal;
+}
+
+/**
+ * Run the background built-in `name` (`background_list`, `background_wait` or `background_cancel`)
+ * with the model's `args`, on the agent's own calls: those of its run and steer inbox. Resolve
+ * with the text the model reads.
+ */
+export async function runBuiltin(ctx: AgentRunContext, name: string, args: Record<string, unknown>, ports: BuiltinPorts): Promise<string> {
+  return `${name} is not available yet`;
 }
 
 /** The agent's background calls as one of its calls reaches them, and the ends that call showed. */
