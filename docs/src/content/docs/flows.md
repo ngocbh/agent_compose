@@ -398,8 +398,8 @@ chain holds at most `YIAN_MAX_CALL_NESTING` fillings.
 | `version` | the outermost filling's own `version:`, or none |
 | everything else | the flow template |
 
-So `kai_triage` runs as `kai_triage`, named `Acme triage`, with no version, and `yian run` keeps
-[memories](/memory/#bind-a-memory) for it apart from the flow template's.
+So the person's filling runs as `kai_triage`, named `Acme triage`, with no version, and `yian run`
+gives it its own default [memory](/memory/#bind-a-memory), keyed by `kai_triage`.
 
 ### Long prompts
 
