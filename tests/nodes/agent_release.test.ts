@@ -418,7 +418,7 @@ test("a release and an interrupt in flight skip the call; across a crash at its 
 });
 
 test.each(["keep", "once"])(
-  "a release and an interrupt that land while the agent's office is down skip %s's call, which never starts, across crashes at any record of the resumes up to the honor",
+  "a release and an interrupt that land while the agent's office is down stop %s's call, which never starts, across crashes at any record of the resumes up to the honor",
   async (name) => {
     const flow = await flowOf();
     /**
@@ -434,8 +434,9 @@ test.each(["keep", "once"])(
       await crashAfter(11, () => runFlow(flow, {}, options([callReply([name, { q: "h" }, "c0"])])));
       expect((readRunLog(log).at(-1)!.record as NodeStepRecord).step["held"]).toBe(true);
       if (order === "release first") await release(log, heldId(0), { env });
+      // The interrupt names the agent a crash left in flight and closes its hold, as a live one does.
       await interrupt(log, "m", { env });
-      if (order === "interrupt first") await release(log, heldId(0), { env });
+      if (order === "interrupt first") await expect(release(log, heldId(0), { env })).rejects.toThrow("already closed (interrupted)");
       const delivered = readRunLog(log).length;
       for (const k of cuts) await crashAfter(k, () => advance(options([])));
       expect((await advance(options([]))).status).toBe("succeeded");
@@ -443,26 +444,26 @@ test.each(["keep", "once"])(
     };
     for (const order of ["release first", "interrupt first"] as const) {
       const whole = await down(order, []);
-      // The resume writes run_resumed, node_started, then the Stop's applied record at `applied`
-      // (the host's, naming no one, came before it), then the call's skip and the honor. The cuts
-      // after the honor are an honored interrupt's, which the interrupt tests sweep.
+      // The resume writes run_resumed, node_started, then the call's closer at `skip` (skipped once
+      // released, else the hold the interrupt closed) and the honor. The cuts after the honor are an
+      // honored interrupt's, which the interrupt tests sweep.
+      const closed = order === "release first" ? "skipped" : "interrupted";
       const records = readRunLog(whole.log);
-      const applied = records.findLastIndex(({ kind }) => kind === "interrupted");
-      expect([records[applied - 1]!.kind, records[applied + 1]!.kind], order).toEqual(["node_started", "node_step"]);
-      expect((records[applied + 2]!.record as NodeStepRecord).step["kind"], order).toBe("interrupted");
+      const skip = records.findIndex(({ record }) => record instanceof NodeStepRecord && record.step["closed"] === closed);
+      expect([records[skip - 1]!.kind, (records[skip + 1]!.record as NodeStepRecord).step["kind"]], order).toEqual(["node_started", "interrupted"]);
       const lives = [
-        ...Array.from({ length: applied + 4 - whole.delivered }, (_, at) => [whole.delivered + at]),
-        // A cut at the applied record, then at the next resume's applied record, or its skip.
-        [applied, applied + 2],
-        [applied, applied + 3],
+        ...Array.from({ length: skip + 3 - whole.delivered }, (_, at) => [whole.delivered + at]),
+        // A cut at the start, then at the next resume's start, or its skip.
+        [skip - 1, skip + 1],
+        [skip - 1, skip + 2],
         // A cut at the skip, then at the next resume's.
-        [applied + 1, applied + 3],
+        [skip, skip + 2],
       ];
       for (const cuts of lives) {
         const { log, starts } = await down(order, cuts);
         const where = `${order}, cut at ${cuts.join(" then ")}`;
         expect(starts, where).toEqual([]);
-        expect(stepsOf(log).filter((step) => step["kind"] === "tool_result").map((step) => step["closed"]), where).toEqual(["skipped"]);
+        expect(stepsOf(log).filter((step) => step["kind"] === "tool_result").map((step) => step["closed"]), where).toEqual([closed]);
       }
     }
   },
@@ -470,7 +471,7 @@ test.each(["keep", "once"])(
 );
 
 test.each(["keep", "once"])(
-  "a Stop that lands as the release's wake begins, before the agent opens its inbox, skips %s's call across a crash right after it is applied",
+  "an interrupt that lands as the release's wake begins, before the agent opens its inbox, skips %s's call across a crash right after it",
   async (name) => {
     const flow = await flowOf();
     const log = freshLog();
@@ -481,16 +482,15 @@ test.each(["keep", "once"])(
     expect((await runFlow(flow, {}, options())).status).toBe("waiting");
     await release(log, heldId(0), { env });
     // What a live run writes when the host's interrupt lands after the wake, before the agent opens
-    // its inbox, cut right after: the wake, the host's record naming no one (no reader is open),
-    // and the record the run applies for its Stop as the agent opens the inbox.
+    // its inbox, cut right after: the wake, then the host's record naming the agent, which is bound
+    // to the inbox though it hasn't opened it.
     const authority = JsonlRunLog.resume(log);
     try {
       const state = replayRunLog(flow, authority);
       commitPrepared(authority, state, prepareNodeWoken(state, "reply"));
       const host = prepareInterrupt(state, "m", [])!;
-      expect((host.record as InterruptedRecord).nodes).toEqual([]);
+      expect((host.record as InterruptedRecord).nodes).toEqual(["reply"]);
       commitPrepared(authority, state, host);
-      commitPrepared(authority, state, prepareAppliedStop(state, "m", "reply"));
     } finally {
       authority.close();
     }

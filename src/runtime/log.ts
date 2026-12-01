@@ -856,20 +856,31 @@ export class InterruptedRecord {
    * its agents' replies were moving as it landed are cancelled at their yield.
    */
   readonly cancelBackground: boolean;
+  /**
+   * The named nodes, in their order, that were in flight bound to the inbox but hadn't opened it
+   * yet: each takes the interrupt as it opens it, before it can start a call.
+   */
+  readonly unopened: readonly string[];
 
   /**
    * @throws TypeError when `inbox` isn't a string, `by` isn't an author or null, or
    *   `cancelBackground` isn't a boolean.
-   * @throws RangeError when `inbox` or a field of `by` is empty, or `nodes` isn't an array of unique
-   *   non-empty strings.
+   * @throws RangeError when `inbox` or a field of `by` is empty, `nodes` or `unopened` isn't an
+   *   array of unique non-empty strings, or `unopened` names a node `nodes` doesn't.
    */
-  constructor(inbox: string, nodes: readonly string[], options: { by?: Author | null; cancelBackground?: boolean } = {}) {
+  constructor(
+    inbox: string,
+    nodes: readonly string[],
+    options: { by?: Author | null; cancelBackground?: boolean; unopened?: readonly string[] } = {},
+  ) {
     this.inbox = requireName(inbox, "inbox");
     this.nodes = validatedIdArray(nodes, "nodes");
     this.by = validatedBy(options.by, "by");
     const cancelBackground = options.cancelBackground ?? false;
     if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
     this.cancelBackground = cancelBackground;
+    this.unopened = validatedIdArray(options.unopened ?? [], "unopened");
+    if (!this.unopened.every((nodeId) => this.nodes.includes(nodeId))) throw new YianRangeError("unopened must name only nodes it names");
     Object.freeze(this);
   }
 }
@@ -3586,9 +3597,14 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       nodes: [...record.nodes],
       ...byPayload(record.by),
       ...(record.cancelBackground ? { cancel_background: true } : {}),
+      ...(record.unopened.length > 0 ? { unopened: [...record.unopened] } : {}),
     }),
     decode: (payload, label) => {
-      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "cancel_background"]), label);
+      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "cancel_background", "unopened"]), label);
+      const unopened = Object.hasOwn(payload, "unopened") ? wireTextArray(payload["unopened"], `${label} unopened`) : [];
+      if (Object.hasOwn(payload, "unopened") && unopened.length === 0) {
+        throw new YianRangeError(`${label} unopened must name a node; an interrupt with none leaves it out`);
+      }
       const cancels = Object.hasOwn(payload, "cancel_background");
       const cancelBackground = cancels && wireBool(payload["cancel_background"], `${label} cancel_background`);
       if (cancels && !cancelBackground) {
@@ -3597,6 +3613,7 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       return new InterruptedRecord(requireName(payload["inbox"], `${label} inbox`), wireTextArray(payload["nodes"], `${label} nodes`), {
         by: byFromPayload(payload, label),
         cancelBackground,
+        unopened,
       });
     },
   }),

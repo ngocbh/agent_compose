@@ -465,7 +465,8 @@ test("a press names a waiting reader and a bound one that has started but not op
   const running = engine.run();
   await p.startedBeforeOpen;
   while (!engine.state.waits.waiting.has("h")) await new Promise((resolve) => setTimeout(resolve, 1));
-  expect([...(engine.deliver({ kind: "interrupt", inbox: "m" }).record as InterruptedRecord).nodes]).toEqual(["h", "p"]);
+  const press = engine.deliver({ kind: "interrupt", inbox: "m" }).record as InterruptedRecord;
+  expect([[...press.nodes], [...press.unopened]]).toEqual([["h", "p"], ["p"]]);
   p.letOpen();
   await p.started;
   expect(p.opened!.interrupt.aborted).toBe(true);
@@ -490,10 +491,15 @@ test("a press while one reader has opened the inbox and another bound to it hasn
   await Promise.all([p.startedBeforeOpen, q.startedBeforeOpen]);
   p.letOpen();
   await p.started;
-  expect([...(engine.deliver({ kind: "interrupt", inbox: "m" }).record as InterruptedRecord).nodes]).toEqual(["p", "q"]);
+  const delivered = engine.deliver({ kind: "interrupt", inbox: "m" });
+  const press = delivered.record as InterruptedRecord;
+  expect([[...press.nodes], [...press.unopened]]).toEqual([["p", "q"], ["q"]]);
+  // q took it as it opened, before it could start a call.
+  const pressSeq = delivered.seq!;
   q.letOpen();
   await q.started;
   expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  expect([p.opened!.interruptedSince(), q.opened!.interruptedSince()]).toEqual([pressSeq, firstStartOf(engine, "q") - 1]);
   expect(stopsOf(engine)).toEqual([["m", ["p", "q"]]]);
   p.release();
   q.release();
@@ -521,6 +527,9 @@ test("a host interrupt while the Stop stands appends nothing; a reader opening a
   probe.release();
   await running;
 });
+
+/** The seq of `nodeId`'s first start in the log of `engine`. */
+const firstStartOf = (engine: FlowEngine, nodeId: string) => engine.state.nodeStartSeqs.get(nodeId)![0]!;
 
 /** The seq of the host's `interrupted` record, the first of the log of `engine`. */
 const hostStop = (engine: FlowEngine) => engine.log.records().find(({ record }) => record instanceof InterruptedRecord)!.seq;

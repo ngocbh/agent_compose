@@ -289,10 +289,11 @@ test.each<[string, (run: Run) => void, readonly string[] | null, string[] | null
   else expect([...(prepared!.record as InterruptedRecord).nodes]).toEqual(nodes);
 });
 
+// Until now, a live press names only the readers that opened the inbox, and the waiting ones.
 test.each<[string, (run: Run) => void, readonly string[] | null, string[] | null]>([
-  ["at the take, its readers in flight: they are named", waitTake, [], ["a", "w"]],
+  ["at the take, its readers not reading yet: no record", waitTake, [], null],
   ["no take waits, nothing runs: no record", () => {}, [], null],
-  ["a running reader: named, then the bound one", waitTake, ["w"], ["w", "a"]],
+  ["a running reader: named, not the bound one", waitTake, ["w"], ["w"]],
   ["offline, crashed nodes in flight and the take waiting: the bound ones are named", waitTake, null, ["a", "w"]],
 ])("prepareInterrupt until now: %s", (_, setup, running, nodes) => {
   const run = readersFlow();
@@ -397,6 +398,35 @@ test("prepareAppliedStop also names each other reader in flight its wiring binds
   );
   commitPrepared(run.log, run.state, prepared);
   expect([...run.state.waits.interrupts.keys()]).toEqual(["w", "a"]);
+});
+
+test("a live press lists the bound readers that haven't opened the inbox as unopened; an offline one names its crashed readers plainly", () => {
+  const run = readersFlow();
+  waitTake(run);
+  const live = prepareInterrupt(run.state, "msgs", ["w"])!.record as InterruptedRecord;
+  expect([[...live.nodes], [...live.unopened]]).toEqual([["w", "a"], ["a"]]);
+  expect((prepareInterrupt(run.state, "msgs")!.record as InterruptedRecord).unopened).toEqual([]);
+  // Replayed: an unopened node is in flight; a waiting one can't be.
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["t2"], { unopened: ["t2"] }))).toThrow();
+  commitPrepared(run.log, run.state, prepareRecord(run.state, live));
+  // It takes the interrupt as it opens the inbox, as one does a Stop: its evaluation began with it.
+  expect(run.state.waits._appliedStops.get("a")).toBe(run.state.nextSequence - 1);
+  expect(run.state.waits._appliedStops.has("w")).toBe(false);
+});
+
+test("an unopened node must be in flight, and a record the run applies for a Stop lists none", () => {
+  const run = readersFlow();
+  startUpTo(run, "w2");
+  commitPrepared(run.log, run.state, prepareRunResumed(run.state, { numWorkers: 0 }));
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["a"], { unopened: ["a"] }))).toThrow(
+    "Interrupted lists node 'a' as unopened, but it isn't in flight",
+  );
+  const fresh = readersFlow();
+  interruptNow(fresh, []);
+  startUpTo(fresh, "w2");
+  expect(() => prepareRecord(fresh.state, new InterruptedRecord("msgs", ["a", "w"], { unopened: ["w"] }))).toThrow(
+    "Interrupted while a Stop stands on 'msgs' lists no unopened node",
+  );
 });
 
 test("a record names only nodes bound to its inbox, a retried one only as a cut would, and under a Stop exactly the cut's", () => {

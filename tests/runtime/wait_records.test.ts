@@ -185,6 +185,11 @@ test.each([
   ["inbox_withdrawn", new InboxWithdrawnRecord("msgs", [5], { chosen: true }), { inbox: "msgs", events: [5n], chosen: true }],
   ["interrupted", new InterruptedRecord("owner", ["turn#0/reply", "side"]), { inbox: "owner", nodes: ["turn#0/reply", "side"] }],
   ["interrupted", new InterruptedRecord("owner", []), { inbox: "owner", nodes: [] }],
+  [
+    "interrupted",
+    new InterruptedRecord("owner", ["reply", "side"], { unopened: ["side"] }),
+    { inbox: "owner", nodes: ["reply", "side"], unopened: ["side"] },
+  ],
   ["run_cancelled", new RunCancelledRecord(), {}],
   ["run_failed", new RunFailedRecord(FAILURE), { failure: FAILURE.toJSON() }],
 ])("%s round trips under its wire kind", (kind, record, payload) => {
@@ -237,6 +242,14 @@ test.each<[string, string, Record<string, unknown>, typeof TypeError | typeof Ra
     "inbox_withdrawn payload chosen must be true; a withdraw of every unread send leaves it out",
   ],
   ["a text chosen", "inbox_withdrawn", { inbox: "msgs", events: [3n], chosen: "yes" }, TypeError, "inbox_withdrawn payload chosen must be a boolean"],
+  [
+    "an empty unopened",
+    "interrupted",
+    { inbox: "m", nodes: ["reply"], unopened: [] },
+    RangeError,
+    "interrupted payload unopened must name a node; an interrupt with none leaves it out",
+  ],
+  ["an unopened node it doesn't name", "interrupted", { inbox: "m", nodes: ["reply"], unopened: ["side"] }, RangeError, "unopened must name only nodes it names"],
   [
     "a standing field, which no interrupt records",
     "interrupted",

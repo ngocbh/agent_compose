@@ -1797,8 +1797,8 @@ export function prepareInterrupt(
   requireDeclaredInbox(state, inbox);
   // A take since `seen` ended the turn the host meant: only its readers still there are cut.
   const over = pickedUpSince(state, seen);
-  const named = interruptNames(state, inbox, running, over ? "now" : until, over ? seen : null);
-  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, cancelBackground }));
+  const cut = interruptNames(state, inbox, running, until, over ? seen : null);
+  if (cut !== null) return prepareRecord(state, new InterruptedRecord(inbox, cut.named, { by, cancelBackground, unopened: cut.unopened }));
   if (!cancelBackground) return null;
   // Background calls outlive turns; only a cut of the turn the host meant would reach their moves.
   if (over) return prepareBackgroundCancelled(state, { inbox, handles: null, why: "host", by });
@@ -1820,11 +1820,14 @@ export function pickedUpSince(state: RunState, seen: number | null): boolean {
 }
 
 /**
- * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), or `null` when it records
- * nothing: the run waits for the inbox's next message, is already stopping, or, with `until:
- * "now"`, it would name no reader. It names the readers that opened the inbox (`running`, live),
- * the waiting ones, then the others bound to it (`boundReaders`), leaving out those already
- * stopping. With `startedBy`, only the nodes whose first start is at or before that seq count.
+ * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), and those of them that
+ * hadn't opened it, or `null` when it records nothing: the run waits for the inbox's next message,
+ * is already stopping, or, with `until: "now"`, it would name no reader. It names the readers that
+ * opened the inbox (`running`, live), the waiting ones, then the others bound to it
+ * (`boundReaders`): live, those that haven't opened it yet, `unopened`, but none with `until:
+ * "now"`; offline, those a crash or a stop left, whose evaluations are over. It leaves out those
+ * already stopping. With `startedBy`, only the nodes whose first start is at or before that seq
+ * count, and it leaves no Stop.
  */
 function interruptNames(
   state: RunState,
@@ -1832,11 +1835,13 @@ function interruptNames(
   running: readonly string[] | null,
   until: InterruptUntil,
   startedBy: number | null = null,
-): readonly string[] | null {
+): { readonly named: readonly string[]; readonly unopened: readonly string[] } | null {
   const w = state.waits;
   const counts = (nodeId: string): boolean => startedBy === null || firstStart(state, nodeId) <= startedBy;
   const opened = (running ?? []).filter(counts);
-  const bound = boundReaders(state, inbox).filter((nodeId) => counts(nodeId) && !opened.includes(nodeId));
+  const bound = boundReaders(state, inbox).filter(
+    (nodeId) => counts(nodeId) && !opened.includes(nodeId) && (running === null || until === "turn"),
+  );
   // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
   const readersOpen = (running ?? [...state.inFlight]).some(counts) || bound.length > 0;
   if (!readersOpen && awaitsNextMessage(w, inbox)) return null;
@@ -1852,9 +1857,10 @@ function interruptNames(
   const readers = [...opened, ...waiting, ...bound];
   if (readers.length > 0 && readers.every(stopping)) return null;
   const named = readers.filter((nodeId) => !stopping(nodeId));
-  // Leaving no Stop, an interrupt naming no one would change nothing.
-  if (until === "now" && named.length === 0) return null;
-  return named;
+  // Leaving no Stop (until now, or for a turn that is over), an interrupt naming no one would
+  // change nothing.
+  if ((until === "now" || startedBy !== null) && named.length === 0) return null;
+  return { named, unopened: running === null ? [] : named.filter((nodeId) => bound.includes(nodeId)) };
 }
 
 /** The seq of `nodeId`'s first start, unsettled; `Infinity` when it hasn't started. */
@@ -4635,6 +4641,15 @@ function validateInterrupted(state: RunState, record: InterruptedRecord): void {
     if (retried(state, nodeId) && w._honored.has(nodeId)) {
       throw new YianRangeError(`Interrupted node ${reprText(nodeId)}, queued again by a resume, has honored an interrupt`);
     }
+  }
+  for (const nodeId of record.unopened) {
+    // Only a live press lists them: in flight, bound to the inbox (as checked above), not waiting.
+    if (!state.inFlight.has(nodeId)) {
+      throw new YianRangeError(`Interrupted lists node ${reprText(nodeId)} as unopened, but it isn't in flight`);
+    }
+  }
+  if (stop !== undefined && record.unopened.length > 0) {
+    throw new YianRangeError(`Interrupted while a Stop stands on ${reprText(inbox)} lists no unopened node`);
   }
   if (stop === undefined && nodes.length > 0) return;
   const waiting = waitingReaders(state, inbox).filter((nodeId) => !w.interrupts.has(nodeId));

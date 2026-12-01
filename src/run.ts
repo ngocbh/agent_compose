@@ -2954,7 +2954,8 @@ export interface InterruptOptions extends DeliveryOptions {
  *
  * It names every agent reading `inbox` then: those that opened it, the waiting ones, and the others
  * in flight, or queued again by a resume, whose wiring binds it as their steer inbox, opened yet
- * or not; each stops as it opens it. With `options.seen`, a take recorded after it means the turn
+ * or not (the record lists those live as `unopened`; with `until: "now"` only a crash's count),
+ * each stopping as it opens it. With `options.seen`, a take recorded after it means the turn
  * the host meant is over: only that turn's agents (started by `seen`) are cut, as with `until:
  * "now"`, and with none nothing is appended (`turnOver`). It also appends nothing when the run
  * waits for the next message on `inbox` (a take of it waits with nothing unread and no reader is

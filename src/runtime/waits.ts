@@ -196,7 +196,7 @@ export class WaitsState {
   readonly _interruptInboxes = new Map<string, string>();
   /**
    * @internal Each in-flight node a record the run applied for a Stop named, while it holds that
-   * interrupt: the Stop's seq (`StopState.seq`).
+   * interrupt: the Stop's seq (`StopState.seq`); or one a record listed as `unopened`: its seq.
    */
   readonly _appliedStops = new Map<string, number>();
 
@@ -704,7 +704,8 @@ function applyStep(w: WaitsState, seq: number, record: NodeStepRecord): void {
  * `interrupted`, a waiting node's released calls too; the scope of each of its open flow calls
  * ends. A record naming no one remembers the Stop on its inbox. One naming an agent leaves none:
  * while a Stop stands it is the run's, applying it for the in-flight reader that opened the inbox,
- * which uses it up; the reader remembers the Stop's seq.
+ * which uses it up; the readers it names in flight remember the Stop's seq. A node it lists as
+ * `unopened` remembers the record's own.
  */
 function applyInterrupted(w: WaitsState, seq: number, record: InterruptedRecord): void {
   const stop = w.stops.get(record.inbox);
@@ -713,6 +714,8 @@ function applyInterrupted(w: WaitsState, seq: number, record: InterruptedRecord)
     w.stops.delete(record.inbox);
     for (const nodeId of record.nodes) if (!w.waiting.has(nodeId)) w._appliedStops.set(nodeId, stop.seq);
   }
+  // A reader that hadn't opened the inbox takes the interrupt as it opens it, as one does a Stop.
+  for (const nodeId of record.unopened) w._appliedStops.set(nodeId, seq);
   for (const nodeId of record.nodes) {
     w.interrupts.set(nodeId, seq);
     w._interruptInboxes.set(nodeId, record.inbox);

@@ -1495,9 +1495,9 @@ test.each([false, true])("calls cut beside a second hold count their attempts fr
   expect(done.status, done.failure?.message).toBe(interrupted ? "succeeded" : "waiting");
   const closers = stepsOf(log).flatMap((step) => (typeof step["closed"] === "string" ? [[step["call_id"], step["closed"]]] : []));
   if (interrupted) {
-    // A resend with an interrupt pending is closed crashed. The resume takes the interrupt as the
-    // node opens its inbox, after it read its calls, so the hold pends and is closed at the honor.
-    expect([ran, closers]).toEqual([["later:m", "lookup:y", "a:w"], [["cy", "crashed"], ["cw", "crashed"], ["cz", "skipped"], ["ch2", "interrupted"]]]);
+    // The offline interrupt names the agent a crash left in flight and closes its hold at once; a
+    // resend with the interrupt pending is closed crashed.
+    expect([ran, closers]).toEqual([["later:m", "lookup:y", "a:w"], [["ch2", "interrupted"], ["cy", "crashed"], ["cw", "crashed"], ["cz", "skipped"]]]);
   } else {
     expect([ran, closers]).toEqual([["later:m", "lookup:y", "a:w", "lookup:y"], [["cw", "crashed"]]]);
     expect(asked.filter((call) => call.arguments["q"] === "y").map((call) => call.attempt)).toEqual([1, 2]);

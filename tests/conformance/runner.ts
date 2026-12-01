@@ -2802,7 +2802,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["run_waiting", [null, ["node_ids"]]],
   ["inbox_closed", [null, ["inbox", "by"]]],
   ["inbox_withdrawn", [null, ["inbox", "events", "by", "chosen"]]],
-  ["interrupted", [null, ["inbox", "nodes", "by", "cancel_background"]]],
+  ["interrupted", [null, ["inbox", "nodes", "by", "cancel_background", "unopened"]]],
   ["background_settled", [null, ["handle", "outcome", "delivered", "result"]]],
   ["background_cancelled", [null, ["inbox", "handles", "by", "why"]]],
   ["run_cancelled", [null, ["by"]]],
