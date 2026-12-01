@@ -1555,3 +1555,20 @@ test("an owner learns of a cancel made by another process and aborts its call", 
     child.kill();
   }
 }, 30_000);
+
+test("an owner learns that another process ended the run, once the log is at rest, and aborts its call", async () => {
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const child = spawnChild("yian-background-child.ts", [log, "move-and-wait"]);
+  try {
+    expect(await child.line()).toBe("moved");
+    await send(log, "m", userText("last"), { env });
+    const models = serving(new ScriptedModel([textReply("bye")], CONFIG));
+    // The loop's second turn answers, which ends the run here, in this process.
+    expect((await advance({ log, env, tools: { build: slowTool({ wait: 0 }).tool }, models })).status).toBe("succeeded");
+    expect(await child.line()).toBe("aborted: BackgroundCancelled run_end");
+    expect(await child.exited).toBe(0);
+  } finally {
+    child.kill();
+  }
+}, 30_000);

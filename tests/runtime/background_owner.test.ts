@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 
+import { Failure } from "../../src/diagnostics.ts";
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
-import { isLocked, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
+import { isLocked, lockFile, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
@@ -32,10 +33,12 @@ import {
   encodeRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  NodeStepRecord,
   NodeWaitingRecord,
   PoolCommitRecord,
   RecordEnvelope,
   RunCancelledRecord,
+  RunFailedRecord,
   type RunRecord,
   SCHEMA_VERSION,
 } from "../../src/runtime/log.ts";
@@ -726,12 +729,19 @@ function recordLine(seq: number, record: RunRecord): string {
   return `${encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r", seq, record, "2026-01-01T00:00:00.000Z"))}\n`;
 }
 
+/** The yield of call `handle`, `build 1` of agent `chat`, which opens it. */
+function yieldOf(handle: string): NodeStepRecord {
+  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", cancelled: false };
+  return new NodeStepRecord("chat", 2, { kind: "tool_result", call_id: "c1", started_at: "2026-01-01T00:00:00.000Z", output: "Still running.", is_error: false, background });
+}
+
 /** A host's cancel of call `handle` of inbox `m`. */
 const cancelOf = (handle: string) => new BackgroundCancelledRecord({ inbox: "m", handles: [handle], why: "host" });
 
 /**
  * An owner of the real, empty log `name` whose call `build 1` runs after its segment let go of the
- * run, so its watch runs on `timers`; `seen` lists the records the owner took in, `ended` ends the call.
+ * run, so its watch runs on `timers`; `seen` lists the records the owner took in, `aborts` the call's
+ * abort reasons, and `ended` ends it.
  */
 function watchingOwner(name: string, how: { timers: Scheduler; scheduler?: Scheduler }) {
   const log = realLog(name);
@@ -742,9 +752,10 @@ function watchingOwner(name: string, how: { timers: Scheduler; scheduler?: Sched
   owner.sawRecord = (record, calls) => (records.push(record), saw(record, calls));
   const moved = owner.moving();
   const ended = Promise.withResolvers<CallEnd>();
-  owner.adopt(buildCall(ended.promise));
+  const aborts: unknown[] = [];
+  owner.adopt({ ...buildCall(ended.promise), abort: (reason) => void aborts.push(reason) });
   moved();
-  return { log, owner, background, ended, seen: () => records.map((record) => record.constructor.name) };
+  return { log, owner, background, ended, aborts, seen: () => records.map((record) => record.constructor.name) };
 }
 
 test("the watch reads records another writer appended, on the owner's timers, and reads a torn tail again next time", async () => {
@@ -760,5 +771,19 @@ test("the watch reads records another writer appended, on the owner's timers, an
   await timers.sleep(1_000);
   expect(seen()).toEqual(["BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
   expect(run.now()).toBe(0); // the run's clock never moved for the watch
+  await background.detach(null);
+});
+
+test("the watch reads the run's end only once no process holds the log, then aborts the call with run_end", async () => {
+  const timers = virtualScheduler(0);
+  const { log, background, aborts: reasons } = watchingOwner("ended.jsonl", { timers });
+  const writer = lockFile(`${log}.lock`); // the writer that ends the run still holds the log
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  appendFileSync(log, recordLine(1, new RunFailedRecord(new Failure({ code: "graph.terminal_unreachable", message: "END is unreachable", nodeId: "chat" }))));
+  await timers.sleep(1_000);
+  expect(reasons).toEqual([]);
+  writer.release();
+  await timers.sleep(1_000);
+  expect(reasons.map((reason) => (reason as BackgroundCancelled).why)).toEqual(["run_end"]);
   await background.detach(null);
 });
