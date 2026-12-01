@@ -656,7 +656,8 @@ function writtenTag(tag: string): string {
 /**
  * Call `each` with every path, through aliases and merges, that reaches a definition `stops`
  * holds, a recursive alias cut where it repeats, in document order: the authored key path to it.
- * A stop isn't walked into.
+ * A merge source's pairs count at the merging mapping, those it overrides too. A stop isn't
+ * walked into.
  */
 function eachPathTo(
   definitions: readonly Definition[],
@@ -686,13 +687,26 @@ function eachPathTo(
       const items = definition.itemDefinitions;
       for (let index = items.length - 1; index >= 0; index--) stack.push([items[index]!, { parent: link, step: index }, false]);
     } else {
-      const arcs = [...definition.effectiveIndex.values()];
+      // Every pair, a merge source's included where the mapping overrides it, so nothing written is missed.
+      const arcs = flatArcs(definition.pairSequence);
       for (let index = arcs.length - 1; index >= 0; index--) {
-        const { arc } = arcs[index]!;
+        const arc = arcs[index]!;
         stack.push([arc.valueDefinition, { parent: link, step: arc.key }, false]);
       }
     }
   }
+}
+
+/** Return a rope's arcs, in order. */
+function flatArcs(sequence: ArcSequence): MapArc[] {
+  const arcs: MapArc[] = [];
+  const stack = [sequence];
+  while (stack.length > 0) {
+    const part = stack.pop()!;
+    for (const arc of part.arcs) arcs.push(arc);
+    for (let index = part.parts.length - 1; index >= 0; index--) stack.push(part.parts[index]!);
+  }
+  return arcs;
 }
 
 /**
@@ -738,12 +752,12 @@ function checkHolePlaces(definitions: readonly Definition[], holeDefs: ReadonlyM
   });
 }
 
-/** Return each hole once, at the first path that reaches it, in document order. */
+/** Return each name a scalar holds once, at its first place in it and the first path to it, in document order. */
 function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<number, HoleDef>): HoleSite[] {
   const sites: HoleSite[] = [];
   const seen = new Set<string>();
   eachHole(definitions, holeDefs, (site, id) => {
-    const key = `${id}:${site.name}:${site.range.startLine}:${site.range.startCol}`;
+    const key = `${id}:${site.name}`;
     if (seen.has(key)) return;
     seen.add(key);
     sites.push(site);
@@ -1265,9 +1279,12 @@ function build(
       throw new HoleError(`${reprText(written)} is not a hole; write a literal \`{{\` as \`${HOLE_ESCAPE}\``, range);
     }
     const tag = localTag(node, span, starts);
-    if (shape === "hole") {
-      if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
-      if (node.tag?.startsWith(CORE_TAG_PREFIX)) throw new HoleError(coreTagOnHole(node.tag), range);
+    if (shape === "hole" && node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
+    if (node.tag?.startsWith(CORE_TAG_PREFIX)) {
+      const onEscape =
+        `a core tag (\`${writtenTag(node.tag)}\`) can't go on the unquoted escape, which YAML reads as a mapping; ` +
+        `quote it, as in \`'${HOLE_ESCAPE}'\``;
+      throw new HoleError(shape === "hole" ? coreTagOnHole(node.tag) : onEscape, range);
     }
     holeNodes.add(node);
     const value = shape === "escape" ? "{{" : written;

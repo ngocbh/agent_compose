@@ -286,6 +286,27 @@ describe("pass 1, sites", () => {
       ["h", ["x", "a"]],
     ]);
   });
+
+  test("a name a scalar holds twice is listed once for it, in a | block as in other text", () => {
+    const document = SourceDocument.parse('a: "{{x}} and {{x}}"\nb: |\n  {{y}}\n  {{y}} {{z}}\n', "t.yaml");
+    expect(document.holes.map((h) => [h.name, at(h.range)])).toEqual([
+      ["x", [1, 4, 1, 21]],
+      ["y", [3, 3, 3, 8]],
+      ["z", [4, 3, 4, 14]],
+    ]);
+  });
+
+  test("a hole in a `<<:` merge source's pair that the merging mapping overrides is still listed", () => {
+    expect(SourceDocument.parse('m: {<<: {a: "{{x}}"}, a: 1}\n', "t.yaml").holes.map((h) => [h.name, h.keyPath])).toEqual([
+      ["x", ["m", "a"]],
+    ]);
+  });
+
+  test("a core tag on the unquoted escape is refused, not dropped", () => {
+    expect(refusal('a: !!int {{"{{"}}\n').message).toBe(
+      "a core tag (`!!int`) can't go on the unquoted escape, which YAML reads as a mapping; quote it, as in `'{{\"{{\"}}'`",
+    );
+  });
 });
 
 describe("pass 1, scalars", () => {
