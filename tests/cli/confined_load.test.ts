@@ -244,3 +244,21 @@ describe("loadConfinedText", () => {
     expect(error.diagnostic.frames[0]?.label).toBe(join("lib", "bad.yaml"));
   });
 });
+
+describe("flow templates under a confined load", () => {
+  const BASE = 'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
+  const HELPER = 'id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${input.x}"\noutput: ${v.output}\n';
+
+  beforeEach(() => {
+    mkdirSync(join(root, "t"));
+    mkdirSync(join(root, "f"));
+    writeFileSync(join(root, "t/base.yaml"), BASE);
+    writeFileSync(join(root, "t/helper.yaml"), HELPER);
+  });
+
+  test("a filling's flow template resolves its uses: refs from the flow template's folder", async () => {
+    writeFileSync(join(root, "f/run.yaml"), "id: run\ntemplate: ../t/base\nfill: {x: hi}\n");
+    const flow = await loadConfined(root, join(root, "f/run.yaml"), new Set(), NO_ENV);
+    expect(flow.compiled.flowId).toBe("run");
+  });
+});
