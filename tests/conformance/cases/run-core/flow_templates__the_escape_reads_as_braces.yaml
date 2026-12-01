@@ -1,0 +1,13 @@
+# `{{"{{"}}` reads as `{{`, so a flow can still write Jinja or GitHub Actions text.
+kind: run
+flow: |
+  id: f
+  name: f
+  nodes:
+    v: !str "Jinja writes {{\"{{\"}} x }}; GitHub writes $${{\"{{\"}} secrets.T }}"
+  output: ${v.output}
+run: {num_workers: 0}
+expect:
+  output:
+    status: succeeded
+    output: "Jinja writes {{ x }}; GitHub writes ${{ secrets.T }}"
