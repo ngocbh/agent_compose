@@ -218,3 +218,36 @@ describe("pass 1, sites", () => {
     ]);
   });
 });
+
+describe("pass 1, scalars", () => {
+  test("a scalar that is one hole is a whole-value hole; holes inside text are text holes", () => {
+    const document = SourceDocument.parse('a: "{{ x }}"\nb: Triage for {{company}}.\nc: |\n  Hello\n  {{name}}\n', "t.yaml");
+    expect(document.holes.map((h) => [h.name, h.kind, h.keyPath, at(h.range)])).toEqual([
+      ["x", "value", ["a"], [1, 4, 1, 13]],
+      ["company", "text", ["b"], [2, 4, 2, 27]],
+      ["name", "text", ["c"], [5, 3, 5, 11]],
+    ]);
+    expect(document.root.value).toEqual({ a: "{{ x }}", b: "Triage for {{company}}.", c: "Hello\n{{name}}\n" });
+  });
+
+  test("an escape in a scalar reads as {{", () => {
+    expect(SourceDocument.parse('a: "x {{\\"{{\\"}} y"\n', "t.yaml").root.value).toEqual({ a: "x {{ y" });
+    expect(SourceDocument.parse('a: "x {{\\"{{\\"}} y"\n', "t.yaml").holes).toEqual([]);
+  });
+
+  test("a key holding a hole is refused; a key holding the escape reads as {{", () => {
+    expect(refusal('"{{k}}": 1\n').message).toBe(
+      "a hole can't be a mapping key: a flow template's keys are fixed; write the key and fill its value",
+    );
+    expect(SourceDocument.parse('"{{\\"{{\\"}}k": 1\n', "t.yaml").root.value).toEqual({ "{{k": 1n });
+  });
+
+  test.each([
+    ['a: &h "{{x}}"\n', "an anchor can't go on a hole"],
+    ["a: &h {{x}}\n", "an anchor can't go on a hole"],
+    ['a: !!str "{{x}}"\n', "a core tag (`!!str`) can't go on a hole"],
+    ["a: !!str {{x}}\n", "a core tag (`!!str`) can't go on a hole"],
+  ])("%j is refused", (text, message) => {
+    expect(refusal(text).message).toStartWith(message);
+  });
+});

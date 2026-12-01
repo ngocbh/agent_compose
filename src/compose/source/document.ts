@@ -600,6 +600,8 @@ interface HoleDef {
   readonly path: boolean;
 }
 
+const HOLE_KEY = "a hole can't be a mapping key: a flow template's keys are fixed; write the key and fill its value";
+
 const ANCHOR_ON_HOLE =
   "an anchor can't go on a hole; repeat the hole instead: every place a name appears takes the same fill";
 
@@ -951,6 +953,7 @@ function build(
         );
       }
       const keyDefinition = intern(keyNode);
+      if (holeDefs.has(keyDefinition)) throw new HoleError(HOLE_KEY, pointRange(starts, keyAt));
       const keyScalar = definitions[keyDefinition];
       // A scalar tagged `!!seq` or `!!map` builds a list or record, which can't be
       // a key; it fails here, before the value is built.
@@ -1235,18 +1238,34 @@ function build(
         if (error instanceof FlowLoaderError) throw new SourceSyntaxError(error.message, at);
         throw error;
       }
+      let lineRanges = literalLineRanges(source, starts, node, value);
+      let held: HoleDef | null = null;
+      if (typeof value === "string") {
+        const read = readAt(value, range);
+        // An escape read as `{{` changes the text, so its lines no longer align with the source.
+        if (read.text !== value) {
+          value = read.text;
+          lineRanges = null;
+        }
+        if (read.holes.length > 0) {
+          if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
+          if (read.whole && core !== undefined) throw new HoleError(coreTagOnHole(core), range);
+          held = { holes: read.holes, whole: read.whole, path: false };
+        }
+      }
       const id = reserve(node, value);
       definitions[id] = Object.freeze({
         kind: "scalar",
         value,
         range,
         raw: text,
-        constructedLineRanges: literalLineRanges(source, starts, node, value),
+        constructedLineRanges: lineRanges,
         style: STYLES[node.type!],
         tag,
         included: false,
         verbatim: false,
       });
+      if (held !== null) holeDefs.set(id, held);
       return id;
     }
     if (!isScalar(node)) {
