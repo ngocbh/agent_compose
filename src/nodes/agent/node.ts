@@ -674,6 +674,7 @@ export class AgentNode extends Node {
     try {
       return inboxName(resolveSource(nodeWiring.get(STEER_INBOX_KEY), pool));
     } catch {
+      // A binding that doesn't resolve binds no inbox now; the node's own run fails on it.
       return null;
     }
   }

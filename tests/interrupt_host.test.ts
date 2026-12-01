@@ -146,9 +146,8 @@ test("an interrupt of a closed inbox still cuts a waiting reader", async () => {
   expect(kinds(log).at(-1)).toBe("interrupted");
 });
 
-test("a crashed run: an offline interrupt names only waiting readers", async () => {
-  // The agent was mid-call when the run crashed: it is in flight, not waiting, so offline the
-  // record names no node; it only records the Stop.
+test("a crashed run: an offline interrupt names the reader a crash left in flight, bound to the inbox", async () => {
+  // The agent was mid-call when the run crashed: it is in flight, its wiring bound to the inbox.
   const flow = await loadFlow(replyFlow());
   const script = () => new ScriptedModel([callReply(["lookup", {}, "c1"]), textReply("done")], CONFIG);
   const whole = freshLog();
@@ -157,9 +156,9 @@ test("a crashed run: an offline interrupt names only waiting readers", async () 
   const log = freshLog();
   await crashAfter(cut, () => runFlow(flow, {}, { env, log, tools: tools(), models: serving(script()), runId: "r" }));
   const before = readRunLog(log).length;
-  expect(await interrupt(log, "m", { env })).toEqual({ seq: before, nodes: [], calls: [], released: [] });
+  expect(await interrupt(log, "m", { env })).toEqual({ seq: before, nodes: ["reply"], calls: [], released: [] });
   const appended = readRunLog(log).slice(before);
-  expect(appended.map(({ record }) => record)).toEqual([new InterruptedRecord("m", [])]);
+  expect(appended.map(({ record }) => record)).toEqual([new InterruptedRecord("m", ["reply"])]);
 });
 
 test("advance after an idle interrupt: the wake, the interrupted closer, the honor step; output null", async () => {
@@ -515,13 +514,13 @@ test("a crashed reader is stopped after an offline interrupt: it replays its rec
   await crashAfter(kinds(whole).indexOf("model_call") + 1, () =>
     runFlow(flow, {}, { env, log, tools: tools(), models: serving(script()), runId: "r" }),
   );
-  expect((await interrupt(log, "m", { env })).nodes).toEqual([]);
+  expect((await interrupt(log, "m", { env })).nodes).toEqual(["reply"]);
   const model = new ScriptedModel([], CONFIG);
   const done = await advance({ env, log, tools: tools(), models: serving(model) });
   expect(done.status, done.failure?.message).toBe("succeeded");
   expect(done.output).toBeNull();
   expect(model.requests).toHaveLength(0);
-  expect(stopsAt(log)).toEqual([[], ["reply"]]);
+  expect(stopsAt(log)).toEqual([["reply"]]);
   expect(stepKinds(log, "reply").filter((kind) => kind === "model_call")).toHaveLength(1);
   expect(stepKinds(log, "reply").at(-1)).toBe("interrupted");
 });
@@ -923,7 +922,7 @@ test.each<["turn" | "now" | undefined]>([[undefined], ["now"]])("until %s cuts t
   expect(stepKinds(log, "reply2")).toEqual(["model_call"]);
 });
 
-test("until now on a crashed run with only a reader in flight appends nothing, and the reader carries on", async () => {
+test("until now on a crashed run names the reader a crash left in flight, which is stopped as it runs again", async () => {
   const flow = await loadFlow(replyFlow());
   const script = () => new ScriptedModel([callReply(["lookup", {}, "c1"]), textReply("done")], CONFIG);
   const whole = freshLog();
@@ -932,11 +931,10 @@ test("until now on a crashed run with only a reader in flight appends nothing, a
   await crashAfter(kinds(whole).indexOf("model_call") + 1, () =>
     runFlow(flow, {}, { env, log, tools: tools(), models: serving(script()), runId: "r" }),
   );
-  const before = readFileSync(log);
-  expect(await interrupt(log, "m", { env, until: "now" })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
-  expect(readFileSync(log).equals(before)).toBe(true);
-  const done = await advance({ env, log, tools: tools(), models: serving(new ScriptedModel([textReply("done")], CONFIG)) });
-  expect([done.status, done.output]).toEqual(["succeeded", "done"]);
+  expect(await interrupt(log, "m", { env, until: "now" })).toMatchObject({ nodes: ["reply"] });
+  const done = await advance({ env, log, tools: tools(), models: serving(new ScriptedModel([], CONFIG)) });
+  expect([done.status, done.output]).toEqual(["succeeded", null]);
+  expect(stopsAt(log)).toEqual([["reply"]]);
 });
 
 // --- A turn's Stop: used up by its first cut, ended by the next take from any inbox ------------ //
@@ -1122,7 +1120,7 @@ nodes:
 output: '\${(p.output :- "-") + "/" + (q.output :- "-")}'
 `;
 
-test("an offline Stop of a crashed run stops both its readers in flight: the first to reopen names the other too", async () => {
+test("an offline interrupt of a crashed run names both its readers in flight, so each is stopped as it runs again", async () => {
   const slow = tool({ name: "slow", description: "Slow.", parameters: { type: "object", properties: {} }, execute: () => "ok" });
   const drive = (log: string, model: ScriptedModel) => ({ env, log, tools: { slow }, models: serving(model), runId: "r", numWorkers: 2 });
   const script = () => new ScriptedModel([callReply(["slow", {}, "c1"]), callReply(["slow", {}, "c2"]), textReply("P"), textReply("Q")], CONFIG);
@@ -1134,11 +1132,56 @@ test("an offline Stop of a crashed run stops both its readers in flight: the fir
   const log = freshLog();
   await crashAfter(calls[1]! + 1, () => runFlow(flow, {}, drive(log, script())));
   expect(stopsAt(log)).toEqual([]);
-  expect(await interrupt(log, "m", { env })).toMatchObject({ nodes: [] });
+  expect(await interrupt(log, "m", { env })).toMatchObject({ nodes: ["p", "q"] });
   const model = new ScriptedModel([textReply("P2"), textReply("Q2")], CONFIG);
   const done = await advance(drive(log, model));
   expect([done.status, done.output], done.failure?.message).toEqual(["succeeded", "-/-"]);
-  expect(stopsAt(log).map((nodes) => [...nodes].sort())).toEqual([[], ["p", "q"]]);
+  expect(stopsAt(log)).toEqual([["p", "q"]]);
+  expect(model.requests).toHaveLength(0);
+});
+
+/** `w` pends `hold`, waiting, while `r`, beside it, calls `slow`; both read steer inbox `m`. */
+const WAIT_AND_RUN = `
+id: wait_and_run
+name: wait_and_run
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(str)
+nodes:
+  w:
+    kind: agent
+    prompt: w
+    tools: [hold]
+    steer_inbox: \${input.m}
+    output: !Optional(str)
+  r:
+    kind: agent
+    prompt: r
+    tools: [slow]
+    steer_inbox: \${input.m}
+    output: !Optional(str)
+output: '\${(w.output :- "-") + "/" + (r.output :- "-")}'
+`;
+
+test("an offline interrupt of a crashed run names its waiting reader and the one a crash left in flight", async () => {
+  const hold = tool({ name: "hold", description: "Hold.", parameters: { type: "object", properties: {} }, execute: () => pending() });
+  const slow = tool({ name: "slow", description: "Slow.", parameters: { type: "object", properties: {} }, execute: () => "ok" });
+  const drive = (log: string, model: ScriptedModel) => ({ env, log, tools: { hold, slow }, models: serving(model), runId: "r", numWorkers: 2 });
+  const script = () => new ScriptedModel([callReply(["hold", {}, "a1"]), callReply(["slow", {}, "s1"]), textReply("R")], CONFIG);
+  const flow = await loadFlow(WAIT_AND_RUN);
+  const whole = freshLog();
+  await runFlow(flow, {}, drive(whole, script()));
+  // Cut once `w` waits and `r` has made its model call.
+  const records = readRunLog(whole);
+  const waited = records.findIndex(({ kind, record }) => kind === "node_waiting" && (record as { nodeId: string }).nodeId === "w");
+  const called = records.findIndex(({ record }) => record instanceof NodeStepRecord && record.nodeId === "r" && record.step["kind"] === "model_call");
+  const log = freshLog();
+  await crashAfter(Math.max(waited, called) + 1, () => runFlow(flow, {}, drive(log, script())));
+  expect(await interrupt(log, "m", { env })).toMatchObject({ nodes: ["w", "r"] });
+  const model = new ScriptedModel([textReply("R2"), textReply("W2")], CONFIG);
+  const done = await advance(drive(log, model));
+  expect([done.status, done.output], done.failure?.message).toEqual(["succeeded", "-/-"]);
+  expect(stopsAt(log)).toEqual([["w", "r"]]);
   expect(model.requests).toHaveLength(0);
 });
 

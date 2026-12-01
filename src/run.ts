@@ -2952,21 +2952,22 @@ export interface InterruptOptions extends DeliveryOptions {
  * one is refused. A live engine cuts a running reply at once; a waiting agent honors it when the
  * run next moves. Queued steers stay in the inbox: `withdraw` takes them back.
  *
- * With `options.seen`, a take recorded after it means the turn the host meant is over: only that
- * turn's agents still reading `inbox` (started by `seen`) are cut, as with `until: "now"`, and
- * with none nothing is appended (`turnOver`). It also appends nothing when the run waits for the next message on `inbox` (a take of it waits
- * with nothing unread and no reader is open), or when it is already stopping (a Stop on `inbox`
- * stands, or every current reader already holds or has honored an interrupt). Otherwise it
- * records `interrupted {inbox, nodes}`, and `nodes` may be empty: then the Stop is remembered
- * until a reader opens `inbox`, the next pickup from any inbox (a take waits, a waiting take is
- * answered or times out, an inline take commits, a withdraw reopens a take), or run end. The
- * first reader to open `inbox` meanwhile is stopped before its first model call, with every other
- * agent then bound to `inbox` (in flight, or queued again by a resume), which uses the Stop up;
- * only the run's own `interrupted` record (carrying the Stop's `options.by`) and `CallClosed`
- * events report it. With `options.until` `"now"` no Stop is remembered: only the
- * agents reading `inbox` now are cut, and nothing is appended when none is. Delivered as `send`
- * is; offline only waiting agents are named, and under a remembered Stop a crashed run's agent
- * stops when it reopens. With `options.cancelBackground` it also cancels the inbox's background
+ * It names every agent reading `inbox` then: those that opened it, the waiting ones, and the others
+ * in flight, or queued again by a resume, whose wiring binds it as their steer inbox, opened yet
+ * or not; each stops as it opens it. With `options.seen`, a take recorded after it means the turn
+ * the host meant is over: only that turn's agents (started by `seen`) are cut, as with `until:
+ * "now"`, and with none nothing is appended (`turnOver`). It also appends nothing when the run
+ * waits for the next message on `inbox` (a take of it waits with nothing unread and no reader is
+ * there), or when it is already stopping (a Stop on `inbox` stands, or every current reader
+ * already holds or has honored an interrupt). Otherwise it records `interrupted {inbox, nodes}`,
+ * and `nodes` is empty only when no agent reads `inbox`: then the Stop is remembered until a
+ * reader opens `inbox`, the next pickup from any inbox (a take waits, a waiting take is answered
+ * or times out, an inline take commits, a withdraw reopens a take), or run end. The first reader
+ * to open `inbox` meanwhile is stopped before its first model call, with every other agent then
+ * bound to it, which uses the Stop up; only the run's own `interrupted` record (carrying the
+ * Stop's `options.by`) and `CallClosed` events report it. With `options.until` `"now"` no Stop is
+ * remembered: only the agents reading `inbox` now are cut, and nothing is appended when none is.
+ * Delivered as `send` is; offline, a crashed run's agents stop when they run again. With `options.cancelBackground` it also cancels the inbox's background
  * calls, in the same record (`cancel_background`). When it would append nothing, a
  * `background_cancelled` cancels them instead, if one is open or an agent reading the inbox is
  * still running; else nothing is appended. When `seen` finds the turn over and cuts no one, it
