@@ -109,6 +109,7 @@ import {
   checkStopped,
   type HoldFields,
   interruptRequested,
+  type ShownEnd,
   type YieldFields,
   recordedResponse,
   RequestDigest,
@@ -1576,6 +1577,8 @@ async function runGroup(
   const relay = () => controller.abort(signal!.reason);
   // Set in a callback, so declared wide: a `null` initializer would narrow it for good.
   let failure = null as { error: unknown } | null;
+  /** The ends each call's written result showed. */
+  const written = new Map<PlannedCall, readonly ShownEnd[]>();
   const fail = (error: unknown) => {
     // Only the first failure in time is kept and aborts; aborting again changes nothing.
     failure ??= { error };
@@ -1632,6 +1635,7 @@ async function runGroup(
         // Only a result the model reads as the call's own shows the ends it claimed.
         const shows = reported ? [] : (planned.claims?.shows() ?? []);
         turn.steps.toolResult({ callId: call.id, startedAt, output: content, isError: reported, note, shows }, { settled: true });
+        written.set(planned, shows);
       }
       return { content, reported };
     } catch (error) {
@@ -1719,6 +1723,8 @@ async function runGroup(
           return { error };
         },
       );
+      // As the call settles, however it ended, the claims its result didn't show lapse.
+      void outcome.then(() => planned.claims?.settle(written.get(planned) ?? []));
       settling.push(outcome.then((ended) => ({ planned, outcome: ended })));
       // `observeToolCall` calls `invoke` synchronously unless publishing the started event threw;
       // its rejection is seen only later, so the next call must not start in the meantime.

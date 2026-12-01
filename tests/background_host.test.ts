@@ -43,6 +43,7 @@ import {
 } from "../src/runtime/log.ts";
 import { commitPrepared, DeliveryRefused, type PreparedTransition } from "../src/runtime/state.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
+import { ReportedToolError } from "../src/tools/errors.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
@@ -1063,4 +1064,33 @@ test("a claimed end is shown in the claimer's result, which settles the call sho
   expect(callOf(log, handle)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: seq });
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+});
+
+test("a claim lapses when its claimer settles without showing it, an error result included, and the end goes as a note once", async () => {
+  const build = slowTool({ wait: 0 }, {}, { safe: true });
+  // `peek` claims build 1 and returns at once; `fumble` claims build 2, ends both, shows build 2, then reports an error.
+  const peek = tool({ name: "peek", description: "Peek.", parameters: { type: "object" }, execute: (_args, ctx) => {
+    ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle);
+    return "peeked";
+  } });
+  const fumble = tool({ name: "fumble", description: "Fumble.", parameters: { type: "object" }, execute: async (_args, ctx) => {
+    const claim = ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[1]!.handle);
+    build.finish("one");
+    build.finish("two");
+    await claim.ended;
+    claim.show();
+    throw new ReportedToolError("dropped it");
+  } });
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"], ["build", {}, "c2"]), callReply(["peek", {}, "c3"]), callReply(["fumble", {}, "c4"]), textReply("done")],
+    CONFIG,
+  );
+  const flow = chatLoop({ times: 2, tools: ["build", "peek", "fumble"] });
+  const { log } = await chat(flow, { tools: { build: build.tool, peek, fumble }, models: serving(model) }, "go");
+  const [h1, h2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  await until(() => settled(log, h1) && settled(log, h2));
+  await settleTicks();
+  expect(stepsOf(log, "loop#0/chat").find((step) => step["call_id"] === "c4")).not.toHaveProperty("shows");
+  expect(sendsOf(log).filter((sent) => sent.key?.endsWith(":end")).map((sent) => sent.key)).toEqual([`background:${h1}:end`, `background:${h2}:end`]);
+  expect([callOf(log, h1)!.delivered, callOf(log, h2)!.delivered]).toEqual(["note", "note"]);
 });
