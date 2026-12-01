@@ -76,7 +76,28 @@ export function readHoles(text: string, mode: HoleMode): ReadHoles {
 }
 
 /** The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its line). */
-function notAHole(text: string, at: number, end: number, _mode: HoleMode): string {
-  const written = end < 0 ? text.slice(at).split("\n", 1)[0]! : text.slice(at, end);
-  return `\`${written}\` is not a hole; write a literal \`{{\` as \`${HOLE_ESCAPE}\``;
+function notAHole(text: string, at: number, end: number, mode: HoleMode): string {
+  const fix = `write a literal \`{{\` as \`${HOLE_ESCAPE}\``;
+  if (mode === "escape") return `\`${shown(text, at, end)}\` in a fill: a fill holds no hole; ${fix}`;
+  if (text[at - 1] === "$") {
+    // GitHub Actions' `${{ ... }}` (or `$${{ ... }}`, already escaped for `${`): shown with its
+    // run of `$` as written. The fix keeps the run even, each `$$` a literal `$`, so no `$` left
+    // before the escape opens a `${` once the escape reads as `{{`.
+    let from = at;
+    while (from > 0 && text[from - 1] === "$") from--;
+    const run = at - from;
+    const fixed = `${"$".repeat(run + (run % 2))}${HOLE_ESCAPE}${shown(text, at + 2, end)}`;
+    return `\`${shown(text, from, end)}\` is not a hole: write \`${fixed}\`, or put the text in a file you \`!include\``;
+  }
+  if (end < 0) return `\`${shown(text, at, end)}\` is not a hole: close it as \`{{x}}\` on the same line; ${fix}`;
+  return (
+    `\`${shown(text, at, end)}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not ` +
+    `starting with a digit; ${fix}`
+  );
+}
+
+/** Return `text` from `at` to `end` (`-1`: to the end of its line), cut at 40 characters. */
+function shown(text: string, at: number, end: number): string {
+  const whole = end < 0 ? text.slice(at).split("\n", 1)[0]! : text.slice(at, end);
+  return whole.length > 40 ? `${whole.slice(0, 39)}…` : whole;
 }

@@ -47,3 +47,42 @@ describe("readHoles", () => {
     expect(readHoles("{{café}} {{x", "off").holes).toEqual([]);
   });
 });
+
+const ESC = '{{"{{"}}';
+const FIX = `write a literal \`{{\` as \`${ESC}\``;
+
+describe("readHoles refuses", () => {
+  test.each([
+    ["{{café}}", `\`{{café}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
+    ["a {{a.b}} c", `\`{{a.b}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
+    ["{{1}}", `\`{{1}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
+    ["{{}}", `\`{{}}\` is not a hole: a hole's name is ASCII letters, digits and \`_\`, not starting with a digit; ${FIX}`],
+    ["run {{x and more", `\`{{x and more\` is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
+    ["{{x\n}}", `\`{{x\` is not a hole: close it as \`{{x}}\` on the same line; ${FIX}`],
+    [
+      "token: ${{ secrets.TOKEN }}",
+      `\`\${{ secrets.TOKEN }}\` is not a hole: write \`$$${ESC} secrets.TOKEN }}\`, or put the text in a file you \`!include\``,
+    ],
+    // Already escaped for `${`: shown as written, and the fix keeps its `$$`.
+    [
+      "token: $${{ secrets.TOKEN }}",
+      `\`$\${{ secrets.TOKEN }}\` is not a hole: write \`$$${ESC} secrets.TOKEN }}\`, or put the text in a file you \`!include\``,
+    ],
+    // An odd run: the fix makes it even, so no `$` before the escape opens a `${`.
+    ["a $$${{ x.y }}", `\`$$\${{ x.y }}\` is not a hole: write \`$$$$${ESC} x.y }}\`, or put the text in a file you \`!include\``],
+  ])("%j", (text, message) => {
+    expect(() => readHoles(text, "holes")).toThrow(message);
+  });
+
+  test("a hole after a `$` is still a hole", () => {
+    expect(readHoles("cost: ${{amount}}", "holes").holes).toEqual([{ name: "amount", start: 7, end: 17 }]);
+  });
+
+  test("a fill holds no hole", () => {
+    expect(() => readHoles("Acme {{x}}", "escape")).toThrow(`\`{{x}}\` in a fill: a fill holds no hole; ${FIX}`);
+  });
+
+  test("three braces are no hole", () => {
+    expect(() => readHoles("{{{x}}}", "holes")).toThrow(/is not a hole/);
+  });
+});
