@@ -5,12 +5,13 @@
  *
  * Knows about: memory/base (`Author`), nodes/base (`AdoptedCall`, `CallEnd`), runtime/engine
  * (`DeliveryOp`), runtime/log (`BackgroundSend`, records), runtime/state (`DeliveryRefused`),
- * runtime/waits (`withdrawableEvents`), diagnostics.
+ * runtime/waits (`withdrawableEvents`), tools/background (`BackgroundDetached`), diagnostics.
  */
 
 import { reprText } from "../diagnostics.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd } from "../nodes/base.ts";
+import { BackgroundDetached } from "../tools/background.ts";
 import type { DeliveryOp } from "./engine.ts";
 import { type BackgroundSend, InboxWithdrawnRecord, type RunRecord } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
@@ -133,6 +134,7 @@ export class OwedNotes {
         taken = record instanceof InboxWithdrawnRecord ? record.events : [];
       } catch (error) {
         if (error instanceof DeliveryRefused && error.reason === "ended") return this.forget();
+        if (error instanceof BackgroundDetached) return;
         this.#ports.warn(`background call ${call.label}'s notes weren't withheld`, error);
         continue;
       }
@@ -168,7 +170,11 @@ export class OwedNotes {
   }
 }
 
-/** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
+/**
+ * Whether no one waits for a delivery that failed with `error`: the run refused it because it ended
+ * or the call settled, or this process detached from the run's calls.
+ */
 export function isMoot(error: unknown): boolean {
+  if (error instanceof BackgroundDetached) return true;
   return error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled");
 }

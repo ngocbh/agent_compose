@@ -10,7 +10,7 @@ import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
-import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundTimedOut } from "../../src/tools/background.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
@@ -633,4 +633,23 @@ test("a claim holds back a call's end note, gives the claimer the whole end, and
     expect(sent.map((op) => (op as { key?: string }).key)).toEqual([`background:${H}:end`]);
     sent.length = 0;
   }
+});
+
+test("a detach aborts the calls still running, stops a note retrying on a busy log, forgets the log, and warns of nothing", async () => {
+  const warned: string[] = [];
+  let tries = 0;
+  const { owners: background } = owners({ deliver: async () => (tries++, { busy: true }), warn: (message) => void warned.push(message) });
+  const log = background.forLog(LOG, SEGMENT);
+  const reasons: unknown[] = [];
+  const running = Promise.withResolvers<CallEnd>();
+  log.adopt({ ...buildCall(Promise.resolve(END)), handle: "r/chat/1/1", abort: (reason) => void reasons.push(reason) });
+  log.adopt({ ...buildCall(running.promise), abort: (reason) => void reasons.push(reason) });
+  await until(() => tries >= 3); // the first call's note retries
+  await background.detach(LOG);
+  expect(reasons).toEqual([expect.any(BackgroundDetached)]); // only the call still running
+  const tried = tries;
+  running.resolve(END);
+  await settleTicks();
+  expect([tries, log.live(), warned]).toEqual([tried, [], []]);
+  expect(background.ownerOf(LOG)).toBeUndefined();
 });

@@ -90,6 +90,7 @@ export {
   type DeliveryOptions,
   type DeliveryRefusal,
   DeliveryRefused,
+  disposeBackground,
   type EventHook,
   FileRef,
   type FlowCallScope,

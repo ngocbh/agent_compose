@@ -23,6 +23,7 @@ import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts
 import {
   BackgroundCancelled,
   type BackgroundCancelWhy,
+  BackgroundDetached,
   type BackgroundLabels,
   BackgroundTimedOut,
   labelStem,
@@ -190,6 +191,16 @@ export class BackgroundOwners {
     }
     return log;
   }
+
+  /**
+   * Detach this process from the calls of the log at `key` (its real path), or of every log for
+   * `null`, and forget the log (`LogOwner.detach`): a later segment starts it afresh.
+   */
+  async detach(key: string | null): Promise<void> {
+    const logs = key === null ? [...this.#logs.values()] : [this.#logs.get(key)].filter((log) => log !== undefined);
+    for (const log of logs) this.#logs.delete(log.key);
+    await Promise.all(logs.map((log) => log.detach()));
+  }
 }
 
 /** A claim on a call's end: the claimer's id, and whether its result showed the end once the claim lapses. */
@@ -243,6 +254,8 @@ export class LogOwner {
   readonly #cancelled = new Set<string>();
   /** The notes this owner sent that may be unread, and those it owes. */
   readonly #notes: OwedNotes;
+  /** Aborted, with a `BackgroundDetached`, once this process detached from the run's calls. */
+  readonly #detached = new AbortController();
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -508,6 +521,23 @@ export class LogOwner {
     return [...this.#live.values()].map(({ call }) => call);
   }
 
+  /**
+   * Detach this process from the run's calls: abort each with `BackgroundDetached`, wait no longer
+   * for its end (one that comes later is dropped), and send no more notes, owed ones included.
+   * Nothing is appended, so their handles stay open. Resolves once the notes being sent have landed
+   * or stopped.
+   */
+  async detach(): Promise<void> {
+    this.#detached.abort(new BackgroundDetached());
+    for (const live of this.#live.values()) {
+      if (!live.over) live.call.abort(new BackgroundDetached());
+      live.stopped.resolve(null);
+      live.claim?.shown.resolve(false);
+    }
+    this.#notes.forget();
+    await this.settledAll();
+  }
+
   /** Resolve once every adopted call's end has been sent or dropped. */
   async settledAll(): Promise<void> {
     while (this.#ending.size > 0) await Promise.all(this.#ending);
@@ -543,6 +573,7 @@ export class LogOwner {
       }
       // The claimer's result that showed it settled it, as a cancel meanwhile did.
       if (live.claim !== null && ((await live.claim.shown.promise) || this.#cancelled.has(call.handle))) return;
+      if (this.#detached.signal.aborted) return;
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;
@@ -618,12 +649,16 @@ export class LogOwner {
   /**
    * Deliver `op`, again after a wait on the owner's timers while another writer holds the log;
    * return its seq and record. A send always has a seq: a repeat's is the first send's.
+   *
+   * @throws BackgroundDetached once this process detached, before the next try.
    */
   async #send(op: DeliveryOp): Promise<{ readonly seq: number | null; readonly record: RunRecord | null }> {
+    const { signal } = this.#detached;
     for (let wait = BUSY_FIRST_MS; ; wait = Math.min(2 * wait, BUSY_MOST_MS)) {
+      signal.throwIfAborted();
       const delivered = await this.#ports.deliver(this.key, op, this.#segment.delivery);
       if (!("busy" in delivered)) return { seq: delivered.seq, record: delivered.record ?? null };
-      await this.#ports.timers.sleep(wait);
+      await this.#ports.timers.sleep(wait, signal);
     }
   }
 }

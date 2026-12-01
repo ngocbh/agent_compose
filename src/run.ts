@@ -613,6 +613,19 @@ export async function holdNotes(log: string): Promise<NoteHold> {
   return BACKGROUND.hold(realpathSync(resolve(log)));
 }
 
+/**
+ * Detach this process from the background calls it runs of the run at `log`, or of every run for
+ * `null` (the default), as a host does before it exits: each is aborted with `BackgroundDetached`,
+ * an end that comes later is dropped, and no more of its notes go, owed ones included. Nothing is
+ * appended, so the calls stay open in the log. A later segment here starts afresh. Detaching is no
+ * stop: aborting a run's `signal` ends its calls instead.
+ *
+ * @throws Error (code `ENOENT`) when `log` doesn't exist.
+ */
+export async function disposeBackground(log: string | null = null): Promise<void> {
+  await BACKGROUND.detach(log === null ? null : realpathSync(resolve(log)));
+}
+
 /** What a segment's agents reach this process's owner of the run's background calls through. */
 interface SegmentBackground {
   readonly capability: NodeBackground;

@@ -5,7 +5,7 @@
  * temp logs, with scripted models.
  */
 
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,6 +22,7 @@ import {
   cancel,
   cancelBackground,
   close,
+  disposeBackground,
   holdNotes,
   interrupt,
   type NoteEvent,
@@ -51,6 +52,7 @@ import type { GatedCall } from "../src/tools/gate.ts";
 import type { ToolEntry } from "../src/tools/registry.ts";
 import {
   type BackgroundCancelled,
+  BackgroundDetached,
   type BackgroundOptions,
   DEFAULT_PEOPLE,
   isBackgroundCancelled,
@@ -82,6 +84,8 @@ import { callReply, rejected, serving, textReply, userText } from "./helpers/run
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// No test leaves a call running into the next.
+afterEach(() => disposeBackground());
 
 const env = hostEnv(dir);
 const model = new ScriptedModel([], { provider: "openai", model: "test-model" });
@@ -1527,4 +1531,15 @@ test("a cut end note says background_wait with the call's handle returns all of 
   expect((sendsOf(log).at(-1)!.value["parts"] as { text: string }[])[0]!.text).toEndWith("… cut at 5 characters; background_wait with its handle returns all of it");
   await advance(drive);
   expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe("No background calls are open.");
+});
+
+test("disposeBackground detaches: the calls abort with BackgroundDetached and their handles stay open", async () => {
+  const { log, build } = await movedCallWithNotes();
+  await disposeBackground(log);
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  expect(backgroundOfLog(log).map((call) => call.state)).toEqual(["open"]);
+  build.finish("too late");
+  await settleTicks();
+  expect(sendsOf(log).filter((send) => send.key?.startsWith("background:"))).toEqual([]);
+  await disposeBackground(); // every log; nothing left, no throw
 });
