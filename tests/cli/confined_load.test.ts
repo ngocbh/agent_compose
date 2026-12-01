@@ -262,6 +262,21 @@ describe("flow templates under a confined load", () => {
     expect(flow.compiled.flowId).toBe("run");
   });
 
+  test("a filling's own !include and the escape pass the confined load's first read", async () => {
+    writeFileSync(join(root, "f/x.md"), "hi");
+    writeFileSync(join(root, "f/run.yaml"), "id: run\ntemplate: ../t/base\nfill:\n  x: !include x.md\n");
+    expect((await loadConfined(root, join(root, "f/run.yaml"), new Set(), NO_ENV)).compiled.flowId).toBe("run");
+    writeFileSync(join(root, "f/esc.yaml"), "id: esc\ntemplate: ../t/base\nfill:\n  x: '{{\"{{\"}}'\n");
+    expect((await loadConfined(root, join(root, "f/esc.yaml"), new Set(), NO_ENV)).compiled.flowId).toBe("esc");
+  });
+
+  test("a filling's flow template outside the root is refused", async () => {
+    writeFileSync(join(tmp, "out.yaml"), BASE);
+    writeFileSync(join(root, "f/run.yaml"), "id: run\ntemplate: ../../out\nfill: {x: hi}\n");
+    const error = await loadError(loadConfined(root, join(root, "f/run.yaml"), new Set(), NO_ENV));
+    expect(error.message).toBe("`template:` file '../../out.yaml' is outside the code root; include a file inside it (chain: f/run.yaml)");
+  });
+
   test("a flow template is refused as one, and an import of it says to import a filling of it", async () => {
     const error = await loadError(loadConfined(root, join(root, "t/base.yaml"), new Set(), NO_ENV));
     expect([error.diagnostic.code, error.message]).toEqual(["compose.flow_template", "t/base.yaml is a flow template; fill x"]);
