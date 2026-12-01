@@ -11,8 +11,8 @@ runs on disk, move messages and answers into them, and watch what they do. Insta
 
 | Import | What it's for |
 |---|---|
-| `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`; `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
-| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, `holdNotes` and its `NoteHold`, `cancelBackground` and its `CancelBackgroundOptions`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
+| `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; `inputSchema` and `checkInputs` (see [Check inputs before a run](#check-inputs-before-a-run)); the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`; `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
+| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, `inputSchema`, `checkInputs`, the host calls and their errors, `holdNotes` and its `NoteHold`, `cancelBackground` and its `CancelBackgroundOptions`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
 | `@ngocbh/yian/tools` | Tools without the run API: `registerTool`, `registeredTools`, `invokeTool`, `mcpServer` and the `Mcp*` errors, `pending`, `isPending`, the ask handler types `AskHandler` and `AskRequest`, and the `beforeToolCall` types |
 | `@ngocbh/yian/skills` | `loadSkills`, `loadSkillDir`, `defaultSkillRoots`, `Skill`, `SkillError` |
 | `@ngocbh/yian/platform` | yian's file lock and SQLite wrapper, for hosts that lock files the same way: `lockFile`, `waitForLock`, `isLocked`, `FileLockError`, `openSqlite`, `sqliteErrorCode`; and `syncFolder`, which makes a folder's new entries durable |
@@ -151,6 +151,35 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `env` | `process.env` | A function `(name) => string \| undefined` that yian reads instead of `process.env` |
 
 `scheduler`, `random` and `models` exist for yian's own tests; leave them unset.
+
+### Check inputs before a run
+
+A program that starts runs for someone else, from a form or a model's tool call, can check the
+inputs before it makes anything of its own:
+
+```ts check=fragment
+import { checkInputs, inputSchema } from "@ngocbh/yian";
+
+const schema = inputSchema(flow); // for the form, or the model's tool
+const check = await checkInputs(flow, { qty: "3", price: 2.5 });
+if (check.ok) await runFlow(flow, check.inputs, { tools: { quote } });
+else for (const { input, message } of check.errors) console.log(input ?? "asserts", message);
+```
+
+`inputSchema(flow)` is a closed object with one property per input, in order. Each is the schema a
+model sees when an agent grants the flow as a tool, with the input's `default` when it has one;
+`required` lists the inputs that are neither Optional nor defaulted. A memory input is
+`{"x-yian-kind": "memory"}`, and an inbox input is `{"x-yian-kind": "inbox", "items": ...}` with
+its message type's schema. Your program binds both, so leave them out of a model's schema. An
+input whose type holds a `file` has no schema: `inputSchema` throws a `RangeError` naming it.
+
+`checkInputs(flow, inputs, { env })` checks the object you would pass `runFlow`, memory instances
+included, as `runFlow` checks it, with no log and no run: unknown names, an inbox or a memory given
+a value, text that doesn't convert, required inputs, values and defaults that don't fit their
+types, and the flow's `asserts:` on its inputs. It resolves to `{ok: true, inputs}`, the inputs as
+the flow reads them (converted, with defaults filled), or to `{ok: false, errors}`, each
+`{input, message}` in the words `runFlow` refuses or fails with; `input` is `null` for an assert.
+It opens no memory: `runFlow` checks an instance when it opens it.
 
 ## Keep runs on disk
 

@@ -90,6 +90,7 @@ const LAYERS: readonly (readonly string[])[] = [
   ["compile"],
   ["compose", "runtime"],
   ["run"],
+  ["flow_inputs"],
   ["child_flows"],
   ["index", "cli", "run_entry"],
 ];
@@ -173,15 +174,17 @@ const RULES: Rule[] = [
     },
   },
   {
-    name: "run_entry.ts imports only run, child_flows and labels",
+    name: "run_entry.ts imports only run, flow_inputs, child_flows and labels",
     files: only("run_entry.ts"),
-    allow: ["run", "child_flows", "labels"],
+    allow: ["run", "flow_inputs", "child_flows", "labels"],
     builtins: false,
-    why: "run_entry.ts is the yian/run entry: it re-exports run.ts, the child-flow toolkit and its label checks, and nothing else",
+    why:
+      "run_entry.ts is the yian/run entry: it re-exports run.ts, the input checks, the child-flow toolkit and its label " +
+      "checks, and nothing else",
     samples: {
       file: "run_entry.ts",
       bad: ["cli/chat_run_tools", "index", "runtime/log", "tools/index", "platform", "confusables"],
-      good: ["run", "child_flows", "labels"],
+      good: ["run", "flow_inputs", "child_flows", "labels"],
     },
   },
 ];

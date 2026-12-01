@@ -33,7 +33,8 @@ flowchart LR
 |---|---|
 | `index.ts` | The package root: what a host needs to load, run and extend a flow |
 | `run.ts` | The run boundary: `runFlow`, `advance`, `inspectRun`, and the host calls on a log (`send`, `complete`, `close`, `withdraw`, `interrupt`, `cancel`) |
-| `run_entry.ts` | The `yian/run` entry: every name `run.ts`, the child-flow toolkit and the label checks export, re-exported by name |
+| `run_entry.ts` | The `yian/run` entry: every name `run.ts`, the input checks, the child-flow toolkit and the label checks export, re-exported by name |
+| `flow_inputs.ts` | A flow's inputs before a run: their JSON Schema (`inputSchema`), and `runFlow`'s check of them with no log and no run (`checkInputs`), which takes them as the run does and binds them with START's binder |
 | `child_flows.ts` | The child flows runs start and own: their driver (`ChildFlows`), which takes what its host decides through hooks; an owner's hold on its children (`ChildFlowOwner`); the tool group its model drives them with (`childFlows`), whose `start` asks its host which flow a call names and whether it may start; and a child's status as that model reads it (`shownStatus`, `childEvent`) |
 | `compose/` | The YAML loader: source reading (`source/`, `parse/`), desugaring, per-kind node builders (`nodes/`), edges and validation |
 | `compile/` | The compiled flow, its validation, growth (`expand.ts`), origins and the fingerprint |
@@ -82,10 +83,10 @@ count at zero.
 **Imports go one way.** `diagnostics`, `defaults`, `typesys`, `platform`, `confusables` and
 `labels` sit at the bottom; `events`, `expr`, `llm`, `llm_clients`, `tools`, `skills` and `memory`
 above them; then `nodes`, then `compile`, then `compose` and `runtime`; then `run.ts`; then
-`child_flows.ts`; then `index.ts`, `run_entry.ts` and `cli/`. A module never imports one above it.
-`tests/repo/layer_direction.test.ts` holds this order, failing on a new `src/` entry until it has a
-layer, and also that only `platform.ts` touches Bun or `fetch` and only `defaults.ts` reads the
-environment.
+`flow_inputs.ts`; then `child_flows.ts`; then `index.ts`, `run_entry.ts` and `cli/`. A module
+never imports one above it. `tests/repo/layer_direction.test.ts` holds this order, failing on a
+new `src/` entry until it has a layer, and also that only `platform.ts` touches Bun or `fetch` and
+only `defaults.ts` reads the environment.
 
 **Failure codes are a closed list.** `failure.code` is how a host tells failures apart. A new code
 needs a distinct host reaction, a test, a conformance case and its entry on the docs Reference
