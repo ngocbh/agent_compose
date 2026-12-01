@@ -78,7 +78,7 @@ import {
 } from "../../typesys/values.ts";
 import { LoadDiagnostics, LoadError, rejectRemovedMemoryKey } from "../helpers/errors.ts";
 import { checkMemoryGrants, grantErrorText, memoryBinding } from "../helpers/memory.ts";
-import { includeFile, readTaggedValue } from "../helpers/tags.ts";
+import { includeFile, readTaggedValue, templateText } from "../helpers/tags.ts";
 import { readVariables } from "../helpers/types.ts";
 import { checkWrittenValue } from "../helpers/value_nesting.ts";
 import { formerBooleanFix } from "../helpers/yaml_words.ts";
@@ -562,9 +562,12 @@ function rejectTypedPromptText(cursor: SourceCursor, diagnostics: LoadDiagnostic
   }
 }
 
-/** Return `text` as `Verbatim` text when `!include(str)` read it, at `cursor`, else as a template. */
+/**
+ * Return `text` at `cursor` as a prompt reads it: `Verbatim` text when `!include(str)` read it or a
+ * host gave it, else a template whose verbatim parts read as given (`templateText`).
+ */
 function promptText(text: string, cursor: SourceCursor | null): PromptText {
-  return cursor?.verbatim === true ? new Verbatim(text) : text;
+  return templateText(cursor, text);
 }
 
 /**

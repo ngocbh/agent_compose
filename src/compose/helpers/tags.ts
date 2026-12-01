@@ -626,9 +626,10 @@ export interface TaggedValueOptions {
  * template, a `call(...)`, or text the binder unescapes). A tagged node inside a mapping or list
  * becomes a typed `Binding` at its position, and a container holding one, or holding a string
  * with a `${...}` span, becomes a `ValueTemplate` with raw leaf strings; any other container is
- * a plain literal with its leaf strings `$$`-unescaped once. A string an `!include(T)` read
- * (`SourceCursor.verbatim`) is never a template: it stays as written, as `Verbatim` text where a
- * string would be a template. Every span-free tagged literal is checked against its tag here; a
+ * a plain literal with its leaf strings `$$`-unescaped once. A string an `!include(T)` read, or a
+ * host's fill (`SourceCursor.verbatim`), is never a template: it stays as written, as `Verbatim`
+ * text where a string would be a template; a host's part spliced into text reads as given
+ * (`templateText`). Every span-free tagged literal is checked against its tag here; a
  * tag never fills in a missing field.
  *
  * Catalog sites: the top-level contract at `[...sitePath, "type", "root"]`, a nested binding at
@@ -793,11 +794,12 @@ class TaggedValueReader {
   /** Walk one node's own value, reading the tags on its children. */
   walkValue(cursor: SourceCursor, value: unknown, path: ValuePath): Walked {
     if (typeof value === "string") {
-      // A file's text or data is never a template; a literal's strings are text anyway.
-      if (cursor.verbatim) return new Walked(this.literalOnly ? value : new Verbatim(value));
-      if (this.literalOnly || path.length === 0) return new Walked(value);
+      // A literal's strings are text anyway; a file's text or a host's value is never a template.
+      if (this.literalOnly) return new Walked(value);
+      const text = templateText(cursor, value);
+      if (text instanceof Verbatim || path.length === 0) return new Walked(text);
       // Quoted, it is text, as at the top level (`isTemplateText`).
-      if (!QUOTED_STYLES.has(cursor.scalarStyle) && CALL_HEAD.test(value.trim())) {
+      if (!QUOTED_STYLES.has(cursor.scalarStyle) && CALL_HEAD.test(text.trim())) {
         throw this.diagnostics.error(
           `${reprText(pathLabel(this.label, path))}: a \`call(...)\` inside a value isn't ` +
             `supported; ${this.nestedCallFix}`,
@@ -805,7 +807,7 @@ class TaggedValueReader {
         );
       }
       this.leafSites.push([path, cursor]);
-      return new Walked(value, { hasSpan: hasSpan(value) });
+      return new Walked(text, { hasSpan: hasSpan(text) });
     }
     if (isRecord(value)) {
       const entries: [string, unknown][] = [];
@@ -1292,6 +1294,26 @@ export function rejectIncludeIn(
 /** Spell a slot name and a path inside its value, as in `x.items[0]`. */
 export function pathLabel(name: string, path: ValuePath): string {
   return name + path.map((part) => (typeof part === "string" ? `.${part}` : `[${part}]`)).join("");
+}
+
+/**
+ * Return string `value` at `cursor` as a field that reads text templates reads it: `Verbatim` text
+ * when it is verbatim as a whole (an `!include(str)` text, a host's value), the text with `$`
+ * doubled inside the parts verbatim fills took at text holes, else the text as written.
+ */
+export function templateText(cursor: SourceCursor | null, value: string): string | Verbatim {
+  if (cursor === null) return value;
+  if (cursor.verbatim) return new Verbatim(value);
+  const parts = cursor.verbatimParts;
+  if (parts === null) return value;
+  let text = "";
+  let from = 0;
+  for (const [start, end] of parts) {
+    // A function replacer: in a replacement string `$$` means one `$`.
+    text += value.slice(from, start) + value.slice(start, end).replaceAll("$", () => "$$");
+    from = end;
+  }
+  return text + value.slice(from);
 }
 
 /** Return whether `text` holds a `${...}` span; malformed text counts, for later checks. */

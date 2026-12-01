@@ -1,0 +1,71 @@
+/**
+ * A verbatim fill (a host's value, a `--fill` value, an `!include(str)` fill) is never read as a
+ * text template, in any field, whole or spliced into text; a field that holds an expression
+ * written in the flow refuses it.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
+import { ScriptedModel } from "../../src/llm/testing.ts";
+import { runFlow } from "../../src/run.ts";
+import { fillsOf, loadFilled } from "../helpers/fills.ts";
+import { NO_ENV, serving, textReply } from "../helpers/run_state_fixtures.ts";
+
+let tmp: string;
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "yian-verbatim-")));
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+/** `lines` (entries under `fill:`) as a host's fills. */
+const host = (lines: string) => fillsOf(lines, { verbatim: true });
+
+/** Run `flow` on `inputs` and return its output. */
+async function outputOf(flow: ComposedFlow, inputs: Record<string, unknown> = {}): Promise<unknown> {
+  const result = await runFlow(flow, inputs, { env: NO_ENV, numWorkers: 0 });
+  expect(result.status, result.failure?.message).toBe("succeeded");
+  return result.output;
+}
+
+/** Run `flow`'s agent with `q: Q` and return each message's role and text it sent. */
+async function sent(flow: ComposedFlow): Promise<[string, string][]> {
+  const model = new ScriptedModel([textReply("ok")], { provider: "openai", model: "gpt-test" });
+  const result = await runFlow(flow, { q: "Q" }, { env: NO_ENV, numWorkers: 0, models: serving(model) });
+  expect(result.status, result.failure?.message).toBe("succeeded");
+  return model.requests[0]!.messages.map((message) => [message.role, message.text()]);
+}
+
+/** A flow whose agent `a` reads `q`, with `body` (YAML lines) under the node. */
+const agent = (body: string) =>
+  "id: f\nname: f\nllm_config: {provider: openai, model: gpt-test}\ninput:\n  q: !str\nnodes:\n  a:\n    kind: agent\n" +
+  `    input:\n      q: \${input.q}\n${body}    output: !str\noutput: \${a.output}\n`;
+
+/** A flow whose code node `c` returns `ret`, with `body` (YAML lines) under the node. */
+const code = (body: string, ret: string) =>
+  `id: f\nname: f\ninput:\n  q: !str\nnodes:\n  c:\n    kind: code\n${body}    output: !str\n    code: return ${ret}\noutput: \${c.output}\n`;
+
+describe("spliced verbatim parts", () => {
+  test("a prompt sends a verbatim part as given, and reads its own spans", async () => {
+    const flow = await loadFilled(agent('    prompt: "Ask {{c}} about ${q}"\n'), host("  c: 'A $$ ${q}'\n"), tmp);
+    expect((await sent(flow)).at(-1)).toEqual(["user", "Ask A $$ ${q} about Q"]);
+  });
+
+  test("a list prompt's message sends a verbatim part as given", async () => {
+    const flow = await loadFilled(agent('    prompt:\n      - user: "Ask {{c}} about ${q}"\n'), host("  c: '$${x}'\n"), tmp);
+    expect((await sent(flow)).at(-1)).toEqual(["user", "Ask $${x} about Q"]);
+  });
+
+  test("a mapping binding reads a verbatim part as given", async () => {
+    const flow = await loadFilled(code('    input:\n      x: {k: "v {{c}} ${input.q}"}\n', "inputs.x.k"), host("  c: '$${y}'\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("v $${y} Q");
+  });
+
+  test("a span-free mapping binding reads a verbatim part as given", async () => {
+    const flow = await loadFilled(code('    input:\n      x: {k: "v {{c}}"}\n', "inputs.x.k"), host("  c: 'a $$ b'\n"), tmp);
+    expect(await outputOf(flow, { q: "Q" })).toBe("v a $$ b");
+  });
+});
