@@ -10,6 +10,7 @@ import { loadConfined, loadConfinedText } from "../../src/cli/confined_load.ts";
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
 import type { Env } from "../../src/defaults.ts";
+import { BASE, HELPER } from "../helpers/fillings_example.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 
 const FLOW = "id: f\nname: f\ninput:\n  n: !int\nnodes: {}\noutput: ${input.n}\n";
@@ -246,14 +247,11 @@ describe("loadConfinedText", () => {
 });
 
 describe("flow templates under a confined load", () => {
-  const BASE = 'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
-  const HELPER = 'id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${input.x}"\noutput: ${v.output}\n';
-
   beforeEach(() => {
     mkdirSync(join(root, "t"));
     mkdirSync(join(root, "f"));
     writeFileSync(join(root, "t/base.yaml"), BASE);
-    writeFileSync(join(root, "t/helper.yaml"), HELPER);
+    writeFileSync(join(root, "t/helper.yaml"), HELPER("template"));
   });
 
   test("a filling's flow template resolves its uses: refs from the flow template's folder", async () => {

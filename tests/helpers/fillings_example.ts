@@ -24,6 +24,17 @@ export const EXAMPLE: Readonly<Record<string, string>> = {
   "acme/people/kai/sops/triage.yaml": KAI,
 };
 
+/** A flow template at `t/base.yaml` whose `uses:` ref `./helper` resolves beside it, and a hole feeds the call. */
+export const BASE =
+  'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
+
+/** The flow `./helper` names: it returns `word` and its input. */
+export const HELPER = (word: string) =>
+  `id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${word} \${input.x}"\noutput: \${v.output}\n`;
+
+/** A filling at `f/run.yaml` of `BASE`, filling `x` with `hi`. */
+export const RUN = "id: run\ntemplate: ../t/base\nfill: {x: hi}\n";
+
 /** Write each of `files`, by path from `dir`, making its folders. */
 export function writeTree(dir: string, files: Readonly<Record<string, string>>): void {
   for (const [path, text] of Object.entries(files)) {

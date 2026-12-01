@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 import { flowFingerprint } from "../../src/compile/manifest.ts";
 import { type ChildResolver, loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
 import { loadErrorAsync } from "../helpers/declarations.ts";
-import { writeTree } from "../helpers/fillings_example.ts";
+import { BASE, HELPER, RUN, writeTree } from "../helpers/fillings_example.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 
 let tmp: string;
@@ -24,9 +24,6 @@ afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 /** Write each of `files` under `tmp`. */
 const write = (files: Readonly<Record<string, string>>) => writeTree(tmp, files);
 
-const HELPER = 'id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${input.x}"\noutput: ${v.output}\n';
-const BASE = 'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
-const RUN = "id: run\ntemplate: ../t/base\nfill: {x: hi}\n";
 
 /** A host resolver that loads each child from `from`, as a host adopting `from` does, and the calls it got. */
 function hostResolver() {
@@ -44,21 +41,21 @@ const loadRun = (childResolver: ChildResolver, text = RUN) =>
   loadFlow(text, { childResolver, baseDir: join(tmp, "f"), sourceLabel: "run.yaml", env: NO_ENV });
 
 test("a flow template's ref reaches the host's resolver with the flow template's real folder", async () => {
-  write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER, "f/.keep": "" });
+  write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER("template"), "f/.keep": "" });
   const { childResolver, seen } = hostResolver();
   await loadRun(childResolver);
   expect(seen).toEqual([["./helper", null, join(tmp, "t")]]);
 });
 
 test("a plain flow's ref reaches the host's resolver with the flow's own folder", async () => {
-  write({ "f/helper.yaml": HELPER });
+  write({ "f/helper.yaml": HELPER("filling") });
   const { childResolver, seen } = hostResolver();
   await loadRun(childResolver, BASE.replace('"{{x}}"', "hi"));
   expect(seen).toEqual([["./helper", null, join(tmp, "f")]]);
 });
 
 test("a host child is recorded under the flow template that named it, and a resume finds it there", async () => {
-  write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER, "f/.keep": "" });
+  write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER("template"), "f/.keep": "" });
   const flow = await loadRun(hostResolver().childResolver);
   const source = flow.source!;
   const template = relative(source.dir, join(tmp, "t/base.yaml"));

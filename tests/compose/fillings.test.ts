@@ -9,11 +9,11 @@ import { diskChain, LoadCtx, loadFlow } from "../../src/compose/loader.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import { gatherFills, isFilling, type Layer, parseLayer, readChain, readFilling } from "../../src/compose/template.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
-import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
-import { ACME, EXAMPLE, KAI, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
-import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 import type { AgentNode } from "../../src/nodes/agent/node.ts";
 import { runFlow } from "../../src/run.ts";
+import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
+import { ACME, BASE, EXAMPLE, HELPER, KAI, RUN, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
+import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 
 let tmp: string;
 beforeEach(() => {
@@ -314,9 +314,6 @@ describe("identity", () => {
 });
 
 describe("the flow template's folder", () => {
-  const BASE = 'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
-  const HELPER = (word: string) => `id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${word} \${input.x}"\noutput: \${v.output}\n`;
-  const RUN = "id: run\ntemplate: ../t/base\nfill: {x: hi}\n";
   const output = async (path: string) => (await runFlow(await load(path), {}, { env: NO_ENV, numWorkers: 0 })).output;
 
   test("a uses: ref resolves beside the flow template, not beside the filling", async () => {
