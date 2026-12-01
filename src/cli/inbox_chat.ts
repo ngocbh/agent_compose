@@ -359,6 +359,16 @@ function lastWaitingSeq(path: string): number {
   return last;
 }
 
+/** The seq of the newest whole record of the log at `path`; `undefined` when it can't be read. */
+function lastSeq(path: string): number | undefined {
+  try {
+    for (const entry of iterRunRecordsBackwards(path, { payloads: false })) return entry.seq;
+  } catch {
+    // Read at a key press: an interrupt without `seen` stops the turn current when it lands.
+  }
+  return undefined;
+}
+
 /**
  * Whether the run has read every line sent to `inbox`, so none can be withdrawn: a take of it
  * waits, unsettled, among `waits`, which it does only once nothing sent is left to read.
@@ -448,7 +458,9 @@ function inboxClosed(log: string, inbox: string): boolean {
  * back in the prompt (`(withdrew N messages; back in the prompt)`; after `/exit` it prints them),
  * then stops the turn (`interrupt`; `(stopping the reply)` when a Stop is recorded): a running
  * reply is cut, and during a sleep or an approval the reply after it stops before its first model
- * call. At the take Esc does nothing; it never cancels. On a terminal the input stays raw from
+ * call. At the take Esc does nothing; it never cancels. Esc and Ctrl-C carry the seq of the last
+ * record when they were pressed (`seen`), so one that lands once the run has taken a next message
+ * stops nothing. On a terminal the input stays raw from
  * the first turn until the inbox closes, between turns too, so no key typed ahead is lost: Ctrl-C
  * arrives as a key with the same rule, Ctrl-Z and Ctrl-\ raise no signal, and other keys are
  * kept, in order, for the next prompt (unless the box stays up, below). SIGTERM, SIGHUP or
@@ -675,6 +687,13 @@ export async function inboxChat(
     }
   };
   /**
+   * The seq of the last record shown when a key was pressed, which an interrupt carries as `seen`:
+   * a take recorded after it means the turn the user stopped is over. A press while the turn's
+   * line is being sent is for the turn that line starts, so it reads the log once the line is in.
+   */
+  const shownAtPress = (path: string): number | undefined | Promise<number | undefined> =>
+    lineSending === null ? lastSeq(path) : lineSending.then(() => lastSeq(path));
+  /**
    * The user interrupted: hold the news for their next line, once the line being sent is in the
    * log, as its send ends the hold. During a turn, tell the host. Resolves once the hold is taken.
    */
@@ -698,14 +717,15 @@ export async function inboxChat(
     if (turning && (pressedAt === null || now - pressedAt > SECOND_PRESS_MS)) {
       pressedAt = now;
       void note(`${INTERRUPTING}\n`).catch(() => {});
-      const landing = lineSending;
+      const shown = shownAtPress(path);
       // The live engine takes it at once. With no reply running it records the Stop for the turn,
-      // or nothing when the chat waits at the take.
+      // or nothing when the chat waits at the take or the turn is over.
       const sent = (async () => {
-        if (landing !== null) await landing;
+        // Awaited only while the line lands, so the interrupt goes before a second press's cancel.
+        const seen = shown instanceof Promise ? await shown : shown;
         // The news the inbox holds unread is taken back first: the next turn would read it.
         await holding;
-        await interruptReply(path, inbox.name, typist);
+        await interruptReply(path, inbox.name, { ...typist, seen });
       })().catch((error: unknown) => {
         if (!(error instanceof DeliveryRefused)) stop.abort(error);
       });
@@ -752,8 +772,10 @@ export async function inboxChat(
   const escape = (): void => {
     if (log === null) return;
     const path = log;
+    const shown = shownAtPress(path);
     const holding = hold(turning);
     const done = (async () => {
+      const seen = shown instanceof Promise ? await shown : shown;
       // The line the prompt took, or one entered in the box just before, is in the log first, so
       // Esc takes it back too.
       await liveSends;
@@ -810,7 +832,7 @@ export async function inboxChat(
       // The run has read every line it didn't give back, so none of those can come back.
       for (const seq of known) sent.delete(seq);
       readQueued();
-      const stopped = await interruptReply(path, inbox.name, typist);
+      const stopped = await interruptReply(path, inbox.name, { ...typist, seen });
       if (stopped.seq !== null) await note("(stopping the reply)\n");
     })().catch((error: unknown) => {
       if (!(error instanceof DeliveryRefused)) stop.abort(error);
