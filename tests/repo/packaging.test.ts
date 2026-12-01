@@ -127,6 +127,8 @@ const NAMES: Record<string, string[]> = {
   ".": [
     "loadFlow",
     "runFlow",
+    "inputSchema",
+    "checkInputs",
     "advance",
     "send",
     "withdraw",
@@ -180,6 +182,8 @@ const NAMES: Record<string, string[]> = {
     "agentCall",
     "nodeView",
     "runFlow",
+    "inputSchema",
+    "checkInputs",
     "advance",
     "send",
     "withdraw",
@@ -485,7 +489,7 @@ describe("entry points", () => {
     expect(names).toEqual([]);
   });
 
-  test("the run entry re-exports run.ts's names, the child-flow toolkit's and the label checks', by name, each value as a value", async () => {
+  test("the run entry re-exports run.ts's names, the input checks', the child-flow toolkit's and the label checks', by name, each value as a value", async () => {
     const read = (module: string) => readFileSync(join(ROOT, "src", `${module}.ts`), "utf8");
     const entry = read("run_entry");
     expect(blank(entry)).not.toMatch(/^export \*/m);
@@ -494,7 +498,10 @@ describe("entry points", () => {
     // A value re-exported as `type X` would leave the runtime entry.
     const values = async (module: string) =>
       Object.keys(await import(pathToFileURL(join(ROOT, "src", `${module}.ts`)).href));
-    const toolkit = ["ChildFlows", "childFlows", "labelClashes", "labelRefusal", "labelsAlike"];
+    const toolkit = [
+      ...["checkInputs", "inputSchema"],
+      ...["ChildFlows", "childFlows", "labelClashes", "labelRefusal", "labelsAlike"],
+    ];
     expect((await values("run_entry")).sort()).toEqual([...(await values("run")), ...toolkit].sort());
   });
 });

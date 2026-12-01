@@ -128,7 +128,6 @@ import {
   type StepExchange,
 } from "./nodes/agent/messages.ts";
 import { staticPathOf } from "./nodes/ids.ts";
-import { typeToSchema } from "./nodes/agent/structured.ts";
 import { type CompleteResult, type LocalToolSpec, type Node, type NodeBackground, NodeKind, type RebuildCaps } from "./nodes/base.ts";
 import { applyDefaults, BindingError, checkInputNames, coerceInputs, copyValue } from "./nodes/binding.ts";
 import {
@@ -151,7 +150,7 @@ import {
 } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
-import { type MemoryBinding, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
+import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
 import { bindStarted } from "./runtime/eval_node.ts";
 import {
   BackgroundCancelledRecord,
@@ -1184,6 +1183,21 @@ function checkFlowBeforeServers(
 }
 
 /**
+ * @internal Return the supplied `inputs` as a run takes them, before its log exists: through host
+ * intake (`hostInputs`), with text converted to each declared scalar (`coerceInputs`), and each
+ * value no deeper than `YIAN_MAX_VALUE_NESTING` levels. A memory input is left out.
+ * `checkInputs` takes them the same way.
+ *
+ * @throws As `hostInputs` and `coerceInputs` throw.
+ * @throws TypeCheckError when a value nests too deep.
+ */
+export function boundaryInputs(params: readonly Parameter[], inputs: unknown): Record<string, unknown> {
+  const coerced = coerceInputs(params, hostInputs(params, inputs));
+  for (const [name, value] of Object.entries(coerced)) rejectDeepNesting(value, `input ${reprText(name)}`);
+  return coerced;
+}
+
+/**
  * @internal Take each supplied input through host intake, keyed as given. A memory input is left
  * out: `memoryBindings` reads its instance.
  *
@@ -1230,23 +1244,6 @@ function suppliedValue(record: Readonly<Record<string, unknown>>, name: string):
   const descriptor = Object.getOwnPropertyDescriptor(record, name)!;
   if (!("value" in descriptor)) throw new TypeCheckError(`input ${reprText(name)}: accessor property is not a yian value`);
   return descriptor.value;
-}
-
-/**
- * Return the memory inputs `inputs` binds to `MemoryBase` instances, in declaration order, each
- * with its input's memory type and item type. `hostInputs` checked them first.
- */
-function memoryBindings(params: readonly Parameter[], inputs: Readonly<Record<string, unknown>>): MemoryBinding[] {
-  const bindings: MemoryBinding[] = [];
-  for (const param of params) {
-    const typ = param.contract?.type;
-    if (!isMemoryType(typ) || !Object.hasOwn(inputs, param.name)) continue;
-    const instance = suppliedValue(inputs, param.name);
-    if (!isMemory(instance)) continue;
-    const itemType = typ.element === undefined ? null : typeToSchema(typ.element);
-    bindings.push({ input: param.name, instance, type: typ.memory, itemType });
-  }
-  return bindings;
 }
 
 /**
@@ -1565,8 +1562,7 @@ async function startRun(
     // Convert supplied boundary values before RunStarted persists its input. This is the only
     // string conversion: a value crossing a CALL/MAP/LOOP edge is validated as is, and START stays
     // the authority for required/default handling and contract validation.
-    const coerced = coerceInputs(flow.input, hostInputs(flow.input, inputs));
-    for (const [name, value] of Object.entries(coerced)) rejectDeepNesting(value, `input ${reprText(name)}`);
+    const coerced = boundaryInputs(flow.input, inputs);
 
     // The key stays out of the cascade so RunStarted never records it. Its base_url and connection
     // settings stay out too, so no authored layer can pair the key with another. Host intake makes

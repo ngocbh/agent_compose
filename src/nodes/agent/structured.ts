@@ -117,8 +117,11 @@ interface Definition {
   refs: JsonObject[];
 }
 
-/** The definitions of one schema, in the order they are made (a record after those inside it). */
-type Defs = Definition[];
+/**
+ * The definitions of one schema, in the order they are made (a record after those inside it), and
+ * the schema a `file` slot gets, which `argumentsSchema` may be given; without one a file has none.
+ */
+type Defs = Definition[] & { file?: () => JsonObject };
 
 /** Return an open object's schema: any mapping. */
 function openObject(): JsonObject {
@@ -150,13 +153,13 @@ function anySchema(): JsonObject {
  * A `STRING` with `tags` is a `const` or `enum`; a nested `OBJECT` with `fields` goes to `defs`
  * under its position name and is referenced by `$ref`; a union is an `anyOf` of `$ref`s to its
  * closed members, in member order; a `LIST_*` is an array of its element schema; `Any` is an
- * `anyOf` of the JSON types.
+ * `anyOf` of the JSON types; a `FILE` is the schema `defs.file` gives, when it has one.
  *
  * @param position The slot's position name, built by `nested`; `""` is the schema root.
  * @param closed Whether records reject unknown fields. Union members and everything inside
  *   them are always closed.
- * @throws RangeError when `typ` has no structured mapping (`NONE`, `FILE`), so a new
- *   `ValueKind` is loud, or a scalar's bounds are malformed.
+ * @throws RangeError when `typ` has no structured mapping (`NONE`, or `FILE` without
+ *   `defs.file`), so a new `ValueKind` is loud, or a scalar's bounds are malformed.
  */
 function schemaFor(typ: Type, defs: Defs, position: string, closed = false): JsonObject {
   const schema = nonNullSchema(typ, defs, position, closed);
@@ -198,6 +201,7 @@ function nonNullSchema(typ: Type, defs: Defs, position: string, closed: boolean)
     if (scalar === null || !SCALAR_TYPES.has(scalar)) return bareList();
     return { items: scalarSchema(scalar, undefined), type: "array" };
   }
+  if (kind === ValueKind.FILE && defs.file !== undefined) return defs.file();
   throw new YianRangeError(`type_to_schema: no structured mapping for segment type ${kind}`);
 }
 
@@ -386,13 +390,15 @@ export function typeToSchema(typ: Type): JsonObject | null {
  * field is, records inside closed; one left out of `required` is simply optional, so it doesn't
  * accept null unless its type does.
  *
- * @throws RangeError when a type holds a kind with no structured mapping (`file`, `None`) or a
- *   scalar with malformed bounds.
+ * @param options.file Returns the schema of a `file` slot; without it a file has no schema.
+ * @throws RangeError when a type holds a kind with no structured mapping (`None`, or `file`
+ *   without `options.file`) or a scalar with malformed bounds.
  */
 export function argumentsSchema(
   args: readonly { readonly name: string; readonly type: Type; readonly required: boolean }[],
+  options: { file?: () => JsonObject } = {},
 ): JsonObject {
-  const defs: Defs = [];
+  const defs: Defs = Object.assign([], { file: options.file });
   const properties: JsonObject = {};
   const required: string[] = [];
   for (const { name, type, required: needed } of args) {

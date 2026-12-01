@@ -2,8 +2,8 @@
  * A run's memories: the sessions on the instances a host binds to its memory inputs, one per
  * instance, and the memory value each input records.
  *
- * Knows about: memory (the contract, sessions and their errors), typesys (`MemoryRef`) and
- * diagnostics.
+ * Knows about: memory (the contract, sessions and their errors), typesys (`MemoryRef`), nodes (a
+ * flow's parameters, and the schema of a memory's item type) and diagnostics.
  */
 
 import { noteCleanup } from "../diagnostics.ts";
@@ -11,6 +11,7 @@ import { isSystemError } from "../platform.ts";
 import {
   BUILTIN_MEMORY_TOOLS,
   checkContract,
+  isMemory,
   type MemoryBase,
   MemoryBusyError,
   type MemoryContract,
@@ -18,9 +19,11 @@ import {
   type MemorySession,
   type Recall,
 } from "../memory/base.ts";
+import { typeToSchema } from "../nodes/agent/structured.ts";
+import type { Parameter } from "../nodes/contracts.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { type JsonObject, logJson } from "../typesys/json.ts";
-import { MemoryRef } from "../typesys/values.ts";
+import { isMemoryType, MemoryRef } from "../typesys/values.ts";
 
 /** One memory input of a run and the instance a host bound to it. */
 export interface MemoryBinding {
@@ -210,8 +213,7 @@ async function openSessions(
   recorded: ReadonlyMap<string, MemoryRef> = new Map(),
 ): Promise<Opened[]> {
   const { create, signal } = options;
-  for (const binding of bindings) checkInstance(binding, options.hostTypes ?? new Map());
-  checkSharedItemTypes(bindings);
+  checkBindings(bindings, options.hostTypes ?? new Map());
   const opened: Opened[] = [];
   try {
     for (const { input, instance, itemType } of bindings) {
@@ -237,6 +239,43 @@ async function openSessions(
     throw error;
   }
   return opened;
+}
+
+/**
+ * @internal Return the memory inputs `inputs` binds to `MemoryBase` instances, in declaration
+ * order, each with its input's memory type and item type. A run's intake (`hostInputs`) checked
+ * them first, so each is a data property.
+ */
+export function memoryBindings(params: readonly Parameter[], inputs: Readonly<Record<string, unknown>>): MemoryBinding[] {
+  const bindings: MemoryBinding[] = [];
+  for (const param of params) {
+    const typ = param.contract?.type;
+    if (!isMemoryType(typ) || !Object.hasOwn(inputs, param.name)) continue;
+    const instance: unknown = Object.getOwnPropertyDescriptor(inputs, param.name)!.value;
+    if (!isMemory(instance)) continue;
+    const itemType = typ.element === undefined ? null : typeToSchema(typ.element);
+    bindings.push({ input: param.name, instance, type: typ.memory, itemType });
+  }
+  return bindings;
+}
+
+/**
+ * @internal Check `bindings` as a run does before it opens any (`checkInputs` checks them the same
+ * way): each instance's class declares a well-formed contract of its input's type, and one
+ * instance bound to several inputs has one item type. Only an open finds two instances with one
+ * identity.
+ *
+ * @param hostTypes The tool names of each memory type the flow was loaded with, by type.
+ * @throws TypeError naming the input when a contract is malformed or its tools differ.
+ * @throws RangeError when an instance's type isn't its input's, or one instance's inputs declare
+ *   different item types.
+ */
+export function checkBindings(
+  bindings: readonly MemoryBinding[],
+  hostTypes: ReadonlyMap<string, readonly string[]>,
+): void {
+  for (const binding of bindings) checkInstance(binding, hostTypes);
+  checkSharedItemTypes(bindings);
 }
 
 /**

@@ -7,6 +7,8 @@
  * - running: `runFlow` and `advance` (`run`), and the types of their `beforeToolCall` hook,
  *   `BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource` and `FlowCallScope`
  *   (`tools/gate`);
+ * - a flow's inputs before a run: `inputSchema` and `checkInputs`, with `CheckInputsOptions`,
+ *   `InputCheck` and `InputError` (`flow_inputs`);
  * - `Failure` and `Diagnostic` (`diagnostics`), `CompiledFlow` (`compile/model`),
  *   `FlowValidationError` (`compile/validation`) and `VariablePool` (`typesys/pool`);
  * - `evaluateWhen` and `ExpressionError` (`expr/expressions`), and `registerTemplateFn`
@@ -40,7 +42,8 @@
  * send, are also on `yian/run`. `InboxRef` (`typesys/values`), the handle an `Inbox(T)` input
  * holds, is on both, as are `MemoryRef` and `RecordedMemoryTool`.
  *
- * Knows about: compile, compose, diagnostics, expr, llm, memory, nodes, `run`, tools and typesys.
+ * Knows about: compile, compose, diagnostics, expr, flow inputs, llm, memory, nodes, `run`, tools
+ * and typesys.
  * Nothing in the package imports this module.
  */
 
@@ -52,6 +55,13 @@ export { loadFlow } from "./compose/loader.ts";
 export { Diagnostic, Failure } from "./diagnostics.ts";
 export { registerTemplateFn } from "./expr/builtins.ts";
 export { ExpressionError, evaluateWhen } from "./expr/expressions.ts";
+export {
+  checkInputs,
+  type CheckInputsOptions,
+  type InputCheck,
+  type InputError,
+  inputSchema,
+} from "./flow_inputs.ts";
 export { authoredText, escapeAuthorTags } from "./llm/body.ts";
 export {
   type Applied,

@@ -1,10 +1,11 @@
 /**
- * The `yian/run` entry, `package.json`'s `./run`: every name `run.ts` exports, the child-flow
- * toolkit's (`child_flows.ts`) and the label checks it makes (`labels.ts`), re-exported by name.
- * The entry is this facade, not `run.ts` itself, so a module above `run.ts` that the entry also
- * carries imports it one way, with no cycle. The modules say what each name is for.
+ * The `yian/run` entry, `package.json`'s `./run`: every name `run.ts` exports, the input checks'
+ * (`flow_inputs.ts`), the child-flow toolkit's (`child_flows.ts`) and the label checks it makes
+ * (`labels.ts`), re-exported by name. The entry is this facade, not `run.ts` itself, so a module
+ * above `run.ts` that the entry also carries imports it one way, with no cycle. The modules say
+ * what each name is for.
  *
- * Knows about: run, child flows, labels.
+ * Knows about: run, flow inputs, child flows, labels.
  */
 
 export {
@@ -37,6 +38,14 @@ export {
 } from "./child_flows.ts";
 
 export {
+  checkInputs,
+  type CheckInputsOptions,
+  type InputCheck,
+  type InputError,
+  inputSchema,
+} from "./flow_inputs.ts";
+
+export {
   type LabelClash,
   labelClashes,
   type LabelForm,
@@ -63,6 +72,7 @@ export {
   type BackgroundCallInfo,
   type BackgroundRunOptions,
   type BeforeToolCall,
+  boundaryInputs,
   cancel,
   cancelBackground,
   type CancelBackgroundOptions,
