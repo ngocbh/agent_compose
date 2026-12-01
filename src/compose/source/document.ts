@@ -23,7 +23,7 @@ import {
 } from "yaml";
 
 import { reprText, SourceRange } from "../../diagnostics.ts";
-import type { Value, ValueRecord } from "../../typesys/index.ts";
+import { isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { tagSpelling } from "../../typesys/types.ts";
 import {
   type ArcSequence,
@@ -41,7 +41,15 @@ import {
   type TypedInclude,
 } from "./common.ts";
 import { SourceCursor } from "./cursor.ts";
-import { HOLE_ESCAPE, type HoleMode, holeName, type HoleSite, readHoles, type TextHole } from "./holes.ts";
+import {
+  HOLE_ESCAPE,
+  type HoleMode,
+  holeName,
+  holePlaceError,
+  type HoleSite,
+  readHoles,
+  type TextHole,
+} from "./holes.ts";
 import {
   collectionTagError,
   isMergeKey,
@@ -504,10 +512,12 @@ export class SourceDocument {
       return value === undefined ? 1 : value._definitions.length;
     };
     try {
-      flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh);
+      const isHole = mode === "off" ? null : (node: YAMLMap.Parsed) => holeShape(source, node, mode) !== null;
+      flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh, isHole);
       if (plain) refuseNonPlain(flow, starts, spanOf);
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
       built = build(flow, source, starts, spanOf, included, typed, mode);
+      checkHolePlaces(built.definitions, built.holeDefs);
     } catch (error) {
       if (error instanceof YAMLError) {
         let message =
@@ -699,6 +709,21 @@ function holeRange(definition: ScalarDef, hole: TextHole): SourceRange {
   if (lines === null || typeof definition.value !== "string") return definition.range!;
   const line = definition.value.slice(0, hole.start).split("\n").length - 1;
   return lines[line] ?? definition.range!;
+}
+
+/**
+ * Refuse the first hole occurrence, through aliases and merges, that stands where a hole may not:
+ * anywhere in a compact flow, or where `holePlaceError` names.
+ *
+ * @throws HoleError at the hole.
+ */
+function checkHolePlaces(definitions: readonly Definition[], holeDefs: ReadonlyMap<number, HoleDef>): void {
+  const top = definitions[0]!.value;
+  const compact = isRecord(top) && Object.hasOwn(top, "kind") && !Object.hasOwn(top, "nodes");
+  eachHole(definitions, holeDefs, (site) => {
+    const problem = holePlaceError(site, compact);
+    if (problem !== null) throw new HoleError(problem, site.range);
+  });
 }
 
 /** Return each hole once, at the first path that reaches it, in document order. */

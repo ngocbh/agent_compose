@@ -3,11 +3,12 @@
  * refuses, and the places a hole may not stand.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { HoleError, SourceSyntaxError } from "../../src/compose/source/common.ts";
 import { parseYamlLiteral, SourceDocument } from "../../src/compose/source/document.ts";
 import { HOLE_ESCAPE, holePlaceError, type HoleSite, readHoles } from "../../src/compose/source/holes.ts";
+import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 
 describe("readHoles", () => {
@@ -274,5 +275,38 @@ describe("pass 1, keys and merges", () => {
   test('an unquoted escape as a key is a mapping, as written; quoted it is the text "{{"', () => {
     expect(refusal('{{"{{"}}: 1\n').message).toStartWith("a list or mapping can't be a mapping key");
     expect(SourceDocument.parse('"{{\\"{{\\"}}": 1\n', "t.yaml").root.value).toEqual({ "{{": 1n });
+  });
+});
+
+describe("pass 1, places", () => {
+  afterEach(() => install(BUILTIN));
+
+  test("a hole in a refused place fails at the hole", () => {
+    const error = refusal("id: t\nname: t\nnodes: {{nodes}}\n");
+    expect(error.message).toStartWith("a hole can't be the whole `nodes:`");
+    expect(at(error.range!)).toEqual([3, 8, 3, 17]);
+  });
+
+  test("a place reached through an alias is checked too", () => {
+    expect(refusal("x: &n {a: {{body}}}\nnodes: *n\n").message).toStartWith("a hole can't be a whole node");
+  });
+
+  test("a place reached through a merge is checked too", () => {
+    expect(refusal("d: &d {output: {{o}}}\nnodes:\n  a:\n    <<: *d\n").message).toStartWith("a node's `output:`");
+  });
+
+  test("a compact flow takes no hole", () => {
+    expect(refusal('id: t\nname: t\nkind: agent\nprompt: "{{p}}"\noutput: !str\n').message).toStartWith(
+      "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole",
+    );
+  });
+
+  test("two holes parse: the repeated-key walk treats a hole as a leaf", () => {
+    expect(SourceDocument.parse("a: {{x}}\nb: {{y}}\n", "t.yaml").holes.map((h) => h.name)).toEqual(["x", "y"]);
+  });
+
+  test("the YAML limits count an unquoted hole as one leaf", () => {
+    install({ ...BUILTIN, maxYamlNodes: 3 });
+    expect(SourceDocument.parse("a: {{x}}\n", "t.yaml").holes).toHaveLength(1);
   });
 });
