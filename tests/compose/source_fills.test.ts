@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { LoadError } from "../../src/compose/helpers/errors.ts";
+import { parseSourceDocument } from "../../src/compose/parse/file.ts";
 import { FillRange } from "../../src/compose/source/common.ts";
 import { type Fill, SourceDocument } from "../../src/compose/source/document.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
@@ -281,6 +282,8 @@ describe("host values at code: fields", () => {
     ["a single-node def", 'id: f\nname: f\ndefs:\n  d:\n    kind: code\n    code: "{{v}}"\n'],
     ["a def's node", 'id: f\nname: f\ndefs:\n  d:\n    nodes:\n      c:\n        code: "{{v}}"\n'],
     ["a code: an alias reaches", 'id: f\nname: f\nx: &m {kind: code, code: "{{v}}"}\nnodes:\n  c: *m\n'],
+    ["the path of a code: !include, which picks the code", "id: f\nname: f\nnodes:\n  c:\n    kind: code\n    code: !include ./{{v}}.ts\n"],
+    ["a whole code: !include path", "id: f\nname: f\nnodes:\n  c:\n    kind: code\n    code: !include {{v}}\n"],
   ])("%s refuses a host's value", (_, template) => {
     const fills = new Map([...fillsOf("  v: x\n", { verbatim: true }), ...fillsOf("  k: code\n")]);
     expect(() => filled(template, fills)).toThrow(IN_CODE);
@@ -298,5 +301,34 @@ describe("host values at code: fields", () => {
     const template = 'id: f\nname: f\nnodes:\n  c:\n    kind: code\n    input:\n      code: "{{v}}"\n    output: !str\n    code: return inputs.code\n';
     const input = filled(template, fillsOf("  v: x\n", { verbatim: true })).root.child("nodes").child("c").child("input");
     expect(input.child("code").value).toBe("x");
+  });
+});
+
+describe("include paths", () => {
+  test("a filled !include path is listed and read like any include", () => {
+    const fills = fillsOf("  p: brief\n");
+    const listed = filled("a: !include {{p}}\nb: !include prompts/{{p}}.md\nc: !include(str) '{{p}}.txt'\n", fills);
+    expect(listed.includes.map((site) => [site.path, site.type])).toEqual([
+      ["brief", null],
+      ["prompts/brief.md", null],
+      ["brief.txt", "str"],
+    ]);
+    expect(listed.holes).toEqual([]);
+    const read = parseSourceDocument(
+      "a: !include prompts/{{p}}.md\nb: !include(str) {{p}}\n",
+      "t.yaml",
+      new Map([["prompts/brief.md", "Hi ${x}\r\n"], ["brief", "raw\r\n"]]),
+      undefined,
+      fills,
+    );
+    expect(read.root.value).toEqual({ a: "Hi ${x}\n", b: "raw\r\n" });
+    expect([read.root.child("a").included, read.root.child("a").scalarText]).toEqual([true, "!include prompts/{{p}}.md"]);
+    expect(read.root.child("b").verbatim).toBe(true);
+  });
+
+  test("a path with a hole still open stays unread, listing only the open hole", () => {
+    const document = filled("a: !include '{{d}}/{{p}}.md'\n", fillsOf("  p: brief\n"));
+    expect(document.includes).toEqual([]);
+    expect(document.holes.map((hole) => [hole.name, hole.kind])).toEqual([["d", "path"]]);
   });
 });

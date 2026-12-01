@@ -1215,14 +1215,26 @@ function build(
     return arcRopes.get(pairSequence)!;
   };
   /**
-   * Intern an `!include` or `!include(T)` value tagged `tag` whose path holds a hole: unread, and
-   * not listed in `includes`.
+   * Intern an `!include` or `!include(T)` value `node` tagged `tag`, whose path reads as `read`: its
+   * holes' fills spliced in, it is read as any include path is; with a hole still open, it is
+   * unread and not listed in `includes`. A host's value in the path is recorded, since it picks
+   * the file.
    */
-  const internPathHole = (node: Scalar.Parsed, read: ReadHoles, tag: string, range: SourceRange): number => {
-    if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
-    const id = reserve(node, read.text);
-    definitions[id] = scalarDefinition(read.text, range, node.source, STYLES[node.type!], tag);
-    holeDefs.set(id, { holes: read.holes, whole: read.whole, path: true });
+  const internIncludePath = (node: AnchoredNode, read: ReadHoles, tag: string, range: SourceRange): number => {
+    if (read.holes.length > 0 && node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
+    // An unquoted hole is a mapping to YAML, written plain.
+    const style = isScalar(node) ? STYLES[node.type!] : "plain";
+    const spliced = spliceFills(read, range, false); // a path is never a directive
+    if (spliced.open.length > 0) {
+      const id = reserve(node, spliced.text);
+      definitions[id] = scalarDefinition(spliced.text, range, isScalar(node) ? node.source : read.text, style, tag);
+      holeDefs.set(id, { holes: spliced.open, whole: read.whole, path: true });
+      return id;
+    }
+    const type = includedType(tag);
+    const id =
+      type === null ? readInclude(node, spliced.text, style, range) : readTypedInclude(node, type, spliced.text, style, range);
+    if (spliced.host !== null) hostFilled.set(id, spliced.host);
     return id;
   };
   /**
@@ -1240,8 +1252,13 @@ function build(
     }
     // The path is the text as written: a plain `3` or `true` names a file too.
     const read = readAt(node.source, range, node.type === Scalar.QUOTE_DOUBLE);
-    if (read.holes.length > 0) return internPathHole(node, read, INCLUDE_TAG, range);
-    const path = read.text;
+    return internIncludePath(node, read, INCLUDE_TAG, range);
+  };
+  /**
+   * Read the `!include` value `node`, its path `path` in style `style`: the path's text, or its path
+   * when `included` lacks it.
+   */
+  const readInclude = (node: AnchoredNode, path: string, style: ScalarStyle, range: SourceRange): number => {
     const text = included.get(path);
     if (text === undefined) includes.push(Object.freeze({ path, range, type: null }));
     // The text is a template, its line endings read as LF.
@@ -1254,7 +1271,7 @@ function build(
       // An included value is written as its `!include`, so a message never quotes the file.
       raw: text === undefined ? path : `!include ${source.slice(node.range![0], node.range![1])}`,
       constructedLineRanges: null,
-      style: text === undefined ? STYLES[node.type!] : "literal",
+      style: text === undefined ? style : "literal",
       tag: text === undefined ? INCLUDE_TAG : null,
       included: text !== undefined,
       verbatim: false,
@@ -1278,8 +1295,13 @@ function build(
       );
     }
     const read = readAt(node.source, range, node.type === Scalar.QUOTE_DOUBLE);
-    if (read.holes.length > 0) return internPathHole(node, read, `${INCLUDE_TAG}(${type})`, range);
-    const path = read.text;
+    return internIncludePath(node, read, `${INCLUDE_TAG}(${type})`, range);
+  };
+  /**
+   * Read the `!include(T)` value `node` of type `type`, its path `path` in style `style`, as
+   * `internTypedInclude` says.
+   */
+  const readTypedInclude = (node: AnchoredNode, type: string, path: string, style: ScalarStyle, range: SourceRange): number => {
     // Messages quote the `!include(T)` as written, never the file.
     const written = `!include(${type}) ${source.slice(node.range![0], node.range![1])}`;
     const textual = typed.textTypes.has(type);
@@ -1294,7 +1316,7 @@ function build(
         range,
         raw: path,
         constructedLineRanges: null,
-        style: STYLES[node.type!],
+        style,
         tag: `${INCLUDE_TAG}(${type})`,
         included: false,
         verbatim: false,
@@ -1537,19 +1559,19 @@ function build(
         `quote it, as in \`'${HOLE_ESCAPE}'\``;
       throw new HoleError(shape === "hole" ? coreTagOnHole(node.tag) : onEscape, range);
     }
-    const fill = shape === "hole" ? holeFills.get(holeName(written)!) : undefined;
-    if (fill !== undefined && tag !== INCLUDE_TAG && includedType(tag) === null) {
-      holeNodes.add(node);
-      return graftFill(node, holeName(written)!, fill, tag, range);
-    }
     holeNodes.add(node);
-    const value = shape === "escape" ? "{{" : written;
-    const id = reserve(node, value);
-    definitions[id] = scalarDefinition(value, range, written, "plain", tag);
-    if (shape === "hole") {
-      const path = tag === INCLUDE_TAG || includedType(tag) !== null;
-      holeDefs.set(id, { holes: [{ name: holeName(written)!, start: 0, end: value.length }], whole: true, path });
+    if (shape === "escape") {
+      const id = reserve(node, "{{");
+      definitions[id] = scalarDefinition("{{", range, written, "plain", tag);
+      return id;
     }
+    const hole: ReadHoles = { text: written, holes: [{ name: holeName(written)!, start: 0, end: written.length }], whole: true };
+    if (tag === INCLUDE_TAG || includedType(tag) !== null) return internIncludePath(node, hole, tag!, range);
+    const fill = holeFills.get(hole.holes[0]!.name);
+    if (fill !== undefined) return graftFill(node, hole.holes[0]!.name, fill, tag, range);
+    const id = reserve(node, written);
+    definitions[id] = scalarDefinition(written, range, written, "plain", tag);
+    holeDefs.set(id, { holes: hole.holes, whole: true, path: false });
     return id;
   };
   const intern = (written: ParsedNode): number => {
