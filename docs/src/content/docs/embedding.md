@@ -533,7 +533,8 @@ calls: one `background_cancelled` records it before the run lets go of its log.
 
 Pass `beforeToolCall` to `runFlow` and `advance` to check, before it runs, every tool call an
 agent's model makes, in any flow of the run: a permission check, for example. It never sees
-`ask_user`, `load_skill`, a call refused before its tool (see [Agents](/agents/#tools)), or the
+`ask_user`, `load_skill`, the background built-ins (`background_list`, `background_wait`,
+`background_cancel`), a call refused before its tool (see [Agents](/agents/#tools)), or the
 calls TOOL, `call`, `map` and `loop` nodes make themselves.
 
 ```ts check=fragment

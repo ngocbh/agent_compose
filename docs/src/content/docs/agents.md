@@ -586,14 +586,15 @@ output: ${turns.output.said}
   `beforeToolCall`. Each acts on the calls of its run and steer inbox, so on the calls its earlier
   turns made too. The model gets no reminder of its calls each turn; it asks.
   - `background_list` lists the calls still running: ``- build 1 (handle `…`), build, running
-    12 s, here: 40%``, with the call's last progress, or `in another process`. It may run beside
-    other calls.
+    12 s, here, last output: 40%``, or `in another process`. It may run beside other calls.
   - `background_wait(handles?, seconds?)` waits on the calls named, by default all of them, and
     returns at the first end, which its result shows in full in place of the end note, at a new
-    message, or after `seconds` (at most and by default `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, 120). A
-    named call that has ended returns its whole result at once, read from the log; one that runs in
-    another process says its note will come, and one a cancel ends while it waits, that it was
-    cancelled. An interrupt ends it as it ends any call.
+    message, or after `seconds` (at most and by default `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, 120).
+    Named calls that have ended return their whole results at once, read from the log, with the
+    others still running listed. A call it can't wait on, as one that runs in another process or
+    that another agent's wait waits on, is named with why, and the wait still waits: its note
+    comes as a new message. One a cancel ends while it waits reads that it was cancelled. An
+    interrupt ends it as it ends any call.
   - `background_cancel(handle)` cancels the call: `Cancelled build 1.`, or how it ended when it
     already had.
 
@@ -619,10 +620,10 @@ background**:
   after the move, and the end note says the call `failed`.
 - When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
   label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
-  `YIAN_BACKGROUND_NOTE_CHARS` characters (the cut says `background_wait` returns all of it). It steers the agent if it is running. Else it waits in
-  the inbox until the host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls
-  `advance` does; then the loop's take reads it and starts a turn, an ordinary one, held to the
-  agent's caps.
+  `YIAN_BACKGROUND_NOTE_CHARS` characters (the cut says `background_wait` with the call's handle
+  returns all of it). It steers the agent if it is running. Else it waits in the inbox until the
+  host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls `advance` does;
+  then the loop's take reads it and starts a turn, an ordinary one, held to the agent's caps.
 - While it runs in the background, a call may send **notes** with
   [`ctx.background.note()`](/embedding/#tools-and-skills), at most `YIAN_BACKGROUND_MAX_NOTES` (20).
   A loud one, `build 1 (handle …) is still running.` and then the text, reaches the agent as the

@@ -290,8 +290,9 @@ A case can't hold code, so its host is declared under `host`.
   settle that held it or that the run refused, not for these. An entry may add `ends: never`
   instead: the call never ends on its own, only when its signal aborts (a cancel, a stop, the run's
   end, its time limit). Or it may add `ends: {after: <seconds>}`: the call ends that long after it
-  starts, on the run's clock, unless its signal aborts first. For a stub that declares `time_limit`, the runner, while the run waits,
-  waits for such a call's end note, which its time limit sends. The classes are `PermanentToolError`,
+  starts, on the run's clock, unless its signal aborts first. For a stub that declares
+  `time_limit`, the runner, while the run waits, waits for such a call's end note, which its time
+  limit sends. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
