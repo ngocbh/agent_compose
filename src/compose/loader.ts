@@ -114,6 +114,7 @@ import {
   chainIdentity,
   type ChainReader,
   gatherFills,
+  importedMessage,
   isFilling,
   type Layer,
   readChain,
@@ -837,7 +838,7 @@ export function makeFileResolver(
         const own = dirname(real);
         const text = flowText(file.text);
         const read = diskIncludes(own, ctx, file);
-        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys(), { imported: true });
+        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys());
         return loadFlowFile(document, null, [own], ctx, own, file);
       });
     }
@@ -1106,20 +1107,19 @@ async function parseFlowText(root: Layer, reader: ChainReader, memoryTypes: Iter
  * holds as YAML (`readIncludedValue`). Each distinct path is read once, in document order.
  *
  * @throws LoadError with `compose.flow_template` when a hole is still open, before any `!include`
- *   is read, naming `filling` when given, else the text (`imported` adds the fix an import needs);
- *   else at the first `!include` with an empty path, a path holding a NUL, a file `read` refuses,
- *   or a file `readIncludedValue` refuses.
+ *   is read, naming `filling` when given, else the text; else at the first `!include` with an
+ *   empty path, a path holding a NUL, a file `read` refuses, or a file `readIncludedValue` refuses.
  */
 async function parseIncluding(
   text: string,
   label: string,
   read: IncludeReader,
   memoryTypes: Iterable<string>,
-  options: { imported?: boolean; holeFills?: ReadonlyMap<string, Fill>; filling?: string; first?: SourceDocument } = {},
+  options: { holeFills?: ReadonlyMap<string, Fill>; filling?: string; first?: SourceDocument } = {},
 ): Promise<SourceDocument> {
   const { holeFills } = options;
   const document = options.first ?? parseSourceDocument(text, label, undefined, undefined, holeFills);
-  if (document.holes.length > 0) throw templateError(document, { imported: options.imported, label: options.filling });
+  if (document.holes.length > 0) throw templateError(document, options.filling);
   if (document.includes.length === 0) return document;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const textual = readsText(document, memoryTypes);
@@ -2282,6 +2282,7 @@ export class CallableScope implements AssemblyScope {
       if (!(error instanceof LoadError)) throw error;
       throw this.#diagnostics.prepend(error, {
         range: this.#aliasRange(alias),
+        message: importedMessage(error),
         note: `uses alias ${reprText(alias)}`,
         cause: error,
       });

@@ -92,3 +92,13 @@ test("a host child whose flow template is outside the code root is refused", asy
   );
   expect(error.message).toBe("kid.yaml: `template:` file '../out/greet.yaml' is outside the code root; include a file inside it");
 });
+
+test("a host child that leaves a hole open says to import a filling of it", async () => {
+  write({
+    "f/kid.yaml": "id: kid\ntemplate: ./greet\nfill: {who: Ada}\n",
+    "f/greet.yaml": 'id: greet\nname: greet\nnodes:\n  v: !str "Hello {{who}} {{x}}"\noutput: ${v.output}\n',
+  });
+  const main = "id: main\nname: main\nuses:\n  k: ./kid\nnodes:\n  a: {kind: call, call: k}\noutput: ${a.output}\n";
+  const error = await loadErrorAsync(loadRun(hostResolver().childResolver, main));
+  expect([error.diagnostic.code, error.message]).toEqual(["compose.flow_template", "kid.yaml is a flow template; fill x; import a filling of it"]);
+});

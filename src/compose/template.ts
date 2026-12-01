@@ -20,19 +20,18 @@ import { type Fill, HoleError, includeExample, includeTag, SourceDocument, Sourc
 /** The diagnostic code of a load refused because the flow is a flow template: a hole is still open. */
 export const FLOW_TEMPLATE = "compose.flow_template";
 
+/** The fix an import of a flow template needs. */
+const IMPORT_FIX = "; import a filling of it";
+
 /**
  * Return the error for `document`, whose holes no layer filled: it names the flow by `label` (the
- * outermost filling's, for a filled flow; default the document's) and each open hole once, in
- * code-unit order, located at the first in the document. `imported` adds the fix an import needs.
+ * outermost filling's, for a filled flow) and each open hole once, in code-unit order, located at
+ * the first in the document.
  */
-export function templateError(
-  document: SourceDocument,
-  options: { imported?: boolean; label?: string } = {},
-): LoadError {
+export function templateError(document: SourceDocument, label = document.label): LoadError {
   const names = [...new Set(document.holes.map((hole) => hole.name))].sort(compareCodeUnits);
-  const tail = options.imported === true ? "; import a filling of it" : "";
   return LoadDiagnostics.fromDocument(document).error(
-    `${options.label ?? document.label} is a flow template; fill ${names.join(", ")}${tail}`,
+    `${label} is a flow template; fill ${names.join(", ")}`,
     { range: document.holes[0]!.range, code: FLOW_TEMPLATE },
   );
 }
@@ -65,6 +64,15 @@ export interface Layer {
 export interface ChainReader {
   /** Read the file `ref` names, from layer `from`'s folder; `fail` makes an error at the ref. */
   template(from: Layer, ref: TemplateRef, fail: (message: string) => LoadError): Promise<Layer>;
+}
+
+/**
+ * Return the message a `uses:` import gives `error`, its child's: a flow template's refusal adds
+ * the fix an import needs, once however deep the imports, whichever resolver loaded the child.
+ */
+export function importedMessage(error: LoadError): string {
+  const { code, message } = error.diagnostic;
+  return code === FLOW_TEMPLATE && !message.endsWith(IMPORT_FIX) ? message + IMPORT_FIX : message;
 }
 
 /** The keys a filling may hold. */

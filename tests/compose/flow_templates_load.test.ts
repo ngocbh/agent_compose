@@ -32,3 +32,12 @@ test("an import of a flow template says to import a filling of it", async () => 
   expect(error.diagnostic.code).toBe(FLOW_TEMPLATE);
   expect(error.message).toBe("triage.yaml is a flow template; fill company, llm, tools; import a filling of it");
 });
+
+test("an import of a flow template through another import says so once", async () => {
+  writeFileSync(join(tmp, "triage.yaml"), TRIAGE);
+  const call = (ref: string) => `id: p\nname: p\nuses:\n  t: ${ref}\nnodes:\n  a: {kind: call, call: t, input: {issue: x}}\noutput: \${a.output}\n`;
+  writeFileSync(join(tmp, "middle.yaml"), call("./triage").replace("id: p\nname: p", "id: m\nname: m\ninput:\n  issue: !str"));
+  const error = await loadErrorAsync(loadFlow(call("./middle"), { searchPaths: [tmp], sourceLabel: "p.yaml", env: NO_ENV }));
+  expect(error.message).toBe("triage.yaml is a flow template; fill company, llm, tools; import a filling of it");
+  expect(error.diagnostic.frames.map((frame) => frame.label)).toEqual(["p.yaml", "middle.yaml", "triage.yaml"]);
+});

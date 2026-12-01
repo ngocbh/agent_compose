@@ -261,4 +261,12 @@ describe("flow templates under a confined load", () => {
     const flow = await loadConfined(root, join(root, "f/run.yaml"), new Set(), NO_ENV);
     expect(flow.compiled.flowId).toBe("run");
   });
+
+  test("a flow template is refused as one, and an import of it says to import a filling of it", async () => {
+    const error = await loadError(loadConfined(root, join(root, "t/base.yaml"), new Set(), NO_ENV));
+    expect([error.diagnostic.code, error.message]).toEqual(["compose.flow_template", "t/base.yaml is a flow template; fill x"]);
+    writeFileSync(join(root, "main.yaml"), parentFlow("t/base"));
+    const imported = await loadError(loadConfined(root, join(root, "main.yaml"), new Set(), NO_ENV));
+    expect(imported.message).toBe("t/base.yaml is a flow template; fill x; import a filling of it");
+  });
 });
