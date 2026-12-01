@@ -529,6 +529,7 @@ describe("constructed lines", () => {
 describe("the package index", () => {
   test("exports the public names, and not the builder or scoping", () => {
     expect(Object.keys(sourcePackage).sort()).toEqual([
+      "HoleError",
       "SourceAccessError",
       "SourceCatalog",
       "SourceCursor",
