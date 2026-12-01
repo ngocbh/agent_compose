@@ -138,6 +138,12 @@ describe("marks on copies", () => {
     expect(filled("a: {{v}}\n", fillsOf(lines)).root.child("a").child("k").verbatim).toBe(false);
   });
 
+  test("a verbatim fill's plain strings copy as quoted text; an authored fill keeps its style", () => {
+    const style = (verbatim: boolean) => filled("a: {{v}}\n", fillsOf("  v: [x, 1]\n", { verbatim })).root.child("a");
+    expect([style(true).child(0).scalarStyle, style(true).child(1).scalarStyle]).toEqual(["double", "plain"]);
+    expect(style(false).child(0).scalarStyle).toBe("plain");
+  });
+
   test("an !include(str) fill stays verbatim and untagged; an !include fill stays included", () => {
     const layer = SourceDocument.parseFilling("fill:\n  s: !include(str) a.md\n  t: !include a.md\n", "f.yaml", new Map([["a.md", "x $$ y\n"]]));
     const root = filled("a: {{s}}\nb: {{t}}\n", layer.fills("fill")).root;

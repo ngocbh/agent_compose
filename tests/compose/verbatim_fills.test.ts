@@ -218,3 +218,27 @@ describe("probe p5: a plain call(...) with a text hole", () => {
     expect(await outputOf(await loadFilled(quoted, host('  v: "one, b=two"\n'), tmp))).toBe("call(helper, a=one, b=two)");
   });
 });
+
+describe("case branches", () => {
+  /** A flow whose case `g` runs the def `helper` or the value entry `n`, its `then:` written `branch`. */
+  const routed = (branch: string) =>
+    "id: f\nname: f\ninput:\n  flag: !bool\ndefs:\n  helper:\n    input:\n      a: !str ''\n    nodes:\n      v:\n" +
+    "        kind: code\n        input:\n          a: ${input.a}\n        output: !str\n        code: return 'HELPER a=' + inputs.a\n" +
+    `    output: \${v.output}\nnodes:\n  g:\n    kind: case\n    cases:\n      - when: \${input.flag}\n        then: ${branch}\n` +
+    "    else: n\n  n: !str no\noutput: ${g.output}\n";
+  const BRANCH = "case node 'g' then: a branch names a node or makes a `call(...)`; put the value in an entry in `nodes:` and name that entry";
+
+  test.each([
+    ["a call(...)", "{{v}}", "  v: call(helper, a=injected)\n"],
+    ["a node's name", "{{v}}", "  v: n\n"],
+    ["a node's name, spliced", "x{{v}}", "  v: n\n"],
+  ])("a host's value at then: is text, never %s", async (_, branch, lines) => {
+    const template = routed(branch).replace("  n: !str no\n", "  n: !str no\n  xn: !str xno\n");
+    expect((await loadErrorAsync(loadFilled(template, host(lines), tmp))).message).toBe(BRANCH);
+  });
+
+  test("an authored fill at then: is typed in, so it makes the call", async () => {
+    const flow = await loadFilled(routed("{{v}}"), fillsOf("  v: call(helper, a=authored)\n"), tmp);
+    expect(await outputOf(flow, { flag: true })).toBe("HELPER a=authored");
+  });
+});
