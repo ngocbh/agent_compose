@@ -192,8 +192,9 @@ next take, from any inbox and on any branch, ends the turn.
 
 A host's `interrupt(log, inbox)` stops the turn. It cuts the agents reading `inbox` as their
 `steer_inbox:` now. When none is, the first agent to open the inbox before the next take is
-stopped before its first model call. The first agent it cuts uses it up, so a later agent of the
-same turn runs. An interrupt that cut no one ends at the next take, even one on another branch of
+stopped before its first model call. That first cut names every agent then bound to the inbox,
+whether or not it has opened it yet, so agents that start together stop together. It uses the
+interrupt up, so an agent that starts later in the same turn runs. An interrupt that cut no one ends at the next take, even one on another branch of
 the flow, so the agent it waited for then runs. A host passes `seen`, the seq of the last record it
 showed the person: when a take came after it, the turn they stopped is over, and only its agents
 still reading the inbox are cut. See [Interrupt and cancel](/embedding/#interrupt-and-cancel).

@@ -500,9 +500,11 @@ calls it closes (`calls`) is refused, the calls of the agents' running
 [flow calls](/agents/#flows-as-tools) included, which end with it. A waiting agent's released
 calls that hadn't run are closed too (`released`). A running tool call learns of it through
 `ctx.interrupted` (see [Tools and skills](#tools-and-skills)). When no agent reads the inbox, the
-first to open it before the next take is stopped, before its first model call. The interrupt lasts
-the turn, the work between two takes (see [Turns and interrupts](/inboxes/#turns-and-interrupts)):
-the first agent it cuts uses it up, and the next take from any inbox ends one that cut no one.
+first to open it before the next take is stopped, before its first model call, and that first cut
+names every agent then bound to the inbox, a crashed run's agents included as they run again. The
+interrupt lasts the turn, the work between two takes (see
+[Turns and interrupts](/inboxes/#turns-and-interrupts)): the first cut uses it up, and the next
+take from any inbox ends one that cut no one.
 `interrupt` appends nothing (`seq: null`) when the run is waiting for the next message on the
 inbox, or is already stopping. Queued steers stay; `withdraw` takes them back.
 
