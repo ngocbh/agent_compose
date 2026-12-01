@@ -133,7 +133,7 @@ describe("diskChain", () => {
     write(EXAMPLE);
     const ref = { written: "../../shared/sops/triage", path: "../../shared/sops/triage", version: null, range: null };
     const read = diskChain(new LoadCtx(join(tmp, "acme")), join(tmp, "acme/sops")).template(rootLayer("acme/sops/triage.yaml"), ref, fail);
-    await expect(read).rejects.toThrow("`template:` file '../../shared/sops/triage.yaml' is outside the code root");
+    await expect(read).rejects.toThrow("`template:` file '../../shared/sops/triage.yaml' is outside the code root; name a file inside it");
   });
 });
 
@@ -181,7 +181,16 @@ describe("readChain", () => {
   test("a missing flow template shows the chain", async () => {
     write({ "a.yaml": "id: a\ntemplate: ./gone\nfill: {x: 1}\n" });
     // The ref as written, `./gone`, names the file `./gone.yaml` (`parseUsesRef` keeps the `./`).
-    expect((await loadErrorAsync(chainOf("a.yaml"))).message).toMatch(/^`template:` file '\.\/gone\.yaml' does not exist.*\(chain: a\.yaml\)$/);
+    expect((await loadErrorAsync(chainOf("a.yaml"))).message).toMatch(
+      /^`template:` file '\.\/gone\.yaml' does not exist in '.*'; its path is relative to the filling's folder \(chain: a\.yaml\)$/,
+    );
+  });
+
+  test("a template: ref written with its extension says to drop it", async () => {
+    write({ "a.yaml": "id: a\ntemplate: ./t.yaml\nfill: {x: 1}\n", "t.yaml": "id: t\nname: t\nnodes:\n  v: !str '{{x}}'\noutput: ${v.output}\n" });
+    expect((await loadErrorAsync(chainOf("a.yaml"))).message).toEndWith(
+      "its path is relative to the filling's folder; write a `template:` ref without its extension (chain: a.yaml)",
+    );
   });
 
   test("a filling's own !include reads from its folder, through its layer's reader", async () => {

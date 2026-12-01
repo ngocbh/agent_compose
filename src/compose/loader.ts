@@ -852,9 +852,10 @@ export function makeFileResolver(
 /**
  * Return the hint a `uses:` ref's not-found error ends with, else `""`: a ref written with its
  * extension (`./child.yaml`) drops it, and a flow saved as `.yml` (`ymlExists`) isn't imported.
+ * `key` names the ref, for a `template:` written as a `uses:` ref is.
  */
-export function usesRefHint(path: string, ymlExists: boolean): string {
-  if (/\.ya?ml$/.test(path)) return "; write a uses: ref without its extension";
+export function usesRefHint(path: string, ymlExists: boolean, key = "uses:"): string {
+  if (/\.ya?ml$/.test(path)) return `; write a ${key} ref without its extension`;
   return ymlExists ? "; uses: imports only .yaml files" : "";
 }
 
@@ -1052,7 +1053,8 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
         const named = include
           ? includeFile(ref.slice(INCLUDE_REF.length))
           : templateFile(parseUsesRef(ref.slice(TEMPLATE_REF.length)).path);
-        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(named)}`);
+        const naming = include ? INCLUDED : TEMPLATE;
+        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(named, naming)}`);
       }
     }
   }
@@ -1064,9 +1066,21 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
  */
 export type IncludeReader = (path: string, fail: (message: string) => LoadError, file: string) => Promise<string>;
 
-/** The message for an included file, named as `includeFile` names it, outside the code root. */
-function outsideRoot(file: string): string {
-  return `${file} is outside the code root; include a file inside it`;
+/** How messages speak of the file that names the one read, and of naming another. */
+interface Naming {
+  /** The file that names it: `<owner>'s folder`. */
+  readonly owner: string;
+  /** How a fix says to name another file. */
+  readonly verb: string;
+}
+
+/** An `!include`'s file, and a filling's `template:` file. */
+const INCLUDED: Naming = { owner: "the including file", verb: "include" };
+const TEMPLATE: Naming = { owner: "the filling", verb: "name" };
+
+/** The message for a file read as `naming` says, named as `file`, outside the code root. */
+function outsideRoot(file: string, naming: Naming = INCLUDED): string {
+  return `${file} is outside the code root; ${naming.verb} a file inside it`;
 }
 
 /** The message for an included file, named as `includeFile` names it, over the cap `limit`. */
@@ -1203,7 +1217,8 @@ function readIncludedValue(
  * wait for a FIFO's writer; hold at most `YIAN_MAX_INCLUDE_BYTES`, of which at most one byte more
  * is read; and be UTF-8 text, kept as decoded. Under a code root, the path must then still resolve
  * inside it, to the file read. The file is kept in `ctx.read` by its real path; `named` is how
- * messages name it, and `fail` makes each error.
+ * messages name it, `naming` how they speak of naming it, `missing` ends a missing file's message,
+ * and `fail` makes each error.
  */
 async function readDiskFile(
   dir: string,
@@ -1211,6 +1226,8 @@ async function readDiskFile(
   ctx: LoadCtx,
   fail: (message: string) => LoadError,
   named: string,
+  naming: Naming = INCLUDED,
+  missing = "",
 ): Promise<{ real: string; read: ReadFile }> {
   const { codeRoot } = ctx;
   const target = resolvePath(dir, path);
@@ -1219,21 +1236,23 @@ async function readDiskFile(
     try {
       real = await fsp.realpath(target);
     } catch (error) {
-      if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) throw fail(outsideRoot(named));
+      if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) {
+        throw fail(outsideRoot(named, naming));
+      }
       if (!isMissingPath(error)) throw error;
       const where = codeRoot === null ? ` in ${reprText(dir)}` : "";
-      throw fail(`${named} does not exist${where}; its path is relative to the including file's folder`);
+      throw fail(`${named} does not exist${where}; its path is relative to ${naming.owner}'s folder${missing}`);
     }
-    if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named));
+    if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named, naming));
     const limit = current().maxIncludeBytes;
     const opened = await readRegularFile(real, limit);
-    if (opened === null) throw fail(`${named} is not a regular file; include a text file`);
+    if (opened === null) throw fail(`${named} is not a regular file; ${naming.verb} a text file`);
     if (opened.bytes.length > limit) throw fail(tooLarge(named, limit));
     if (codeRoot !== null) {
       // A folder on the path swapped for a symlink after the check opens another file, so the
       // path must still resolve inside the root, to the file that was read.
       const again = await fsp.realpath(target);
-      if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named));
+      if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named, naming));
       const now = await fsp.stat(again, { bigint: true });
       if (now.dev !== opened.dev || now.ino !== opened.ino) {
         throw fail(`${named} changed while it was read; load the flow again`);
@@ -1256,7 +1275,7 @@ async function readDiskFile(
   } catch (error) {
     // A system error's message holds absolute paths.
     if (!isSystemError(error)) throw error;
-    throw fail(`${named} can't be read (${error.code}); include a text file you can read`);
+    throw fail(`${named} can't be read (${error.code}); ${naming.verb} a text file you can read`);
   }
 }
 
@@ -1282,7 +1301,8 @@ export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
   return {
     async template(from, ref, fail) {
       const named = templateFile(ref.path);
-      const { real, read } = await readDiskFile(from.dir, `${ref.path}.yaml`, ctx, fail, named);
+      const missing = usesRefHint(ref.path, false, "`template:`");
+      const { real, read } = await readDiskFile(from.dir, `${ref.path}.yaml`, ctx, fail, named, TEMPLATE, missing);
       from.file?.refs.set(TEMPLATE_REF + ref.written, real);
       const dir = dirname(real);
       const includes = diskIncludes(dir, ctx, read);
@@ -1293,9 +1313,9 @@ export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
 
 /**
  * Return the key of the file `source`'s file `from` records under `ref` (`include:<path>` or
- * `template:<ref>`), never read from disk; `named` is how messages name it. As when it was read
- * from disk, its key must be inside `source.codeRoot` when it has one, and its text at most
- * `YIAN_MAX_INCLUDE_BYTES`.
+ * `template:<ref>`), never read from disk; `named` is how messages name it, and `naming` how they
+ * speak of naming it. As when it was read from disk, its key must be inside `source.codeRoot`
+ * when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`.
  */
 function recordedFile(
   source: FlowSource,
@@ -1303,15 +1323,16 @@ function recordedFile(
   ref: string,
   fail: (message: string) => LoadError,
   named: string,
+  naming: Naming = INCLUDED,
 ): string {
   const refs = source.files[from]!.refs;
   // A host may build a source by hand, its ref naming no file.
   if (!Object.hasOwn(refs, ref) || !Object.hasOwn(source.files, refs[ref]!)) {
-    throw fail(`${named} is not among the recorded files; record it under the including file's \`${ref}\` ref`);
+    throw fail(`${named} is not among the recorded files; record it under ${naming.owner}'s \`${ref}\` ref`);
   }
   const key = refs[ref]!;
   if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
-    throw fail(outsideRoot(named));
+    throw fail(outsideRoot(named, naming));
   }
   const limit = current().maxIncludeBytes;
   if (new TextEncoder().encode(source.files[key]!.text).length > limit) throw fail(tooLarge(named, limit));
@@ -1379,7 +1400,8 @@ function sourceLayer(source: FlowSource, key: string, label: string): Layer {
 function sourceChain(source: FlowSource): ChainReader {
   return {
     async template(from, ref, fail) {
-      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, templateFile(ref.path));
+      const named = templateFile(ref.path);
+      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, named, TEMPLATE);
       return sourceLayer(source, key, key);
     },
   };

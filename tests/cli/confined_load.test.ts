@@ -274,7 +274,7 @@ describe("flow templates under a confined load", () => {
     writeFileSync(join(tmp, "out.yaml"), BASE);
     writeFileSync(join(root, "f/run.yaml"), "id: run\ntemplate: ../../out\nfill: {x: hi}\n");
     const error = await loadError(loadConfined(root, join(root, "f/run.yaml"), new Set(), NO_ENV));
-    expect(error.message).toBe("`template:` file '../../out.yaml' is outside the code root; include a file inside it (chain: f/run.yaml)");
+    expect(error.message).toBe("`template:` file '../../out.yaml' is outside the code root; name a file inside it (chain: f/run.yaml)");
   });
 
   test("a flow template is refused as one, and an import of it says to import a filling of it", async () => {

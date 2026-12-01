@@ -90,7 +90,7 @@ test("a host child whose flow template is outside the code root is refused", asy
   const error = await loadErrorAsync(
     loadFlow(main, { childResolver: hostResolver().childResolver, baseDir: root, codeRoot: root, sourceLabel: "main.yaml", env: NO_ENV }),
   );
-  expect(error.message).toBe("kid.yaml: `template:` file '../out/greet.yaml' is outside the code root; include a file inside it");
+  expect(error.message).toBe("kid.yaml: `template:` file '../out/greet.yaml' is outside the code root; name a file inside it");
 });
 
 test("a host child that leaves a hole open says to import a filling of it", async () => {

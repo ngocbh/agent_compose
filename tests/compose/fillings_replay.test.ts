@@ -66,7 +66,7 @@ test("a template: ref a source doesn't record is refused at it", async () => {
   const files = { ...source.files, [source.root]: { ...source.files[source.root]!, refs: {} } };
   const error = await loadErrorAsync(loadFlowSource({ ...source, files }, { env: NO_ENV }));
   expect(error.message).toBe(
-    "`template:` file '../../../sops/triage.yaml' is not among the recorded files; record it under the including " +
-      "file's `template:../../../sops/triage@1` ref (chain: triage.yaml)",
+    "`template:` file '../../../sops/triage.yaml' is not among the recorded files; record it under the filling's " +
+      "`template:../../../sops/triage@1` ref (chain: triage.yaml)",
   );
 });
