@@ -7,9 +7,9 @@ import { describe, expect, test } from "bun:test";
 
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { FillRange } from "../../src/compose/source/common.ts";
-import { SourceDocument } from "../../src/compose/source/document.ts";
+import { type Fill, SourceDocument } from "../../src/compose/source/document.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
-import { filled, fillsOf, IN_DIRECTIVE, P5 } from "../helpers/fills.ts";
+import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -265,5 +265,38 @@ describe("verbatim fills in a plain call(...)", () => {
     expect(filled("p: Triage for {{c}}.\n", fillsOf("  c: 'Acme, call(x)'\n", { verbatim: true })).root.child("p").value).toBe(
       "Triage for Acme, call(x).",
     );
+  });
+});
+
+describe("host values at code: fields", () => {
+  /** A code node `c` whose `code:` is `code`, as YAML written after the key. */
+  const CODE_NODE = (code: string) => `id: f\nname: f\nnodes:\n  c:\n    kind: code\n    output: !str\n    code: ${code}\noutput: \${c.output}\n`;
+
+  test.each([
+    ["a whole code: value", CODE_NODE("{{v}}")],
+    ["a code: body spliced into", CODE_NODE(`'return "<{{v}}>"'`)],
+    ["a CODE ref's function", CODE_NODE("./x.ts:{{v}}")],
+    ["a node whose kind: is a hole", 'id: f\nname: f\nnodes:\n  c:\n    kind: "{{k}}"\n    code: "{{v}}"\n'],
+    ["a node in a node", 'id: f\nname: f\nnodes:\n  l:\n    kind: loop\n    nodes:\n      c:\n        code: "{{v}}"\n'],
+    ["a single-node def", 'id: f\nname: f\ndefs:\n  d:\n    kind: code\n    code: "{{v}}"\n'],
+    ["a def's node", 'id: f\nname: f\ndefs:\n  d:\n    nodes:\n      c:\n        code: "{{v}}"\n'],
+    ["a code: an alias reaches", 'id: f\nname: f\nx: &m {kind: code, code: "{{v}}"}\nnodes:\n  c: *m\n'],
+  ])("%s refuses a host's value", (_, template) => {
+    const fills = new Map([...fillsOf("  v: x\n", { verbatim: true }), ...fillsOf("  k: code\n")]);
+    expect(() => filled(template, fills)).toThrow(IN_CODE);
+  });
+
+  test("an authored fill gives code, as typed in, and so does an !include(str) one", () => {
+    const template = CODE_NODE('"{{v}}"');
+    const code = (fills: ReadonlyMap<string, Fill>) => filled(template, fills).root.child("nodes").child("c").child("code").value;
+    expect(code(fillsOf("  v: return 1\n"))).toBe("return 1");
+    const layer = SourceDocument.parseFilling("fill:\n  v: !include(str) body.ts\n", "f.yaml", new Map([["body.ts", "return 2"]]));
+    expect(code(layer.fills("fill"))).toBe("return 2");
+  });
+
+  test("a field named code in a binding is data, so a host's value fills it", () => {
+    const template = 'id: f\nname: f\nnodes:\n  c:\n    kind: code\n    input:\n      code: "{{v}}"\n    output: !str\n    code: return inputs.code\n';
+    const input = filled(template, fillsOf("  v: x\n", { verbatim: true })).root.child("nodes").child("c").child("input");
+    expect(input.child("code").value).toBe("x");
   });
 });

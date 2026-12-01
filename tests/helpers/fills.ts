@@ -31,3 +31,7 @@ export const P5 =
 /** The refusal of a verbatim fill at `{{v}}` in a plain `call(...)`. */
 export const IN_DIRECTIVE =
   "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{v}} sits in an unquoted `call(...)`, whose arguments are flow syntax; fill it from a filling file or --fill-file, or quote the text if it isn't a call";
+
+/** The refusal of a host's value at `{{v}}` in a `code:` field. */
+export const IN_CODE =
+  "a fill from code or --fill is data, and {{v}} is in a `code:` field, which runs as code; fill it from a filling file or --fill-file";

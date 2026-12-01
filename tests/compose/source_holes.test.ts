@@ -12,6 +12,7 @@ import {
   HOLE_ESCAPE,
   holePlaceError,
   type HoleSite,
+  isCodeField,
   readHoles,
   SCAN_MARK,
   verbatimSyntax,
@@ -523,5 +524,21 @@ describe("verbatimSyntax, directives", () => {
   test("text that isn't a call, or no plain text at all (null), stays text", () => {
     expect(readAs("Triage for {{c}}.", "Triage for call(x).")).toBeNull();
     expect(readAs("call(helper, a={{c}})", null)).toBeNull();
+  });
+});
+
+describe("isCodeField", () => {
+  test.each([
+    [["nodes", "c", "code"], true],
+    [["nodes", "l", "nodes", "c", "code"], true],
+    [["defs", "d", "code"], true],
+    [["defs", "d", "nodes", "c", "code"], true],
+    [["nodes", "c", "input", "code"], false],
+    [["nodes", "c", "env", "code"], false],
+    [["typedefs", "T", "code"], false],
+    [["nodes", "c", "prompt"], false],
+    [["nodes", "c", "tools", 0], false],
+  ] as [(string | number)[], boolean][])("%j: %p", (path, want) => {
+    expect(isCodeField(path)).toBe(want);
   });
 });

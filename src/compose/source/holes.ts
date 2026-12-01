@@ -190,6 +190,36 @@ export function verbatimSyntaxError(name: string, why: VerbatimSyntax): string {
   return `${head} sits inside \`\${...}\` or right after a lone \`$\`; fill it from a filling file or --fill-file`;
 }
 
+/**
+ * Say whether `keyPath` reaches a code field: a `code:` whose key follows a node (an entry of a
+ * `nodes:` mapping, in a flow body or in a node, at any depth) or a flow body (the top level, or a
+ * `defs:` entry, which may be a single-node def). It reads keys only, never `kind:`, which may
+ * itself be a hole.
+ */
+export function isCodeField(keyPath: readonly (string | number)[]): boolean {
+  let place: "body" | "node" | "nodes" | "defs" = "body";
+  for (const [index, step] of keyPath.entries()) {
+    if (place === "nodes" || place === "defs") {
+      place = place === "nodes" ? "node" : "body";
+      continue;
+    }
+    if (typeof step !== "string") return false;
+    if (index === keyPath.length - 1) return step === "code";
+    if (step === "nodes") place = "nodes";
+    else if (step === "defs" && place === "body") place = "defs";
+    else return false;
+  }
+  return false;
+}
+
+/** The refusal of a host's value at hole `name` in a `code:` field. */
+export function hostCodeError(name: string): string {
+  return (
+    `a fill from code or --fill is data, and {{${name}}} is in a \`code:\` field, which runs as code; ` +
+    "fill it from a filling file or --fill-file"
+  );
+}
+
 /** A hole as pass 1 finds it. */
 export interface HoleSite {
   readonly name: string;
