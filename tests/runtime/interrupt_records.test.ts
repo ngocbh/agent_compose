@@ -338,6 +338,18 @@ test("seen fences the interrupt: a pickup recorded after it records nothing; at 
   expect(() => prepareInterrupt(run.state, "msgs", [], null, { seen: -1 })).toThrow("seen must be 0 or more");
 });
 
+test("after a pickup since seen, the interrupt cuts only the readers started by then; with none left it records nothing", () => {
+  const run = readersFlow();
+  startUpTo(run, "a");
+  const seen = run.state.nextSequence - 1;
+  // w starts after seen, then t2's take waits on msgs: a pickup.
+  waitTake(run);
+  expect(run.state.waits.lastPickup).toBeGreaterThan(seen);
+  expect([...(prepareInterrupt(run.state, "msgs", ["a", "w"], null, { seen })!.record as InterruptedRecord).nodes]).toEqual(["a"]);
+  expect(prepareInterrupt(run.state, "msgs", ["w"], null, { seen })).toBeNull();
+  expect(prepareInterrupt(run.state, "msgs", ["a", "w"], null, { seen: seen - 1 })).toBeNull();
+});
+
 test("already stopping: while a Stop stands, a repeated interrupt records nothing, even with a reader just opened", () => {
   const run = readersFlow();
   expect(interruptNow(run, [])).toEqual([]);

@@ -1040,6 +1040,65 @@ test("seen fences a turn that is over: a take recorded since appends nothing, an
   expect(stepKinds(log, "chat#1/answered/reply")).toEqual(["model_call"]);
 });
 
+/** `heardA` takes from `a`, `gate` asks, then `replyA` (steered on `a`) answers; beside it `gate2` asks, then `heardB` takes from `b`. */
+const TWO_BRANCHES = `
+id: two_branches
+name: two_branches
+llm_config: {provider: openai, model: test-model}
+input:
+  a: !Inbox(str)
+  b: !Inbox(str)
+nodes:
+  heardA:
+    kind: call
+    call: take
+    input: {from: "\${input.a}", take: one}
+  gate:
+    kind: call
+    call: ask
+    input: {prompt: go}
+  replyA:
+    kind: agent
+    prompt: "answer \${got}"
+    steer_inbox: \${input.a}
+    input: {got: "\${heardA.output.events}", ok: "\${gate.output}"}
+    output: !Optional(str)
+  gate2:
+    kind: call
+    call: ask
+    input: {prompt: go2}
+  heardB:
+    kind: call
+    call: take
+    depends_on: [gate2]
+    input: {from: "\${input.b}", take: one}
+output: '\${replyA.output :- "-"}'
+`;
+
+test("seen still cuts the reply the person was watching when a take on another branch came since", async () => {
+  const model = new ScriptedModel([CHUNKS()], CONFIG);
+  const log = freshLog();
+  const options = { env, log, models: serving(model), runId: "r", tools: { ask: () => pending() }, numWorkers: 0 };
+  expect((await runFlow(await loadFlow(TWO_BRANCHES), {}, options)).status).toBe("waiting");
+  await send(log, "a", "hi", { env });
+  expect((await advance(options)).status).toBe("waiting");
+  const [gate, gate2] = ["gate", "gate2"].map((node) => pendingCalls(log).find((call) => call.node === node)!);
+  await complete(log, gate2!.callId, { output: "yes" }, { env });
+  expect((await advance(options)).status).toBe("waiting"); // heardB waits on b
+  await complete(log, gate!.callId, { output: "yes" }, { env });
+  let cut: Promise<unknown> | null = null;
+  const onStream = (chunk: StreamChunk) => {
+    if (cut !== null || chunk.nodeId !== "replyA" || chunk.chunk !== "one") return;
+    // The person sees "one" and presses Stop; another sender's message to b is taken first.
+    const seen = readRunLog(log).at(-1)!.seq;
+    cut = send(log, "b", "job", { env }).then(() => interrupt(log, "a", { env, seen }));
+  };
+  const done = await advance({ ...options, onStream });
+  expect(await cut!).toMatchObject({ nodes: ["replyA"], turnOver: false });
+  expect([done.status, done.output]).toEqual(["succeeded", "-"]);
+  expect(stepKinds(log, "replyA").at(-1)).toBe("interrupted");
+});
+
 test.each<[string, object, typeof TypeError | typeof RangeError, string]>([
   ["until", { until: "later" }, RangeError, 'until must be "turn" or "now"'],
   ["seen", { seen: "3" }, TypeError, "seen must be an integer"],

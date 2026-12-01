@@ -215,6 +215,7 @@ import {
   commitPrepared,
   DeliveryRefused,
   inboxHoldsMessages,
+  pickedUpSince,
   PreparedTransition,
   prepareBackgroundCancelled,
   prepareRunResumed,
@@ -224,7 +225,6 @@ import {
   replayRecords,
   stepIndexAt,
   stepsWithSteerValues,
-  turnOver,
   wasWithdrawn,
   withdrawnSends,
 } from "./runtime/state.ts";
@@ -2912,7 +2912,10 @@ export interface InterruptResult {
   readonly released: readonly string[];
   /** With `cancelBackground`, the handles of the background calls it cancelled, sorted; absent otherwise. */
   readonly cancelled?: readonly string[];
-  /** With `seen`, whether a take recorded after it found the turn over, so nothing was cut; absent otherwise. */
+  /**
+   * With `seen`, whether a take recorded after it found the turn over, with none of its agents
+   * left, so nothing was cut; absent otherwise.
+   */
   readonly turnOver?: boolean;
 }
 
@@ -2926,8 +2929,9 @@ export interface InterruptOptions extends DeliveryOptions {
   until?: "turn" | "now";
   /**
    * The seq of the last record the host had seen, such as the one its view showed when the person
-   * pressed Stop. When a take was recorded after it, the turn the host meant is over: nothing is
-   * cut. Absent, the interrupt stops the turn current when it lands.
+   * pressed Stop. When a take was recorded after it, the turn the host meant is over: only its
+   * agents still reading the inbox (started by `seen`) are cut, and with none nothing is. Absent,
+   * the interrupt stops the turn current when it lands.
    */
   seen?: number;
   /**
@@ -2948,8 +2952,9 @@ export interface InterruptOptions extends DeliveryOptions {
  * one is refused. A live engine cuts a running reply at once; a waiting agent honors it when the
  * run next moves. Queued steers stay in the inbox: `withdraw` takes them back.
  *
- * It appends nothing (`seq: null`) when `options.seen` finds the turn over (a take was recorded
- * after it: `turnOver`), when the run waits for the next message on `inbox` (a take of it waits
+ * With `options.seen`, a take recorded after it means the turn the host meant is over: only that
+ * turn's agents still reading `inbox` (started by `seen`) are cut, as with `until: "now"`, and
+ * with none nothing is appended (`turnOver`). It also appends nothing when the run waits for the next message on `inbox` (a take of it waits
  * with nothing unread and no reader is open), or when it is already stopping (a Stop on `inbox`
  * stands, or every current reader already holds or has honored an interrupt). Otherwise it
  * records `interrupted {inbox, nodes}`, and `nodes` may be empty: then the Stop is remembered
@@ -2963,8 +2968,8 @@ export interface InterruptOptions extends DeliveryOptions {
  * stops when it reopens. With `options.cancelBackground` it also cancels the inbox's background
  * calls, in the same record (`cancel_background`). When it would append nothing, a
  * `background_cancelled` cancels them instead, if one is open or an agent reading the inbox is
- * still running; else nothing is appended. When `seen` finds the turn over, it cancels only the
- * open ones (`why: "host"`).
+ * still running; else nothing is appended. When `seen` finds the turn over and cuts no one, it
+ * cancels only the open ones (`why: "host"`).
  *
  * @param log The run's JSONL log.
  * @param inbox The name of one of the flow's `Inbox(T)` inputs.
@@ -2990,7 +2995,7 @@ export async function interrupt(log: string, inbox: string, options: InterruptOp
   let over = false;
   const op: DeliveryOp = { kind: "interrupt", inbox, until, seen, cancelBackground };
   const { seq, events, record } = await deliverTo(log, op, options, (state) => {
-    over = turnOver(state, seen);
+    over = pickedUpSince(state, seen);
     open = openHostCalls(state.waits, (call) => stateArguments(state, call));
     released = [...state.waits.calls.values()].filter((call) => call.state === "released").map((call) => call.callId);
     inBackground = openOnInbox(state.background, inbox).map((call) => call.handle);
@@ -2998,7 +3003,8 @@ export async function interrupt(log: string, inbox: string, options: InterruptOp
   const closed = new Set(events.flatMap((event) => (event instanceof CallClosed ? [event.callId] : [])));
   const nodes = record instanceof InterruptedRecord ? [...record.nodes] : [];
   const calls = open.filter((call) => closed.has(call.callId));
-  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)), ...(seen === null ? {} : { turnOver: over }) };
+  const turnOver = over && !(record instanceof InterruptedRecord);
+  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)), ...(seen === null ? {} : { turnOver }) };
   if (!cancelBackground) return result;
   if (record instanceof BackgroundCancelledRecord) return { ...result, cancelled: [...record.handles] };
   return { ...result, cancelled: record === null ? [] : inBackground.sort(compareCodeUnits) };
