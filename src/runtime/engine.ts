@@ -97,6 +97,7 @@ import {
   prepareBackgroundSettled,
   prepareComplete,
   prepareInboxClosed,
+  type InterruptUntil,
   prepareInterrupt,
   prepareNodeFailed,
   prepareNodeRouted,
@@ -275,9 +276,8 @@ export function resumedAttemptEvents(state: RunState, record: RunResumedRecord):
  * a cancel of background calls (all of an inbox's open ones when `handles` is absent), and who
  * makes it (`by`, recorded on its record).
  * An interrupt's `running` are the in-flight readers of its inbox, which only the engine knows;
- * absent offline: then any in-flight node counts as an open reader for the idle rule. Its
- * `standing` (default true) says whether its Stop stands for a reader that opens the inbox later,
- * and its `cancelBackground` whether it also cancels the inbox's background calls.
+ * absent offline: then any in-flight node counts as an open reader for the idle rule. Its `until`,
+ * `seen` and `cancelBackground` are `prepareInterrupt`'s options.
  */
 export type DeliveryOp = (
   | {
@@ -296,7 +296,8 @@ export type DeliveryOp = (
       readonly kind: "interrupt";
       readonly inbox: string;
       readonly running?: readonly string[];
-      readonly standing?: boolean;
+      readonly until?: InterruptUntil;
+      readonly seen?: number | null;
       readonly cancelBackground?: boolean;
     }
   | { readonly kind: "cancel" }
@@ -313,8 +314,8 @@ export type DeliveryOp = (
  * @internal Prepare `op` on `state`; the engine and the run boundary share it.
  *
  * @returns null for a no-op (nothing to withdraw, an identical repeat complete, a repeat release,
- *   closing a closed inbox, or an interrupt while the run waits for the inbox's next message or is
- *   already stopping, or one leaving no Stop with no reader to cut), and the seq of the first send
+ *   closing a closed inbox, or an interrupt whose turn is over, or while the run waits for the
+ *   inbox's next message or is already stopping, or one until now with no reader to cut), and the seq of the first send
  *   for a repeat of a keyed send.
  * @throws DeliveryRefused when the run refuses it.
  * @throws TypeError when `op` is no delivery.
@@ -333,7 +334,7 @@ export function prepareDelivery(state: RunState, op: DeliveryOp): PreparedTransi
     case "close":
       return prepareInboxClosed(state, op.inbox, by);
     case "interrupt":
-      return prepareInterrupt(state, op.inbox, op.running ?? null, by, op.standing ?? true, op.cancelBackground ?? false);
+      return prepareInterrupt(state, op.inbox, op.running ?? null, by, op);
     case "cancel":
       return prepareRunCancelled(state, by);
     case "background_settled": {

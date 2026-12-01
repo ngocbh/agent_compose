@@ -1,0 +1,178 @@
+# The run waits at `heard`'s take of `jobs` when the host interrupts `notes`: no agent reads it, so
+# the record names no one and leaves a Stop for the turn. The job's send answers the take, a take
+# from another inbox, which ends the turn and the Stop with it: `work`, reading `notes`, answers in
+# full.
+kind: run
+flow: |
+  id: jobs
+  name: jobs
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    jobs: !Inbox(str)
+    notes: !Inbox(str)
+  nodes:
+    heard:
+      kind: call
+      call: take
+      input:
+        from: ${input.jobs}
+    work:
+      kind: agent
+      steer_inbox: ${input.notes}
+      input: {job: "${heard.output.events}"}
+      system_prompt: Help.
+      prompt: "do ${job}"
+      output: !Optional(str)
+  output: ${work.output}
+run:
+  run_id: r1
+  num_workers: 0
+host:
+  sends:
+  - {interrupt: notes, hold: true}
+  - {inbox: jobs, event: the job}
+  models:
+    work:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - type: text
+            text: done
+expect:
+  output:
+    status: succeeded
+    output: done
+  trace:
+  - - run_started
+    - null
+    - effective_llm_by_static_path:
+        work:
+          model: gpt-5.5
+          provider: openai
+          _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}
+      num_workers: 0
+  - - pool_commit
+    - __start__
+    - {key: system.now}
+  - - pool_commit
+    - __start__
+    - {key: system.run_id, value: r1}
+  - - pool_commit
+    - __start__
+    - {key: system.today}
+  - - pool_commit
+    - __start__
+    - value: {}
+  - [node_started, __start__]
+  - - pool_commit
+    - __start__
+    - value:
+        jobs: {inbox: jobs}
+        notes: {inbox: notes}
+  - - node_succeeded
+    - __start__
+    - {commit: 6}
+  - [node_started, heard]
+  - - node_waiting
+    - heard
+    - call_ids: [r1/heard]
+      waits:
+      - {call_id: r1/heard, inbox: jobs, mode: one, tool: take}
+  - - run_waiting
+    - null
+    - node_ids: [heard]
+  - - interrupted
+    - null
+    - inbox: notes
+      nodes: []
+  - - pool_commit
+    - __start__
+    - {key: __start__.jobs, value: the job}
+  - [node_woken, heard]
+  - - pool_commit
+    - heard
+    - closed: false
+      events: [12]
+      inbox: jobs
+  - - node_succeeded
+    - heard
+    - {commit: 14}
+  - [node_started, work]
+  - - node_step
+    - work
+    - n: 1
+      step:
+        finish: null
+        kind: model_call
+        model: gpt-5.5
+        output:
+          format: yian.message.v1
+          parts:
+          - {text: done, type: text}
+          role: assistant
+        purpose: chat
+        request_sha256: 292c11f3a21ad529e985679b2b9eb1e87e8611c14f048fe730a457336d9f5e66
+        response_id: null
+        usage: null
+  - - pool_commit
+    - work
+    - {value: done}
+  - - pool_commit
+    - work
+    - key: work.new_messages
+      steps: [17]
+  - - node_succeeded
+    - work
+    - {commit: 18, messages: 19}
+  - [node_started, __end__]
+  - - pool_commit
+    - __end__
+    - {value: done}
+  - - node_succeeded
+    - __end__
+    - {commit: 22}
+  events:
+  - [RunStarted]
+  - - NodeStarted
+    - {node_id: __start__}
+  - - NodeSucceeded
+    - node_id: __start__
+      output:
+        jobs: {inbox: jobs}
+        notes: {inbox: notes}
+      interrupted: false
+  - - NodeStarted
+    - {node_id: heard}
+  - - NodeWaiting
+    - node_id: heard
+      call_ids: [r1/heard]
+  - - RunWaiting
+    - node_ids: [heard]
+  - - NodeWoken
+    - node_id: heard
+      timed_out: []
+  - - NodeSucceeded
+    - node_id: heard
+      output:
+        closed: false
+        events: [the job]
+      interrupted: false
+  - - NodeStarted
+    - {node_id: work}
+  - - ModelCallStarted
+    - {node_id: work, n: 1, purpose: chat, provider: openai, model: gpt-5.5}
+  - - ModelCallFinished
+    - {node_id: work, n: 1, purpose: chat, provider: openai, model: gpt-5.5}
+  - - NodeSucceeded
+    - {node_id: work, output: done, interrupted: false}
+  - - NodeStarted
+    - {node_id: __end__}
+  - - NodeSucceeded
+    - {node_id: __end__, output: done, interrupted: false}
+  - - RunSucceeded
+    - {output: done}
+  stream:
+  - {node_id: work, key: text, chunk: done, final: false, n: 1, index: 0}
+  - {node_id: work, key: text, chunk: '', final: true, n: 1, index: 1}

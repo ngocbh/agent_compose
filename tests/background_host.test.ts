@@ -417,6 +417,37 @@ test("a cancel press while an earlier interrupt's move is still committing cance
   expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
 });
 
+test("a press whose turn is over cancels the open calls only: the next turn's reader isn't cut, and a call it moves isn't cancelled", async () => {
+  const build = slowTool({ wait: 0 });
+  const hold = Promise.withResolvers<void>();
+  const stall = slowTool({ wait: 0, onYield: () => hold.promise.then(() => ({})) }, {}, { name: "stall" });
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"]), textReply("started"), callReply(["stall", {}, "c2"]), textReply("stalled")],
+    CONFIG,
+  );
+  const flow = await loadFlow(chatLoop({ tools: ["build", "stall"], times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, log, tools: { build: build.tool, stall: stall.tool }, models: serving(model) };
+  await runFlow(flow, {}, opts);
+  await send(log, "m", userText("go"), { env });
+  expect((await advance(opts)).status).toBe("waiting");
+  // The person presses as turn 1 shows; the press lands once turn 2 has taken the next message.
+  const seen = readRunLog(log).at(-1)!.seq;
+  await send(log, "m", userText("next"), { env });
+  const running = advance(opts);
+  await until(() => stall.calls.length === 1); // moving, its yield held
+  const press = await interrupt(log, "m", { env, seen, cancelBackground: true });
+  const h1 = handleOf(log, "c1");
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: "m", handles: [h1], why: "host" }));
+  expect([press.turnOver, press.nodes, press.cancelled]).toEqual([true, [], [h1]]);
+  hold.resolve();
+  const done = await running;
+  expect([done.status, done.output]).toEqual(["succeeded", "stalled"]);
+  expect(yieldOf(stepsOf(log, "loop#1/chat"), "c2")).toMatchObject({ moved: "at_once", cancelled: false });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
+});
+
 /**
  * Advance the chat loop under a host stop: its reply moves `build` (wait 0), then the next one runs
  * `stall`, which ends only when its signal aborts; once `stall` has started, the stop aborts.
@@ -574,7 +605,7 @@ test.each(["a new listener", "null"] as const)("an advance that can't move the r
   expect(heard).toEqual(second === "null" ? [] : ["second"]);
 });
 
-test("a call a standing interrupt moved still starts a turn when its note lands", async () => {
+test("a call the default interrupt moved still starts a turn when its note lands", async () => {
   const build = slowTool({ wait: 30 });
   const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("it built")], CONFIG);
   const log = freshLog();
@@ -584,7 +615,7 @@ test("a call a standing interrupt moved still starts a turn when its note lands"
   await send(log, "m", userText("go"), { env: runEnv });
   const running = advance(drive);
   await until(() => build.calls.length === 1);
-  await interrupt(log, "m", { env: runEnv }); // standing, the default: its Stop stands
+  await interrupt(log, "m", { env: runEnv }); // the cut uses the turn's Stop up
   expect((await running).status).toBe("waiting");
   expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt" });
   expect(build.calls[0]!.ctx.signal.aborted).toBe(false);
@@ -604,7 +635,7 @@ test("a released call gets the window and moves like any call, an interrupt incl
   await release(log, held!.callId, { env: runEnv });
   const running = advance(drive);
   await until(() => build.calls.length === 1);
-  await interrupt(log, "m", { env: runEnv, standing: false });
+  await interrupt(log, "m", { env: runEnv, until: "now" });
   expect((await running).status).toBe("waiting");
   expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ handle: held!.callId, moved: "interrupt" });
   // Moved, never cut: the release keeps an interrupt from cutting a call it ran.

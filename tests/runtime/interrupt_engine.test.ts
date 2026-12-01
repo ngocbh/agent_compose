@@ -303,16 +303,14 @@ test("a reader that opens while a Stop stands gets an applied interrupted record
   expect([(applied.record as InterruptedRecord).inbox, [...(applied.record as InterruptedRecord).nodes]]).toEqual(["m", ["p"]]);
   expect(probe.opened!.interrupt.aborted).toBe(true);
   expect(probe.opened!.interruptedBy()).toBe(host.seq! + 1);
-  // The Stop keeps the host's seq. The reader began before it, but took it as it opened, before it
-  // could start a call: its start counts as one that began with the interrupt.
-  expect(engine.state.waits.stops.get("m")).toEqual({ seq: host.seq!, stopped: true, by: null });
+  // The reader used the Stop up and keeps its seq. It began before it, but took it as it opened,
+  // before it could start a call: its start counts as one that began with the interrupt.
+  expect([engine.state.waits.stops.size, engine.state.waits._appliedStops.get("p")]).toEqual([0, host.seq!]);
   const began = engine.log.records().find(({ record }) => record instanceof NodeStartedRecord && record.nodeId === "p")!.seq;
   expect(probe.opened!.interruptedSince()).toBe(began - 1);
   probe.release();
   await running;
   expect(engine.state.pool.store.get("p")!.toObject()).toBe(true);
-  // END's success ends the window.
-  expect(engine.state.waits.stops.size).toBe(0);
 });
 
 test("the applied record also names a waiting reader without one, and its CallClosed is published", async () => {
@@ -393,7 +391,7 @@ test("no append during a stop drain; the rerun gets the Stop", async () => {
   expect(state.pool.store.get("p")!.toObject()).toBe(true);
 });
 
-test("two readers opening in one tick each get exactly one interrupt (pooled)", async () => {
+test("of two readers opening in one tick, the first uses the Stop up and the second runs (pooled)", async () => {
   const p = new GatedProbe("p");
   const q = new GatedProbe("q");
   const engine = inboxEngine(
@@ -414,9 +412,8 @@ test("two readers opening in one tick each get exactly one interrupt (pooled)", 
   expect(stopsOf(engine)).toEqual([
     ["m", []],
     ["m", ["p"]],
-    ["m", ["q"]],
   ]);
-  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, false]);
   p.release();
   q.release();
   await running;

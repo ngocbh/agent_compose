@@ -834,10 +834,9 @@ export class InboxWithdrawnRecord {
 
 /**
  * Interrupt the agents reading an inbox as their steer inbox: each named node's open calls close
- * with reason `interrupted`, and it holds a pending interrupt until it honors it or settles. It
- * also records a Stop, which a reader opening the inbox later honors, unless it is `standing:
- * false`; with no node named, it only records the Stop. With `cancelBackground` it also cancels
- * the inbox's background calls. Frozen.
+ * with reason `interrupted`, and it holds a pending interrupt until it honors it or settles. With
+ * no node named, it records a Stop instead, which the first reader to open the inbox in the same
+ * turn honors. With `cancelBackground` it also cancels the inbox's background calls. Frozen.
  */
 export class InterruptedRecord {
   /** The steer inbox the interrupt arrived on; non-empty. */
@@ -848,15 +847,10 @@ export class InterruptedRecord {
    */
   readonly nodes: readonly string[];
   /**
-   * Who made the Stop, as the host's call said (`validatedBy`); a record the run applies for a
-   * standing Stop copies that Stop's. `null` when it said no one.
+   * Who made the Stop, as the host's call said (`validatedBy`); the record the run applies for a
+   * remembered Stop copies that Stop's. `null` when it said no one.
    */
   readonly by: Author | null;
-  /**
-   * Whether it records a Stop for a reader that opens the inbox later; `false` when it cut only the
-   * agents reading the inbox as it was made, which it then names at least one of.
-   */
-  readonly standing: boolean;
   /**
    * Whether it also cancels the inbox's background calls: those open settle `cancelled`, and those
    * its agents' replies were moving as it landed are cancelled at their yield.
@@ -864,23 +858,15 @@ export class InterruptedRecord {
   readonly cancelBackground: boolean;
 
   /**
-   * @throws TypeError when `inbox` isn't a string, `by` isn't an author or null, or `standing` or
+   * @throws TypeError when `inbox` isn't a string, `by` isn't an author or null, or
    *   `cancelBackground` isn't a boolean.
-   * @throws RangeError when `inbox` or a field of `by` is empty, `nodes` isn't an array of unique
-   *   non-empty strings, or it is empty and `standing` is false.
+   * @throws RangeError when `inbox` or a field of `by` is empty, or `nodes` isn't an array of unique
+   *   non-empty strings.
    */
-  constructor(
-    inbox: string,
-    nodes: readonly string[],
-    options: { by?: Author | null; standing?: boolean; cancelBackground?: boolean } = {},
-  ) {
+  constructor(inbox: string, nodes: readonly string[], options: { by?: Author | null; cancelBackground?: boolean } = {}) {
     this.inbox = requireName(inbox, "inbox");
     this.nodes = validatedIdArray(nodes, "nodes");
     this.by = validatedBy(options.by, "by");
-    const standing = options.standing ?? true;
-    if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
-    if (!standing && this.nodes.length === 0) throw new YianRangeError("nodes must be non-empty when standing is false");
-    this.standing = standing;
     const cancelBackground = options.cancelBackground ?? false;
     if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
     this.cancelBackground = cancelBackground;
@@ -3599,15 +3585,10 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       inbox: record.inbox,
       nodes: [...record.nodes],
       ...byPayload(record.by),
-      ...(record.standing ? {} : { standing: false }),
       ...(record.cancelBackground ? { cancel_background: true } : {}),
     }),
     decode: (payload, label) => {
-      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "standing", "cancel_background"]), label);
-      const standing = !Object.hasOwn(payload, "standing") || wireBool(payload["standing"], `${label} standing`);
-      if (Object.hasOwn(payload, "standing") && standing) {
-        throw new YianRangeError(`${label} standing must be false; a Stop that stands leaves it out`);
-      }
+      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "cancel_background"]), label);
       const cancels = Object.hasOwn(payload, "cancel_background");
       const cancelBackground = cancels && wireBool(payload["cancel_background"], `${label} cancel_background`);
       if (cancels && !cancelBackground) {
@@ -3615,7 +3596,6 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       }
       return new InterruptedRecord(requireName(payload["inbox"], `${label} inbox`), wireTextArray(payload["nodes"], `${label} nodes`), {
         by: byFromPayload(payload, label),
-        standing,
         cancelBackground,
       });
     },

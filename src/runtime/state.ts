@@ -1721,61 +1721,83 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
   return prepareRecord(state, new RunCancelledRecord({ by }));
 }
 
+/** How long a host's interrupt lasts: the rest of the turn (the default), or only the readers open now. */
+export type InterruptUntil = "turn" | "now";
+
+/** The options of `prepareInterrupt`. */
+export interface PrepareInterruptOptions {
+  /** How long it lasts (`"turn"` by default). */
+  readonly until?: InterruptUntil;
+  /** The seq of the last record the host had seen; a pickup after it means its turn is over. */
+  readonly seen?: number | null;
+  /** Whether it also cancels the inbox's background calls. */
+  readonly cancelBackground?: boolean;
+}
+
 /**
  * Prepare a host's interrupt (a Stop) of `inbox`: an `interrupted` record naming the agents
  * reading it as their steer inbox, `running` (the engine's in-flight readers, in flight order)
  * then each waiting node whose `node_waiting` named `inbox`, leaving out nodes already being
  * stopped (holding a pending interrupt, or running after honoring one). With no reader it names
- * none and only records the Stop, which a reader opening the inbox while it stands honors. With
- * `standing` false the record leaves no Stop: it cuts only the readers it names, and with none to
- * name nothing is recorded. The record closes the named nodes' open calls, and a waiting node's
+ * none and only records the Stop, which the first reader to open the inbox before the next pickup
+ * honors. With `until: "now"` it cuts only the readers it names, and with none to name nothing is
+ * recorded. With `seen`, a pickup recorded after that seq means the turn the host meant is over,
+ * so nothing is recorded. The record closes the named nodes' open calls, and a waiting node's
  * released calls (`interrupted`, `interruptedCalls`); a closed inbox can still be interrupted,
  * since a reply may still run on what it already read. With `cancelBackground` it also cancels
  * the inbox's background calls; when it would record nothing, a `background_cancelled` by the
  * interrupt cancels them instead, if any is open or a reader is in flight, whose replies may
- * still be moving calls.
+ * still be moving calls. When `seen` finds the turn over, a `background_cancelled` by the host
+ * cancels only the open ones: the readers in flight belong to the next turn.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
  * @param running The in-flight nodes reading `inbox` as their steer inbox, which only the engine
  *   knows; `null` offline, where any in-flight node counts as an open reader for the idle rule,
  *   and any in-flight node that reads a steer inbox as a current reader for "already stopping".
- *   With `standing` false only the waiting readers are named offline.
+ *   With `until: "now"` only the waiting readers are named offline.
  * @param by Who makes the Stop, recorded with it, and copied by the record the run applies for
  *   it; `null` for none.
- * @param standing Whether the Stop stands for a reader that opens the inbox later.
- * @param cancelBackground Whether it also cancels the inbox's background calls.
+ * @param options See `PrepareInterruptOptions`.
  * @returns The canonical `InterruptedRecord`, its plan and a `CallClosed {reason: "interrupted"}`
- *   per open host call of the named nodes; `null` when the run waits for the inbox's next message
- *   (a take of it waits with nothing unread and no reader is open), when it is already stopping
- *   (a Stop on the inbox stands, or every current reader holds or has honored an interrupt), or,
- *   with `standing` false, when it would name no reader. With `cancelBackground`, a
- *   `background_cancelled` in place of `null`, as above.
- * @throws TypeError when an argument has the wrong type.
+ *   per open host call of the named nodes; `null` when `seen` finds the turn over, when the run
+ *   waits for the inbox's next message (a take of it waits with nothing unread and no reader is
+ *   open), when it is already stopping (a Stop on the inbox stands, or every current reader holds
+ *   or has honored an interrupt), or, with `until: "now"`, when it would name no reader. With
+ *   `cancelBackground`, a `background_cancelled` in place of `null`, as above.
+ * @throws TypeError when an argument has the wrong type, or `seen` isn't an integer.
+ * @throws RangeError when `until` is neither `"turn"` nor `"now"`, or `seen` is negative; and
+ *   when a running node can't be interrupted (see `validateInterrupted`).
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
  *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no
  *   such inbox.
- * @throws RangeError when a running node can't be interrupted (see `validateInterrupted`).
  */
 export function prepareInterrupt(
   state: RunState,
   inbox: string,
   running: readonly string[] | null = null,
   by: Author | null = null,
-  standing = true,
-  cancelBackground = false,
+  options: PrepareInterruptOptions = {},
 ): PreparedTransition | null {
   if (!isExactly(state, RunState)) throw new YianTypeError("prepareInterrupt expects a RunState");
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
   if (running !== null && (!Array.isArray(running) || running.some((nodeId) => typeof nodeId !== "string"))) {
     throw new YianTypeError("running must be null or an array of node ids");
   }
-  if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  const { until = "turn", seen = null, cancelBackground = false } = options;
+  if (until !== "turn" && until !== "now") throw new YianRangeError('until must be "turn" or "now"');
+  if (seen !== null && !Number.isSafeInteger(seen)) throw new YianTypeError("seen must be an integer");
+  if (seen !== null && seen < 0) throw new YianRangeError("seen must be 0 or more");
   if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
-  const named = interruptNames(state, inbox, running, standing);
-  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing, cancelBackground }));
+  if (turnOver(state, seen)) {
+    if (!cancelBackground) return null;
+    // Background calls outlive turns; only a cut of the turn the host meant would reach their moves.
+    return prepareBackgroundCancelled(state, { inbox, handles: null, why: "host", by });
+  }
+  const named = interruptNames(state, inbox, running, until);
+  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, cancelBackground }));
   if (!cancelBackground) return null;
   const open = openOnInbox(state.background, inbox).map((call) => call.handle).sort(compareCodeUnits);
   // A reader still in flight may be moving calls of a reply an earlier interrupt cut: the record cancels them at their yield.
@@ -1788,12 +1810,18 @@ function runningReaders(state: RunState, running: readonly string[] | null): rea
   return running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
 }
 
+/** Whether a pickup was recorded after `seen`, the seq the host had seen: the turn it meant is over. */
+export function turnOver(state: RunState, seen: number | null): boolean {
+  const last = state.waits.lastPickup;
+  return seen !== null && last !== null && last > seen;
+}
+
 /**
  * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), or `null` when it records
- * nothing: the run waits for the inbox's next message, is already stopping, or, with `standing`
- * false, it would name no reader.
+ * nothing: the run waits for the inbox's next message, is already stopping, or, with `until:
+ * "now"`, it would name no reader.
  */
-function interruptNames(state: RunState, inbox: string, running: readonly string[] | null, standing: boolean): readonly string[] | null {
+function interruptNames(state: RunState, inbox: string, running: readonly string[] | null, until: InterruptUntil): readonly string[] | null {
   const w = state.waits;
   // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
   const readersOpen = running === null ? state.inFlight.size > 0 : running.length > 0;
@@ -1812,8 +1840,8 @@ function interruptNames(state: RunState, inbox: string, running: readonly string
   const readers = [...reading, ...waiting];
   if (readers.length > 0 && readers.every(stopping)) return null;
   const named = (running === null ? waiting : readers).filter((nodeId) => !stopping(nodeId));
-  // Without a standing Stop an interrupt naming no one would change nothing.
-  if (!standing && named.length === 0) return null;
+  // Leaving no Stop, an interrupt naming no one would change nothing.
+  if (until === "now" && named.length === 0) return null;
   return named;
 }
 

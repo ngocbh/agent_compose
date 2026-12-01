@@ -371,10 +371,11 @@ test("a Stop survives a host stop and a re-wait before it stopped anyone", async
   expectStoppedByApplied(log, done.output, model);
 });
 
-test("a Stop after the send, before the take wakes, stops the reply", async () => {
+test("a Stop after the send, before the take wakes, stops the reply, the send seen or not", async () => {
   const model = new ScriptedModel([], CONFIG);
   const { log, options } = await heardHi(TAKE_REPLY, model);
-  expect(await interrupt(log, "m", { env })).toEqual({ seq: readRunLog(log).at(-1)!.seq, nodes: [], calls: [], released: [] });
+  const seen = readRunLog(log).at(-1)!.seq;
+  expect(await interrupt(log, "m", { env, seen })).toEqual({ seq: seen + 1, nodes: [], calls: [], released: [], turnOver: false });
   const done = await advance(options);
   expect(done.status, done.failure?.message).toBe("succeeded");
   expectStoppedByApplied(log, done.output, model);
@@ -833,7 +834,7 @@ test("a resumable call a crash cut off is sent again with ctx.interrupted aborte
   expect(stepsOf(log, "reply")[1]).toMatchObject({ call_id: "c1", output: "stopped" });
 });
 
-// --- An interrupt that cuts only the readers open now (`standing: false`) --------------------- //
+// --- An interrupt that cuts only the readers open now (`until: "now"`) ------------------------ //
 
 /** A person, and an agent that shares the inbox with them. */
 const ADA = { kind: "user", name: "Ada" } as const;
@@ -873,7 +874,7 @@ output: \${reply2.output}
 test.each([
   ["the take holds another sender's message it hasn't woken for", TAKE_REPLY, false],
   ["a mid-turn ask waits, so no reader is open", gateFlow(ASK_GATE), true],
-])("standing: false with no reader open appends nothing: %s, and the turn answers it", async (_, text, asks) => {
+])("until now with no reader open appends nothing: %s, and the turn answers it", async (_, text, asks) => {
   const model = new ScriptedModel([textReply("the answer")], CONFIG);
   const log = freshLog();
   const options = { env, log, models: serving(model), runId: "r", tools: { ask: () => pending() } };
@@ -881,7 +882,7 @@ test.each([
   await send(log, "m", "from Ada", { env, by: ADA });
   if (asks) expect((await advance(options)).status).toBe("waiting");
   const before = readFileSync(log);
-  expect(await interrupt(log, "m", { env, by: BOSS, standing: false })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
+  expect(await interrupt(log, "m", { env, by: BOSS, until: "now" })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
   expect(readFileSync(log).equals(before)).toBe(true);
   if (asks) await complete(log, pendingCalls(log)[0]!.callId, { output: "yes" }, { env });
   const done = await advance(options);
@@ -891,13 +892,13 @@ test.each([
   expect(JSON.stringify(model.requests[0]!.messages.map((message) => message.toJSON()))).toContain("from Ada");
 });
 
-test("standing: false cuts a waiting reader as the default does, and leaves no Stop", async () => {
+test("until now cuts a waiting reader as the default does, and leaves no Stop", async () => {
   const model = new ScriptedModel([callReply(["hold", {}, "c1"])], CONFIG);
   const { log, options } = await waitingReply(model);
   const [call] = pendingCalls(log);
-  const cut = await interrupt(log, "m", { env, by: BOSS, standing: false });
+  const cut = await interrupt(log, "m", { env, by: BOSS, until: "now" });
   expect(cut).toEqual({ seq: readRunLog(log).at(-1)!.seq, nodes: ["reply"], calls: [call!], released: [] });
-  expect(readRunLog(log).at(-1)!.record).toEqual(new InterruptedRecord("m", ["reply"], { by: BOSS, standing: false }));
+  expect(readRunLog(log).at(-1)!.record).toEqual(new InterruptedRecord("m", ["reply"], { by: BOSS }));
   expect(foldedWaits(log).stops.size).toBe(0);
   const done = await advance(options);
   expect(done.status, done.failure?.message).toBe("succeeded");
@@ -905,13 +906,13 @@ test("standing: false cuts a waiting reader as the default does, and leaves no S
   expect(stepKinds(log, "reply").slice(-2)).toEqual(["tool_result", "interrupted"]);
 });
 
-test("standing: false cuts the running reader live, and the reader after it in the same turn answers in full", async () => {
-  // The default's Stop would stand until the run waits, so it would stop reply2 before its model call.
+test.each<["turn" | "now" | undefined]>([[undefined], ["now"]])("until %s cuts the running reader live, and the reader after it in the same turn answers in full", async (until) => {
+  // The cut uses the turn's Stop up, so neither leaves one for reply2.
   const model = new ScriptedModel([CHUNKS(), textReply("second reply")], CONFIG);
   const { log, options } = await heardHi(BACK_TO_BACK, model, { numWorkers: 0 });
   let cut: Promise<unknown> | null = null;
   const onStream = (chunk: StreamChunk) => {
-    if (chunk.nodeId === "reply1" && chunk.chunk === "one") cut = interrupt(log, "m", { env, standing: false });
+    if (chunk.nodeId === "reply1" && chunk.chunk === "one") cut = interrupt(log, "m", { env, ...(until === undefined ? {} : { until }) });
   };
   const done = await advance({ ...options, onStream });
   expect(done.status, done.failure?.message).toBe("succeeded");
@@ -922,7 +923,7 @@ test("standing: false cuts the running reader live, and the reader after it in t
   expect(stepKinds(log, "reply2")).toEqual(["model_call"]);
 });
 
-test("standing: false on a crashed run with only a reader in flight appends nothing, and the reader carries on", async () => {
+test("until now on a crashed run with only a reader in flight appends nothing, and the reader carries on", async () => {
   const flow = await loadFlow(replyFlow());
   const script = () => new ScriptedModel([callReply(["lookup", {}, "c1"]), textReply("done")], CONFIG);
   const whole = freshLog();
@@ -932,17 +933,122 @@ test("standing: false on a crashed run with only a reader in flight appends noth
     runFlow(flow, {}, { env, log, tools: tools(), models: serving(script()), runId: "r" }),
   );
   const before = readFileSync(log);
-  expect(await interrupt(log, "m", { env, standing: false })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
+  expect(await interrupt(log, "m", { env, until: "now" })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
   expect(readFileSync(log).equals(before)).toBe(true);
   const done = await advance({ env, log, tools: tools(), models: serving(new ScriptedModel([textReply("done")], CONFIG)) });
   expect([done.status, done.output]).toEqual(["succeeded", "done"]);
 });
 
-test("standing must be a boolean", async () => {
+// --- A turn's Stop: used up by its first cut, ended by the next take from any inbox ------------ //
+
+/** Jobs come from `queue`, one turn each; the agent working each job is steered, and interrupted, on `notes`. */
+const QUEUE_JOBS = `
+id: queue_jobs
+name: queue_jobs
+llm_config: {provider: openai, model: test-model}
+input:
+  queue: !Inbox(str)
+  notes: !Inbox(str)
+defs:
+  hear:
+    input:
+      after: !Optional(str)
+      queue: !Inbox(str)
+    nodes:
+      heard:
+        kind: call
+        call: take
+        input: {from: "\${input.queue}", take: one}
+    output: \${heard.output.events}
+nodes:
+  job1:
+    kind: call
+    call: hear
+    input: {after: null, queue: "\${input.queue}"}
+  work1:
+    kind: agent
+    prompt: "do \${job}"
+    steer_inbox: \${input.notes}
+    input: {job: "\${job1.output}"}
+    output: !Optional(str)
+  job2:
+    kind: call
+    call: hear
+    input: {after: "\${work1.output}", queue: "\${input.queue}"}
+  work2:
+    kind: agent
+    prompt: "do \${job}"
+    steer_inbox: \${input.notes}
+    input: {job: "\${job2.output}"}
+    output: !Optional(str)
+output: \${work2.output}
+`;
+
+/** A run of `QUEUE_JOBS` waiting at job 1's take, answering with `model`. */
+async function queueJobs(model: ScriptedModel) {
+  const log = freshLog();
+  const options = { env, log, models: serving(model), runId: "r", numWorkers: 0 };
+  expect((await runFlow(await loadFlow(QUEUE_JOBS), {}, options)).status).toBe("waiting");
+  return { log, options };
+}
+
+test("a Stop that cut job 1's agent doesn't reach job 2's, taken from another inbox", async () => {
+  const model = new ScriptedModel([CHUNKS(), textReply("did job 2")], CONFIG);
+  const { log, options } = await queueJobs(model);
+  await send(log, "queue", "job one", { env });
+  await send(log, "queue", "job two", { env, by: ADA });
+  let cut: Promise<unknown> | null = null;
+  const onStream = (chunk: StreamChunk) => {
+    if (cut === null && chunk.nodeId === "work1" && chunk.chunk === "one") cut = interrupt(log, "notes", { env });
+  };
+  const done = await advance({ ...options, onStream });
+  expect(await cut!).toMatchObject({ nodes: ["work1"] });
+  expect([done.status, done.output]).toEqual(["succeeded", "did job 2"]);
+  expect(stopsAt(log)).toEqual([["work1"]]);
+});
+
+test("a Stop that cut no one ends at the next take, from any inbox", async () => {
+  const model = new ScriptedModel([textReply("did job 1"), textReply("did job 2")], CONFIG);
+  const { log, options } = await queueJobs(model);
+  expect((await interrupt(log, "notes", { env })).seq).not.toBeNull();
+  await send(log, "queue", "job one", { env });
+  await send(log, "queue", "job two", { env });
+  const done = await advance(options);
+  expect([done.status, done.output]).toEqual(["succeeded", "did job 2"]);
+  expect(stopsAt(log)).toEqual([[]]);
+  expect(stepKinds(log, "work1")).toEqual(["model_call"]);
+});
+
+test("seen fences a turn that is over: a take recorded since appends nothing, and the next turn answers in full", async () => {
+  const log = freshLog();
+  const model = new ScriptedModel([textReply("the first answer"), textReply("the second answer")], CONFIG);
+  const options = { env, log, models: serving(model), runId: "r", numWorkers: 0, llmConfig: CONFIG };
+  expect((await runFlow(await chatExample(), {}, options)).status).toBe("waiting");
+  await send(log, "owner_messages", userText("first"), { env });
+  // The person presses Stop as the first answer shows, and the press lands after the next take.
+  let seen = -1;
+  const onEvent = (event: RunEvent) => {
+    if (event instanceof NodeSucceeded && event.nodeId === "chat#0/answered/reply") seen = readRunLog(log).at(-1)!.seq;
+  };
+  expect((await advance({ ...options, onEvent })).status).toBe("waiting");
+  await send(log, "owner_messages", userText("second"), { env });
+  const before = readFileSync(log);
+  expect(await interrupt(log, "owner_messages", { env, seen })).toEqual({ seq: null, nodes: [], calls: [], released: [], turnOver: true });
+  expect(readFileSync(log).equals(before)).toBe(true);
+  expect((await advance(options)).status).toBe("waiting");
+  expect(stopsAt(log)).toEqual([]);
+  expect(stepKinds(log, "chat#1/answered/reply")).toEqual(["model_call"]);
+});
+
+test.each<[string, object, typeof TypeError | typeof RangeError, string]>([
+  ["until", { until: "later" }, RangeError, 'until must be "turn" or "now"'],
+  ["seen", { seen: "3" }, TypeError, "seen must be an integer"],
+  ["a negative seen", { seen: -1 }, RangeError, "seen must be 0 or more"],
+])("a bad %s is refused", async (_, bad, cls, message) => {
   const model = new ScriptedModel([callReply(["hold", {}, "c1"])], CONFIG);
   const { log } = await waitingReply(model);
-  const refused = await rejected(interrupt(log, "m", { env, standing: "no" as never }));
-  expect([refused instanceof TypeError, (refused as Error).message]).toEqual([true, "standing must be a boolean"]);
+  const refused = await rejected(interrupt(log, "m", { env, ...bad }));
+  expect([refused instanceof cls, (refused as Error).message]).toEqual([true, message]);
   expect(kinds(log).at(-1)).not.toBe("interrupted");
 });
 
