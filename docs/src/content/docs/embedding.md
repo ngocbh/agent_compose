@@ -927,7 +927,8 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   `node`, `context` (your app object; `undefined` for a [tool module](/code-and-tools/#tool-modules)'s
   tool, which runs on its own thread), `signal` (aborted when the call must end: the run stops, a
   sibling call fails, or the [flow call](/agents/#flows-as-tools) the tool runs in ends, as when
-  the agent that called the flow is interrupted), `interrupted` and `steered`.
+  the agent that called the flow is interrupted), `interrupted`, `steered`, and `background` and
+  `backgroundCalls` (below).
   Tool groups may hold same-named tools, which a model sees as `<group>_<tool>`; two tools that
   could show one name are refused. `ToolOptions` (from `@ngocbh/yian/tools`) is the type of
   `tool()`'s options, so an options object written on its own
@@ -1005,6 +1006,19 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the
   abort reasons `BackgroundCancelled`, `BackgroundTimedOut` and `BackgroundDetached`, and their
   `isBackgroundEnd` and `is…` readers are exported from `@ngocbh/yian`.
+- **An agent's background calls.** Every call of an agent with `background_tools: true` gets
+  `ctx.backgroundCalls`, `null` for any other. `list()` gives the agent's calls still running
+  (those of its run and steer inbox): `handle`, `tool`, `label`, `startedAt`, `here` (whether this
+  process runs it), `progress` (its latest, when it runs here) and `held` (whether a
+  [hold](#hold-background-notes) keeps its note). `claim(handle)` claims the end of a call this
+  process runs, and throws a `RangeError` for any other, or for one another call claimed. While
+  the claim stands, no end note goes. It returns `{ended, show()}`: `ended` resolves with
+  `{outcome, text}`, `text` being the end note's text, uncut. `show()`, which throws before `ended`
+  resolves, puts the end in this call's result, which settles the call (see
+  [Reference](/reference/#run-log-records)), so the agent reads it there. A claim not shown lapses
+  when this call settles, an error result or a stop included, and the end then goes as its note.
+  `ListedBackgroundCall`, `BackgroundClaim` and `BackgroundCallsContext` are exported from
+  `@ngocbh/yian`.
 - **MCP servers.** `mcpServer({ command, args })` or `mcpServer({ url, headers })` describes a
   server (an `https` url; `http` only on `localhost`, `127.0.0.1` or `[::1]`); pass it as a
   `tools` entry and its tools become one group. `concurrencySafe: true` (or a list of tool names)
