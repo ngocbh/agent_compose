@@ -3,7 +3,10 @@
  * places them at holes, whole or spliced into text, with their marks, weight and frames.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { parseSourceDocument } from "../../src/compose/parse/file.ts";
@@ -11,7 +14,8 @@ import { FillRange } from "../../src/compose/source/common.ts";
 import { type Fill, SourceDocument } from "../../src/compose/source/document.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
-import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, P5 } from "../helpers/fills.ts";
+import { loadErrorAsync } from "../helpers/declarations.ts";
+import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, loadFilled, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -177,7 +181,7 @@ describe("text holes", () => {
     }
     expect(error).toBeInstanceOf(LoadError);
     expect((error as LoadError).message).toBe(`{{x}} sits in text, so its fill must be text or a number, not ${what}`);
-    expect((error as LoadError).diagnostic.frames.map((frame) => frame.label)).toEqual(["t.yaml"]);
+    expect((error as LoadError).diagnostic.frames.map((frame) => frame.label)).toEqual(["t.yaml", "fill.yaml"]);
   });
 });
 
@@ -353,5 +357,28 @@ describe("weight", () => {
     expect(parse("a: !include(list(int)) '{{p}}.yaml'\n").root.child("a").value).toHaveLength(20);
     const thrice = "a: !include(list(int)) '{{p}}.yaml'\nb: !include(list(int)) '{{p}}.yaml'\nc: !include(list(int)) '{{p}}.yaml'\n";
     expect(() => parse(thrice)).toThrow(/holds more than 50 YAML nodes/);
+  });
+});
+
+describe("frames", () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = realpathSync(mkdtempSync(join(tmpdir(), "yian-fills-")));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  test("an error inside a fill shows the hole, then the fill", async () => {
+    const fills = fillsOf("  env:\n    max_tool_iterations: x\n", { label: "acme.yaml" });
+    const error = await loadErrorAsync(loadFilled("id: t\nname: t\nenv: {{env}}\nnodes: {}\noutput: x\n", fills, tmp));
+    expect(error.diagnostic.frames.map((frame) => [frame.label, frame.range.startLine, frame.note])).toEqual([
+      ["t.yaml", 3, null],
+      ["acme.yaml", 3, "fills {{env}}"],
+    ]);
+  });
+
+  test("a run-time origin in a fill names the fill in its note", async () => {
+    const flow = await loadFilled("id: t\nname: t\ninput:\n  q: !str\nnodes: {}\noutput: {{out}}\n", fillsOf("  out: ${input.q}\n"), tmp);
+    const frame = flow.originResolver!.resolve(flow.compiled.outputs[0]!.binding.origin!)!;
+    expect([frame.label, frame.range.startLine, frame.note]).toEqual(["t.yaml", 6, "fills {{out}} from fill.yaml:2"]);
   });
 });

@@ -18,7 +18,7 @@ import {
 } from "../../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { jsTypeName } from "../../typesys/index.ts";
-import { type OccurrencePath, SourceAccessError } from "./common.ts";
+import { FillRange, type OccurrencePath, SourceAccessError } from "./common.ts";
 import type { SourceCursor } from "./cursor.ts";
 import type { SourceDocument } from "./document.ts";
 
@@ -115,7 +115,12 @@ function resolveRegisteredSite(
       lineRanges !== null && 0 <= index && index < lineRanges.length ? lineRanges[index]! : null;
   }
   if (range === null) return null;
-  return new DiagnosticFrame({ label: site.document.label, text: site.document.text, range });
+  // A run-time diagnostic has one frame per origin, so a fill is named in its note.
+  const note =
+    range instanceof FillRange
+      ? range.fills.map((part) => `fills {{${part.name}}} from ${part.label}:${part.range.startLine}`).join("; ")
+      : null;
+  return new DiagnosticFrame({ label: site.document.label, text: site.document.text, range, note });
 }
 
 /** Spell a site path as a tuple: `('nodes', 1)`, or `('a',)` for one segment. */

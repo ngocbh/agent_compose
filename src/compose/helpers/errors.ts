@@ -9,7 +9,7 @@
 import { Diagnostic, DiagnosticFrame, type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { type Value, valueRepr, writeAsJson } from "../../typesys/values.ts";
-import type { SourceCursor, SourceDocument } from "../source/index.ts";
+import { FillRange, type SourceCursor, type SourceDocument } from "../source/index.ts";
 import { oneLineSlice } from "./source.ts";
 
 /** Where a load diagnostic points: a primary range or explicit frames, and notes. */
@@ -89,7 +89,7 @@ export class LoadDiagnostics {
     }
     if (range !== null) {
       const frame = this.frame(range);
-      ownedFrames = frame !== null ? [frame] : [];
+      ownedFrames = frame !== null ? [frame, ...fillFrames(range)] : [];
     }
     return new Diagnostic({
       code,
@@ -138,6 +138,14 @@ export class LoadDiagnostics {
     });
     return new LoadError(diagnostic, { cause });
   }
+}
+
+/** The frames a `FillRange` adds after its own: one at each fill it came from. */
+function fillFrames(range: SourceRange): DiagnosticFrame[] {
+  if (!(range instanceof FillRange)) return [];
+  return range.fills.map(
+    (part) => new DiagnosticFrame({ label: part.label, text: part.text, range: part.range, note: `fills {{${part.name}}}` }),
+  );
 }
 
 /**
