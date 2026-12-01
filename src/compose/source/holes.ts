@@ -64,10 +64,15 @@ export function readHoles(text: string, mode: HoleMode): ReadHoles {
       from = at + HOLE_ESCAPE.length;
       continue;
     }
+    // Each scan stays between this `{{` and its `}}`, which the next search starts after, so the
+    // read is linear in the text.
     const close = text.indexOf("}}", at + 2);
-    const lineEnd = text.indexOf("\n", at);
-    const closed = close >= 0 && (lineEnd < 0 || close < lineEnd);
-    const name = closed ? text.slice(at + 2, close).replace(/^ +| +$/g, "") : "";
+    const closed = close >= 0 && !text.slice(at, close).includes("\n");
+    let first = at + 2;
+    let last = closed ? close : first;
+    while (first < last && text[first] === " ") first++;
+    while (last > first && text[last - 1] === " ") last--;
+    const name = text.slice(first, last);
     if (mode === "escape" || !closed || !HOLE_NAME.test(name)) {
       throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, mode));
     }
@@ -76,7 +81,8 @@ export function readHoles(text: string, mode: HoleMode): ReadHoles {
     from = close + 2;
   }
   out += text.slice(from);
-  return { text: out, holes: Object.freeze(holes), whole: holes.length === 1 && holeName(out) !== null };
+  const whole = holes.length === 1 && holes[0]!.start === 0 && holes[0]!.end === out.length;
+  return { text: out, holes: Object.freeze(holes), whole };
 }
 
 /** The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its line). */

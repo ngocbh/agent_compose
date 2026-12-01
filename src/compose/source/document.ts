@@ -704,18 +704,21 @@ function eachHole(
     const held = holeDefs.get(id)!;
     const definition = definitions[id] as ScalarDef;
     const kind = held.path ? "path" : held.whole ? "value" : "text";
+    // A text hole in a `|` block is located at its line, any other hole at its scalar. The holes
+    // come in order, so each line break is found once.
+    const lines = definition.constructedLineRanges;
+    const text = lines === null ? "" : (definition.value as string);
+    let line = 0;
+    let lineBreak = text.indexOf("\n");
     for (const hole of held.holes) {
-      each(Object.freeze({ name: hole.name, range: holeRange(definition, hole), keyPath, kind, tag: definition.tag }), id);
+      while (lineBreak >= 0 && lineBreak < hole.start) {
+        line++;
+        lineBreak = text.indexOf("\n", lineBreak + 1);
+      }
+      const range = lines?.[line] ?? definition.range!;
+      each(Object.freeze({ name: hole.name, range, keyPath, kind, tag: definition.tag }), id);
     }
   });
-}
-
-/** A text hole in a `|` block is located at its line; any other hole at its scalar. */
-function holeRange(definition: ScalarDef, hole: TextHole): SourceRange {
-  const lines = definition.constructedLineRanges;
-  if (lines === null || typeof definition.value !== "string") return definition.range!;
-  const line = definition.value.slice(0, hole.start).split("\n").length - 1;
-  return lines[line] ?? definition.range!;
 }
 
 /**

@@ -47,6 +47,14 @@ describe("readHoles", () => {
     expect(readHoles(HOLE_ESCAPE, "escape")).toEqual({ text: "{{", holes: [], whole: false });
   });
 
+  test("the reader takes time linear in the text", () => {
+    // Many holes on one line, and a long run of spaces inside braces, each read once.
+    const start = performance.now();
+    expect(readHoles("{{h}} ".repeat(600_000), "holes").holes).toHaveLength(600_000);
+    expect(() => readHoles(`{{a${" ".repeat(300_000)}b}}`, "holes")).toThrow(HoleError);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
   test("in escape mode a hole is refused; off, nothing is read", () => {
     expect(() => readHoles("{{x}}", "escape")).toThrow(HoleError);
     expect(readHoles("{{café}} {{x", "off").holes).toEqual([]);
@@ -213,6 +221,13 @@ describe("pass 1, sites", () => {
       ["llm", "value", ["llm_config"], null, [1, 13, 1, 20]],
       ["tools", "value", ["nodes", "a", "tools"], null, [4, 12, 4, 21]],
     ]);
+  });
+
+  test("holes on many lines of a | block are located in time linear in the text", () => {
+    const start = performance.now();
+    const lines = Array.from({ length: 50_000 }, (_, i) => `  {{h${i}}}\n`).join("");
+    expect(SourceDocument.parse(`a: |\n${lines}`, "t.yaml").holes).toHaveLength(50_000);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 
   test("a hole an alias reaches twice is listed once, at its first path", () => {
