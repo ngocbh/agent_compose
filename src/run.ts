@@ -657,7 +657,7 @@ function segmentBackground(
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
-    cancelledSince: (inbox, seq) => cancelledSince(state.background, inbox, seq),
+    cancelledSince: (inbox, node, seq) => cancelledSince(state.background, inbox, node, seq),
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),

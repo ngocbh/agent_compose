@@ -389,7 +389,7 @@ export function fakeBackground(
     openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
     labels,
     holdsMessages: () => options.holds ?? true,
-    cancelledSince: (inbox, seq) => (options.cancels?.get(inbox) ?? -1) > seq,
+    cancelledSince: (inbox, _node, seq) => (options.cancels?.get(inbox) ?? -1) > seq,
     adopt: (call) => {
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);

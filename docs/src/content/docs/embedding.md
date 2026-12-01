@@ -521,8 +521,8 @@ already taken another sender's message could be stopped before it answers.
 
 `interrupt(log, inbox, {cancelBackground: true})` also cancels the agents'
 [background calls](/agents/#background-calls) on the inbox, in the same record
-(`cancel_background`), and lists them in `cancelled`. A call one of their replies is still moving
-then is cancelled as it moves. When the interrupt alone would append nothing (the agent waits at its
+(`cancel_background`), and lists them in `cancelled`. A call the reply of an agent it cuts is still
+moving then is cancelled as it moves; one another agent's reply moves isn't. When the interrupt alone would append nothing (the agent waits at its
 take, or is already stopping), one `background_cancelled` cancels them instead, if one is open or an
 agent reading the inbox is still running. When `seen` finds the turn over and cuts no one, it still
 cancels the open calls, as `cancelBackground` does, but none the next turn's reply moves.
