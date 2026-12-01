@@ -208,6 +208,7 @@ import {
   DeliveryRefused,
   inboxHoldsMessages,
   PreparedTransition,
+  prepareBackgroundCancelled,
   prepareRunResumed,
   prepareRunStarted,
   requireWorkerCount,
@@ -5279,11 +5280,27 @@ async function driveSegment(
   parts.hold?.live(engine);
   try {
     events.push(...(await running));
+  } catch (error) {
+    if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, error);
+    throw error;
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
     parts.background?.owner.sawState(state.background, state.waits);
   }
   return events;
+}
+
+/**
+ * Record, after a host stop and while the segment still holds the log, that it ended the run's open
+ * background calls: one `background_cancelled{why: stop}`. A refused append is noted on `error`.
+ */
+function stopBackground(state: RunState, appender: RunLog, error: unknown): void {
+  try {
+    const prepared = prepareBackgroundCancelled(state, { inbox: null, handles: null, why: "stop" });
+    if (prepared !== null) commitPrepared(appender, state, prepared);
+  } catch (refusal) {
+    noteCleanup(error, refusal, "recording the end of its background calls also raised");
+  }
 }
 
 /**
