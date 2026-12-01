@@ -86,7 +86,7 @@ expect:
       [pool_commit, loop#0/heard, {closed: false, events: [16], inbox: m}],
       [node_succeeded, loop#0/heard, {commit: 18}],
       [node_started, loop#0/chat],
-      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 08234a09c2c8ed33f179573fb33084b3ecc4dc048ab2ab609d53f3d22f528412, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: d0b38e08adbea8a63c4f7206bf75cc7b179aeafa2c0ff025e2c6233a03afce50, response_id: null, usage: null}}],
       [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
       [
           pool_commit,
@@ -113,7 +113,7 @@ expect:
             }
         ],
       [node_step, loop#0/chat, {n: 3, step: {from: [23], inbox: m, kind: steer}}],
-      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: half way, type: text}], role: assistant}, purpose: chat, request_sha256: fd635891dda46dd96131e5b010e8808487dd5b55995ed628addf358f25f0e601, response_id: null, usage: null}}],
+      [node_step, loop#0/chat, {n: 4, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: half way, type: text}], role: assistant}, purpose: chat, request_sha256: fc59397c8450066e5a99d068ed0c253f0e07dfb8832c9e5c9965e69de3352d7f, response_id: null, usage: null}}],
       [pool_commit, loop#0/chat, {value: half way}],
       [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [21, 22, 24, 25]}],
       [node_succeeded, loop#0/chat, {commit: 26, messages: 27}],
@@ -156,7 +156,7 @@ expect:
       [pool_commit, loop#1/heard, {closed: false, events: [40], inbox: m}],
       [node_succeeded, loop#1/heard, {commit: 42}],
       [node_started, loop#1/chat],
-      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: built, type: text}], role: assistant}, purpose: chat, request_sha256: 60e33af713b450c45808d5baac3f6cf1c84883791530ba5191a418c1bc7c41e7, response_id: null, usage: null}}],
+      [node_step, loop#1/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: built, type: text}], role: assistant}, purpose: chat, request_sha256: a7fbd9df9781be10560daec7691061a5684b3bdc3a4483ee479c9e99bf9ac3e4, response_id: null, usage: null}}],
       [pool_commit, loop#1/chat, {value: built}],
       [pool_commit, loop#1/chat, {key: loop#1/chat.new_messages, steps: [45]}],
       [node_succeeded, loop#1/chat, {commit: 46, messages: 47}],

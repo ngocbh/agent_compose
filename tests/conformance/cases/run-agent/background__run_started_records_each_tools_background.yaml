@@ -99,7 +99,7 @@ expect:
             type: tool_call
           role: assistant
         purpose: chat
-        request_sha256: 3a52bba7471ce312a5c868f9e985da490488fe6ed294d7cf243bc422cd9f17e6
+        request_sha256: 1c322c2598e938e54eceb538d5747221682b93ddd597a25c2e701bc8417e6252
         response_id: null
         usage: null
   - - node_step
@@ -119,7 +119,7 @@ expect:
           - {text: done, type: text}
           role: assistant
         purpose: chat
-        request_sha256: bf12dfe9ff0b6f774be6642477b9fef6dc1df0dde6dfab0d1194089046002b7e
+        request_sha256: 563c5af01066dd94ed060b9095472d69babdc9fe358bf82b860cd05d0321c54e
         response_id: null
         usage: null
   - - pool_commit
