@@ -513,6 +513,7 @@ test("the engine gives its background capability to steer-inbox readers only", a
     openAt: () => [],
     labels: { people: ["the user"], reserved: {} },
     holdsMessages: () => true,
+    cancelledSince: () => false,
     claimLabel: (stem) => ({ label: `${stem} 1`, committed: () => {}, drop: () => {} }),
     adopt: () => {},
     note: async () => ({ sent: true }),

@@ -22,7 +22,7 @@ import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
-import { backgroundEnd, type YieldInfo } from "../../src/tools/background.ts";
+import { type BackgroundCancelled, backgroundEnd, type YieldInfo } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
 import type { GatedCall } from "../../src/tools/gate.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
@@ -340,7 +340,7 @@ test("a steer that lands just after the call ended in its window moves nothing: 
   const steer = new AbortController();
   const writes: string[] = [];
   let done: Promise<unknown> = Promise.resolve();
-  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
+  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000 }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", replySeq: 1, startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
   const ports = {
     background: fakeBackground(),
     scheduler: virtualScheduler(0),
@@ -516,6 +516,31 @@ test("an interrupt during the grace of a call the window is moving keeps its rea
   expect(output).toEqual(new Interrupted(INTERRUPTED_AT));
   expect(yieldOf(steps, "c1")).toMatchObject({ moved: "window" });
   expect(steps.map((step) => step["kind"])).toEqual(["model_call", "tool_result", "interrupted"]);
+});
+
+test("a call moved after an interrupt-cancel that follows its reply is cancelled at its yield, whatever moved it", async () => {
+  // Reply 1 calls build `a` (wait 5) and `b` (wait 0, whose hook answers after 1 s). An interrupt
+  // that cancels background calls lands at 0.4 s, while `b` moves and `a` is in its window.
+  const scheduler = virtualScheduler(0);
+  const cancels = new Map<string, number>();
+  void scheduler.sleep(400).then(() => cancels.set("m", INTERRUPTED_AT)); // the record, before the interrupt reaches the agent
+  const inbox = steerInbox([{ at: 400, interrupt: true }], scheduler);
+  const onYield = (args: Record<string, unknown>) => (args["name"] === "b" ? scheduler.sleep(1_000).then(() => ({ text: "half" })) : {});
+  const build = slowTool({ wait: 5, onYield }, { name: { type: "string" } }, { safe: true });
+  const background = fakeBackground({ cancels });
+  const model = new ScriptedModel([callReply(["build", { name: "a" }, "c1"], ["build", { name: "b", wait: 0 }, "c2"])], CONFIG);
+  const { output, steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool }, background, steerInbox: inbox, scheduler }));
+  expect(output).toEqual(new Interrupted(INTERRUPTED_AT));
+  expect(yieldOf(steps, "c1")).toMatchObject({ moved: "interrupt", cancelled: true, label: "build 1" });
+  expect(yieldOf(steps, "c2")).toMatchObject({ moved: "at_once", cancelled: true }); // moved before the press, cancelled all the same
+  expect([resultText(steps, "c1"), resultText(steps, "c2")]).toEqual(["Cancelled by the interrupt after 0 s.", "Cancelled by the interrupt after 1 s."]);
+  expect(build.calls.map((call) => (call.ctx.signal.reason as BackgroundCancelled).why)).toEqual(["interrupt", "interrupt"]);
+  expect([background.adopted, background.claims()]).toEqual([[], []]);
+  // A press before the reply cancels nothing it moves.
+  const later = fakeBackground({ cancels: new Map([["m", 0]]) });
+  const { steps: kept } = await runAgentWith(agentContext({ model: oneCall("build"), tools: { build: slowTool({ wait: 0 }).tool }, background: later }));
+  expect(yieldOf(kept, "c1")).toMatchObject({ cancelled: false });
+  expect(later.adopted).toHaveLength(1);
 });
 
 test("a call in background mode that rejects with an abort as it moves fails: no interrupt reached its tool", async () => {

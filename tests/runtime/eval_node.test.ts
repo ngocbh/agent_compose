@@ -551,6 +551,7 @@ describe("the background capability", () => {
       openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,
+      cancelledSince: () => false,
       claimLabel: (stem) => (calls.push(`claim ${stem}`), refuse(), { label: `${stem} 1`, committed: () => {}, drop: () => {} }),
       adopt: (call) => void (calls.push(`adopt ${call.handle}`), refuse()),
       note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),

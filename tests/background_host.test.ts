@@ -29,7 +29,15 @@ import {
   send,
   withdraw,
 } from "../src/run.ts";
-import { BackgroundSettledRecord, InboxWithdrawnRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import {
+  BackgroundCancelledRecord,
+  BackgroundSettledRecord,
+  InboxWithdrawnRecord,
+  InterruptedRecord,
+  NodeStepRecord,
+  readRunLog,
+  type RunLog,
+} from "../src/runtime/log.ts";
 import { DeliveryRefused } from "../src/runtime/state.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
 import { tool } from "../src/tools/function_tools.ts";
@@ -336,6 +344,69 @@ test("cancelBackground cancels one, some, or all of the inbox's calls, and the o
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
   expect(backgroundOfLog(log).map((call) => [call.outcome, call.delivered])).toEqual([["cancelled", "none"], ["cancelled", "none"]]);
+});
+
+/**
+ * Run the chat loop with `build` on a fresh log and send "go", all under an append hook that
+ * refuses every append once the log holds an interrupt that cancels background calls. Once `build`
+ * has started, interrupt with `cancelBackground`: that record lands, the yield after it is refused,
+ * and the run raises. Returns the cut log and what `advance` takes.
+ */
+async function cutRightAfterInterruptCancel(build: ReturnType<typeof slowTool>) {
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  const cut = () => {
+    if (readRunLog(log).some(({ record }) => record instanceof InterruptedRecord && record.cancelBackground)) throw new Error("cut");
+  };
+  await withAppendHook(cut, async () => {
+    await runFlow(flow, {}, { ...opts, log });
+    await send(log, "m", userText("go"), { env });
+    const running = advance({ ...opts, log });
+    await until(() => build.calls.length === 1);
+    await interrupt(log, "m", { env, cancelBackground: true });
+    await expect(running).rejects.toThrow("cut");
+  });
+  return { log, opts };
+}
+
+test("a crash between an interrupt-cancel and the yield of a call it moved: the resend is cancelled at its yield", async () => {
+  const build = slowTool({ wait: 5 }, {}, { resumable: true });
+  const { log, opts } = await cutRightAfterInterruptCancel(build);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ inbox: "m", cancelBackground: true });
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toBeUndefined();
+  await advance({ log, ...opts, models: serving(new ScriptedModel([], CONFIG)) }); // the resume sends build again
+  const resent = build.calls.at(-1)!;
+  expect(resent.ctx.attempt).toBe(2);
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt", cancelled: true });
+  expect((resent.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
+  expect(backgroundOfLog(log).map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
+  build.finish("late");
+  build.finish("late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]); // nothing was adopted
+});
+
+test("a cancel press while an earlier interrupt's move is still committing cancels it at its yield, though no call is open yet", async () => {
+  const hold = Promise.withResolvers<void>();
+  const build = slowTool({ wait: 5, onYield: () => hold.promise.then(() => ({})) });
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, log, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  await runFlow(flow, {}, opts);
+  await send(log, "m", userText("go"), { env });
+  const running = advance(opts);
+  await until(() => build.calls.length === 1);
+  await interrupt(log, "m", { env }); // moves the call, whose hook holds its yield
+  const press = await interrupt(log, "m", { env, cancelBackground: true }); // the agent is already stopping
+  expect(readRunLog(log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "interrupt" }));
+  expect(press.cancelled).toEqual([]);
+  hold.resolve();
+  expect((await running).status).toBe("waiting");
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ moved: "interrupt", cancelled: true });
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
 });
 
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {

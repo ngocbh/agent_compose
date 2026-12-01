@@ -2022,7 +2022,8 @@ function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, gr
   };
   const inbox = ctx.steerInbox!.inbox;
   const signals = { steered: steered.signal, interrupted: interrupted.signal };
-  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, startedAt, ...signals };
+  const replySeq = ctx.steps!.seqOf(turn.n);
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, replySeq, startedAt, ...signals };
   return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 

@@ -140,7 +140,7 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { type BackgroundDelivery, type BackgroundOutcome, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
+import { type BackgroundDelivery, type BackgroundOutcome, cancelledSince, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
 import {
   BackgroundOwners,
   type DeliverResult,
@@ -638,6 +638,7 @@ function segmentBackground(
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
+    cancelledSince: (inbox, seq) => cancelledSince(state.background, inbox, seq),
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
