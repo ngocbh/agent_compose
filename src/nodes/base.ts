@@ -678,6 +678,11 @@ export interface BackgroundCallFacts extends BackgroundCallView, ListedBackgroun
   readonly outcome: "done" | "failed" | "cancelled" | "timed_out" | "lost" | null;
   /** How its end reached its agent, or why it didn't; `null` while open. */
   readonly delivered: "note" | "shown" | "held" | "refused" | "withdrawn" | "none" | null;
+  /**
+   * For a call `here`: whether a claim may take it (`free`), another call's claim holds it
+   * (`claimed`), or its end came (`ended`); `null` for any other.
+   */
+  readonly claim: "free" | "claimed" | "ended" | null;
 }
 
 /** How an adopted call ended, in the text the agent rendered for it, or its owner's when its time limit stopped it. */
@@ -739,6 +744,11 @@ export interface NodeBackground {
   owner(): string;
   /** The run's background calls on `inbox`, open and settled, in yield order, from the records and this process. */
   calls(inbox: string): readonly BackgroundCallFacts[];
+  /**
+   * The whole result of the settled call `handle`, read from the log at the record that settled
+   * it: its end's, or the output of the call whose result showed it; `null` for none.
+   */
+  result(handle: string): string | null;
   /** The run's background calls on `inbox` that were open just before the record at `seq`. */
   openAt(inbox: string, seq: number): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */
@@ -768,6 +778,11 @@ export interface NodeBackground {
   claim(inbox: string, handle: string, claimer: string): Promise<ClaimedEnd>;
   /** Call `claimer` settled, its result showing the ends of `shown`: its other claims lapse, and their ends go as notes. */
   lapse(claimer: string, shown: readonly string[]): void;
+  /**
+   * Cancel call `handle` of `inbox` for the model of agent `node`: one `background_cancelled` settles
+   * it, and the process that runs it aborts it. Resolve whether it was open to cancel.
+   */
+  cancel(inbox: string, handle: string, node: string): Promise<boolean>;
 }
 
 /**

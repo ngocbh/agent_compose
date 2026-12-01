@@ -3,13 +3,14 @@
  * the model's turn moves on, the form a run records, the `wait` argument yian gives the model, the
  * two texts a tool may end with, and the reasons a moved call's signal aborts with.
  *
- * Knows about: `tools/context`, `tools/function_tools` (the tool's type), labels, defaults, typesys
- * and diagnostics.
+ * Knows about: `tools/context`, `tools/function_tools` (the tool's type), `llm/messages` (the
+ * built-ins' specs), labels, defaults, typesys and diagnostics.
  */
 
 import type { Defaults } from "../defaults.ts";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
 import { labelRefusal, labelsAlike } from "../labels.ts";
+import { ToolSpec } from "../llm/messages.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
@@ -24,6 +25,40 @@ export const BACKGROUND_WAIT = "background_wait";
 export const BACKGROUND_CANCEL = "background_cancel";
 /** The background built-ins' names, which no host tool may take, whatever an agent sets. */
 export const BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set([BACKGROUND_LIST, BACKGROUND_WAIT, BACKGROUND_CANCEL]);
+
+/**
+ * Return the specs of the background built-ins an agent with `background_tools: true` is granted,
+ * after its tools: `background_list`, `background_wait`, whose `seconds` go up to `maxWaitS`, and
+ * `background_cancel`.
+ */
+export function builtinSpecs(maxWaitS: number): ToolSpec[] {
+  const handle = { type: "string", description: "A call's handle, as its \"still running\" result names it." };
+  return [
+    new ToolSpec({
+      name: BACKGROUND_LIST,
+      description:
+        "List your background calls still running: each one's handle, tool, label, how long it has run, its latest output, and whether it runs here or in another process.",
+      parameters: { type: "object", properties: {} },
+    }),
+    new ToolSpec({
+      name: BACKGROUND_WAIT,
+      description:
+        "Wait for one of your background calls to end and read its result, or a call that has ended to read all of it. It returns early when a new message comes. A call whose end it returns gets no note.",
+      parameters: {
+        type: "object",
+        properties: {
+          handles: { type: "array", items: handle, description: "The calls to wait on; all of your calls still running by default." },
+          seconds: { type: "number", minimum: 0, maximum: maxWaitS, description: `The most seconds to wait (default and at most ${maxWaitS}).` },
+        },
+      },
+    }),
+    new ToolSpec({
+      name: BACKGROUND_CANCEL,
+      description: "Stop one of your background calls.",
+      parameters: { type: "object", properties: { handle }, required: ["handle"] },
+    }),
+  ];
+}
 
 /** What a tool's `onYield` hook gives when its call moves to the background. */
 export interface YieldInfo {

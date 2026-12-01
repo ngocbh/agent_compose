@@ -139,7 +139,14 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { type BackgroundDelivery, type BackgroundOutcome, cancelledSince, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
+import {
+  type BackgroundCall,
+  type BackgroundDelivery,
+  type BackgroundOutcome,
+  cancelledSince,
+  openOnInbox,
+  openOnInboxAt,
+} from "./runtime/background.ts";
 import {
   BackgroundOwners,
   type DeliverResult,
@@ -154,6 +161,7 @@ import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } fro
 import { bindStarted } from "./runtime/eval_node.ts";
 import {
   BackgroundCancelledRecord,
+  BackgroundSettledRecord,
   decodeRecord,
   encodeRecord,
   isRunLogLocked,
@@ -172,6 +180,7 @@ import {
   NodeWokenRecord,
   PoolCommitRecord,
   readRunLog,
+  runRecordAt,
   type RecordedSkill,
   type RecordedTool,
   type RecordEnvelope,
@@ -219,7 +228,7 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
-import { type BackgroundLabels, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
+import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
@@ -634,9 +643,11 @@ function segmentBackground(
         const { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered } = call;
         // A call adopted here runs here, or its end is given or sent here.
         const adopted = owner.adopted(handle);
-        const here = { here: adopted !== null, progress: adopted?.progress() ?? null, held: adopted !== null && owner.held() };
-        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...here };
+        const here = adopted !== null;
+        const live = { here, progress: adopted?.progress() ?? null, held: here && owner.held(), claim: owner.claimState(handle) };
+        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...live };
       }),
+    result: (handle) => settledResult(key, state.background.calls.get(handle)),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
     holdsMessages: (inbox) => {
@@ -651,8 +662,26 @@ function segmentBackground(
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
     claim: (inbox, handle, claimer) => owner.claim(inbox, handle, claimer),
     lapse: (claimer, shown) => owner.lapse(claimer, shown),
+    cancel: async (inbox, handle, node) => {
+      const by: Author = { kind: "agent", name: staticPathOf(node), run: runId, node };
+      const op: DeliveryOp = { kind: "background_cancel", inbox, handles: [handle], why: "model" };
+      return (await deliverTo(key, op, { ...delivery, by })).record !== null;
+    },
   };
   return { capability, owner };
+}
+
+/**
+ * Return the whole result of the settled background call `call`, read from the log at `log` at the
+ * record that settled it, as the run keeps no copy: its end note's or its `background_settled`'s, or
+ * the output of the claimer's result that showed it; `null` for none, or for a call not settled.
+ */
+function settledResult(log: string, call: BackgroundCall | undefined): string | null {
+  if (call?.settledAt == null) return null;
+  const record = runRecordAt(log, call.settledAt)?.envelope.record;
+  if (record instanceof BackgroundSettledRecord) return record.result;
+  if (record instanceof PoolCommitRecord) return record.background !== null && "result" in record.background ? record.background.result : null;
+  return record instanceof NodeStepRecord && call.delivered === "shown" ? String(record.step["output"]) : null;
 }
 
 /**
@@ -4222,7 +4251,8 @@ function recordedGrants(
       const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
       return new ToolSpec({ name, description, parameters: shown });
     };
-    return requestToolSpecs(granted, specOf, loadSkill);
+    const builtins = backgroundTools ? builtinSpecs(state.runDefaults.backgroundMaxWaitSeconds) : [];
+    return requestToolSpecs(granted, specOf, loadSkill, builtins);
   };
   const modules = state.recordedToolModules;
   const moduleSpecs = (refs: readonly ToolModuleRef[]) =>

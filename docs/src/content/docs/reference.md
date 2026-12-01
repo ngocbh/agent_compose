@@ -314,8 +314,9 @@ its release sends it again, keyed `background:<handle>:end:again:<seq>` and hold
 withdraw by any other `by` that takes the send of a call's end leaves it `delivered: withdrawn`.
 
 `background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
-one record. `why` is `host` (`cancelBackground`), `interrupt` (an interrupt that cancels, when it
-appends no `interrupted`) or `stop` (a host stop, whose record names every open call and no inbox).
+one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`),
+`interrupt` (an interrupt that cancels, when it appends no `interrupted`) or `stop` (a host stop,
+whose record names every open call and no inbox).
 An `interrupted` record with `cancel_background: true` settles every open call of its inbox
 `cancelled`. A yield whose inbox has such an interrupt recorded after its reply's `model_call`
 holds `cancelled: true`: it opens and settles the call at once.

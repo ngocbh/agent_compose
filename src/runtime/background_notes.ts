@@ -46,7 +46,8 @@ export interface EndNote {
  * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
  * `limits.noteChars` characters (code points), then further until the message fits
  * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
- * `maxEventBytes`. A cut text ends with where it was cut. A lone surrogate in the text or the
+ * `maxEventBytes`. A cut text ends with where it was cut, and a cut of the agent's text says that
+ * `background_wait` with the call's handle returns all of it. A lone surrogate in the text or the
  * result is replaced by U+FFFD.
  */
 export function endNote(
@@ -57,7 +58,7 @@ export function endNote(
   const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
   const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
   const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
-  const text = noteText(head, end.text, limits, message);
+  const text = noteText(head, end.text, limits, message, "; background_wait with its handle returns all of it");
   // A lone surrogate can't be written to the log, so it reads as U+FFFD.
   const result = fitted(end.result.toWellFormed(), Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
   return { text, message: message(text), result };
@@ -84,37 +85,38 @@ export function runningNote(call: Pick<AdoptedCall, "label" | "handle" | "tool">
 /**
  * Return `head`, then `said` cut at `limits.noteChars` characters (code points) and further until
  * `message` of the text fits `limits.maxEventBytes`; a head that alone is over it is cut too. A cut
- * text ends with where it was cut. A lone surrogate in `said` is replaced by U+FFFD.
+ * text ends with where it was cut, and a cut of `said` with `more`. A lone surrogate in `said` is
+ * replaced by U+FFFD.
  */
-function noteText(head: string, said: string, limits: Cut, message: (text: string) => unknown): string {
+function noteText(head: string, said: string, limits: Cut, message: (text: string) => unknown, more = ""): string {
   const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
   // A lone surrogate can't be written to the log, so it reads as U+FFFD.
   const whole = said.toWellFormed();
-  const body = fitted(whole, limits.noteChars, (cut) => fits(head + cut));
+  const body = fitted(whole, limits.noteChars, (cut) => fits(head + cut), more);
   return fits(head + body) ? head + body : fitted(head + whole, Number.POSITIVE_INFINITY, fits);
 }
 
-/** `text` cut after its first `chars` characters (code points), with a line saying so. */
-function cutAt(text: string, chars: number): string {
+/** `text` cut after its first `chars` characters (code points), with a line saying so, then `more`. */
+function cutAt(text: string, chars: number, more: string): string {
   let index = 0;
   for (let count = 0; count < chars; count++) index += text.codePointAt(index)! > 0xffff ? 2 : 1;
-  return `${text.slice(0, index)}\n… cut at ${chars} characters`;
+  return `${text.slice(0, index)}\n… cut at ${chars} characters${more}`;
 }
 
 /**
  * Return `text` when it has at most `most` characters and `fits` holds for it; else the longest
- * `cutAt(text, k)`, `k` at most `most` and under its length, that fits, or `cutAt(text, 0)` when
- * none does.
+ * `cutAt(text, k, more)`, `k` at most `most` and under its length, that fits, or `cutAt(text, 0,
+ * more)` when none does.
  */
-function fitted(text: string, most: number, fits: (text: string) => boolean): string {
+function fitted(text: string, most: number, fits: (text: string) => boolean, more = ""): string {
   const chars = codePointCount(text);
   if ((chars <= most && fits(text)) || chars === 0) return text;
   // A cut of more characters is never shorter, so the cuts that fit are the first ones.
   let [low, high] = [0, Math.min(most, chars - 1)];
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (fits(cutAt(text, mid))) low = mid;
+    if (fits(cutAt(text, mid, more))) low = mid;
     else high = mid - 1;
   }
-  return cutAt(text, low);
+  return cutAt(text, low, more);
 }

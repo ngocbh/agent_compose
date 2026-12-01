@@ -75,7 +75,7 @@ import {
 import { realScheduler, warn } from "../../platform.ts";
 import { type Skill, SkillError } from "../../skills/catalog.ts";
 import { invokeLoadSkill, LOAD_SKILL, loadSkillTool } from "../../skills/tool.ts";
-import { readWait } from "../../tools/background.ts";
+import { BACKGROUND_LIST, BACKGROUND_TOOL_NAMES, readWait } from "../../tools/background.ts";
 import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context.ts";
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
@@ -120,7 +120,9 @@ import {
   capRefusal,
   link,
   Moved,
+  runBuiltin,
   shownBackground,
+  shownBuiltins,
   shownParameters,
   type WindowPlan,
   windowed,
@@ -280,13 +282,13 @@ export async function runAgent(ctx: AgentRunContext): Promise<Output | Pending |
     const { name, description } = tool;
     return new ToolSpec({ name, description, parameters: shownParameters(ctx, tool) });
   };
-  const bound = requestToolSpecs(granted, specOf, skills.size > 0 ? loadSkillTool() : null)!;
-  // A tool built by an older copy of yian has no `resumable` field, and isn't resumable.
-  const resumable = new Set(
-    granted
-      .filter((each) => toolset.resolve([{ group: each.group, name: each.tool }])[0]!.resumable === true)
-      .map((each) => each.visible),
-  );
+  const bound = requestToolSpecs(granted, specOf, skills.size > 0 ? loadSkillTool() : null, shownBuiltins(ctx))!;
+  // A tool built by an older copy of yian has no `resumable` field, and isn't resumable. The
+  // background built-ins are: a cut call of one is sent again.
+  const resumable = new Set([
+    ...granted.filter((each) => toolset.resolve([{ group: each.group, name: each.tool }])[0]!.resumable === true).map((each) => each.visible),
+    ...(ctx.backgroundTools === true ? BACKGROUND_TOOL_NAMES : []),
+  ]);
   const backgrounds = new Set(
     granted
       .filter((each) => shownBackground(ctx, toolset.resolve([{ group: each.group, name: each.tool }])[0]!) !== null)
@@ -1322,6 +1324,7 @@ async function planCall(
     const gate = { source: null, target: null, attempt: 1, interrupted: new AbortController(), steered: new AbortController() };
     return { planned: { ...planned, ...gate, invoke }, safe: true };
   }
+  if (ctx.backgroundTools === true && BACKGROUND_TOOL_NAMES.has(call.name)) return builtinCall(turn, call, index);
   const grant = turn.granted.find((each) => each.visible === call.name);
   // The model sees the granted tools in the request, so the name is all it needs.
   if (grant === undefined) return refused(call, index, new ReportedToolError(unavailableText(call.name)), true);
@@ -1417,6 +1420,20 @@ async function planCall(
   const gate = { source, target, attempt };
   const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
   return { planned: { ...planned, claims: backgroundCalls }, safe: toolset.isConcurrencySafe(checked) };
+}
+
+/**
+ * Plan a call of a background built-in (`runBuiltin`): never asked about, as `load_skill` isn't,
+ * and sent again after a cut. `background_list` may run beside other calls; the other two run alone.
+ */
+function builtinCall(turn: ToolTurn, call: ToolCallPart, index: number): CallCheck {
+  const [interrupted, steered] = [new AbortController(), new AbortController()];
+  const claims = backgroundCallsOf(turn.ctx, agentCallId(turn, index) ?? `${turn.ctx.nodeId}/${turn.n}/${index}`);
+  const invoke = (signal: AbortSignal) =>
+    runBuiltin(turn.ctx, call.name, call.arguments!, { claims, signal, steered: steered.signal, interrupted: interrupted.signal });
+  const planned = { call, index, callId: undefined, deadline: null, resumable: true, refused: false, window: null, claims };
+  const gate = { source: null, target: null, attempt: 1, interrupted, steered };
+  return { planned: { ...planned, ...gate, invoke }, safe: call.name === BACKGROUND_LIST };
 }
 
 /**

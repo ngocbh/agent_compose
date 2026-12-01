@@ -351,9 +351,16 @@ describe("checkCase", () => {
       "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: 1}]}]}",
       "{parameters: {}, background: {}, results: [{return: 1, ends: waiting, notes: [{text: a, quiet: 1}]}]}",
     ].map((stub) => [`${RUN}host: {tools: {t: ${stub}}}`, "`host.tools.t.results[0].notes` is a list of `{text, quiet?}`, for an entry that `ends: waiting`"]),
-    ...["{parameters: {}, results: [{return: 1, ends: never}]}", "{parameters: {}, background: {}, results: [{return: 1, ends: later}]}"].map(
-      (stub) => [`${RUN}host: {tools: {t: ${stub}}}`, "`host.tools.t.results[0].ends` is `waiting` or `never`, for a stub that declares `background`"],
-    ),
+    ...[
+      "{parameters: {}, results: [{return: 1, ends: never}]}",
+      "{parameters: {}, background: {}, results: [{return: 1, ends: later}]}",
+      "{parameters: {}, background: {}, results: [{return: 1, ends: {after: -1}}]}",
+      "{parameters: {}, results: [{return: 1, ends: {after: 1}}]}",
+    ].map((stub) => [
+      `${RUN}host: {tools: {t: ${stub}}}`,
+      "`host.tools.t.results[0].ends` is `waiting`, `never` or `{after: <seconds>}`, for a stub that declares `background`",
+    ]),
+    [`${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: {at: 1}}]}}}`, "unknown key `host.tools.t.results[0].ends.at`"],
     [
       `${RUN}host: {tools: {t: {parameters: {}, background: {}, results: [{return: 1, ends: never, notes: [{text: a}]}]}}}`,
       "`host.tools.t.results[0].notes` is a list of `{text, quiet?}`, for an entry that `ends: waiting`",

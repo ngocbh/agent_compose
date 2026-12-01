@@ -579,9 +579,24 @@ output: ${turns.output.said}
   came, and the reply's earlier calls that moved or are still in their window. So agents sharing
   an inbox see each other's calls only once they move, and a held call doesn't count until its
   release. Past the cap a call is refused before
-  [`beforeToolCall`](/embedding/#gate-tool-calls) is asked, and the model reads `At most 8
-  background calls may be open at once; wait for a note saying one ended before you start
-  another.` A call the host released after a hold isn't refused again.
+  [`beforeToolCall`](/embedding/#gate-tool-calls) is asked, and the model reads `8 background
+  calls are open: wait on one with background_wait, or stop one with background_cancel.` A call
+  the host released after a hold isn't refused again.
+- The agent is also granted three **built-ins**, after its tools and never asked about by
+  `beforeToolCall`. Each acts on the calls of its run and steer inbox, so on the calls its earlier
+  turns made too. The model gets no reminder of its calls each turn; it asks.
+  - `background_list` lists the calls still running: ``- build 1 (handle `…`), build, running
+    12 s, here, last output: 40%``, or `in another process`. It may run beside other calls.
+  - `background_wait(handles?, seconds?)` waits on the calls named, by default all of them, and
+    returns at the first end, which its result shows in full in place of the end note, at a new
+    message, or after `seconds` (at most and by default `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, 120).
+    Named calls that have ended return their whole results at once, read from the log, with the
+    others still running listed. A call it can't wait on, as one that runs in another process or
+    that another agent's wait waits on, is named with why, and the wait still waits: its note
+    comes as a new message. One a cancel ends while it waits reads that it was cancelled. An
+    interrupt ends it as it ends any call.
+  - `background_cancel(handle)` cancels the call: `Cancelled build 1.`, or how it ended when it
+    already had.
 
 A call of such a tool, a released one included, runs in a **window** of its `wait` (5 s unless
 the tool or `YIAN_BACKGROUND_WAIT_SECONDS` says otherwise). A call that ends in it is an ordinary
@@ -605,10 +620,10 @@ background**:
   after the move, and the end note says the call `failed`.
 - When the call ends, its **end note** reaches the agent's steer inbox: a message signed by the
   label, such as `build 1 (handle …) ended after 40 s: done.` and then the result, cut at
-  `YIAN_BACKGROUND_NOTE_CHARS` characters. It steers the agent if it is running. Else it waits in
-  the inbox until the host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls
-  `advance` does; then the loop's take reads it and starts a turn, an ordinary one, held to the
-  agent's caps.
+  `YIAN_BACKGROUND_NOTE_CHARS` characters (the cut says `background_wait` with the call's handle
+  returns all of it). It steers the agent if it is running. Else it waits in the inbox until the
+  host moves the run, as an [`onNote`](/embedding/#runflow-options) that calls `advance` does;
+  then the loop's take reads it and starts a turn, an ordinary one, held to the agent's caps.
 - While it runs in the background, a call may send **notes** with
   [`ctx.background.note()`](/embedding/#tools-and-skills), at most `YIAN_BACKGROUND_MAX_NOTES` (20).
   A loud one, `build 1 (handle …) is still running.` and then the text, reaches the agent as the
@@ -644,8 +659,8 @@ background**:
   another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
   and it counts toward the cap. So does a call whose end note can't be sent at all (a disk error,
   say), which is only warned of. A note a [hold](/embedding/#hold-background-notes) withheld stays
-  owed, and no later process sends it. `cancelBackground` settles the calls a process left open,
-  and a cancelled call's owed notes are never sent.
+  owed, and no later process sends it. `cancelBackground`, or the model's `background_cancel`,
+  settles the calls a process left open, and a cancelled call's owed notes are never sent.
 
 ## Skills
 

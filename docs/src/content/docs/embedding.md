@@ -533,7 +533,8 @@ calls: one `background_cancelled` records it before the run lets go of its log.
 
 Pass `beforeToolCall` to `runFlow` and `advance` to check, before it runs, every tool call an
 agent's model makes, in any flow of the run: a permission check, for example. It never sees
-`ask_user`, `load_skill`, a call refused before its tool (see [Agents](/agents/#tools)), or the
+`ask_user`, `load_skill`, the background built-ins (`background_list`, `background_wait`,
+`background_cancel`), a call refused before its tool (see [Agents](/agents/#tools)), or the
 calls TOOL, `call`, `map` and `loop` nodes make themselves.
 
 ```ts check=fragment
@@ -998,7 +999,7 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
   never the call. Once moved, its
   `ctx.signal` is its own, aborted with a `BackgroundCancelled` when this process sees a record
-  cancel it (`why`: `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
+  cancel it (`why`: `model`, `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
   limit; a cancel or a run's end made by another process stops it when this process next advances
   the run. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two

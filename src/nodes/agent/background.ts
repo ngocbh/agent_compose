@@ -6,31 +6,38 @@
  * running when the window ends, or when a steer or an interrupt lands, moves to the background:
  * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
  * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
- * for the end note. Any call of such an agent lists its background calls and claims their ends
- * (`ctx.backgroundCalls`).
+ * for the end note. The model's built-ins list, wait on and cancel the agent's calls, and any
+ * call of such an agent lists them and claims their ends (`ctx.backgroundCalls`).
  *
- * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
- * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
+ * Knows about: defaults, platform (`Scheduler`, `warn`), llm (`ToolSpec`), tools (background,
+ * context, errors, function tools), typesys, nodes/base, and the peer AGENT modules context,
+ * flow_tools, live and results.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { current } from "../../defaults.ts";
-import { type Scheduler, warn } from "../../platform.ts";
+import { realScheduler, type Scheduler, warn } from "../../platform.ts";
+import type { ToolSpec } from "../../llm/messages.ts";
 import {
+  BACKGROUND_CANCEL,
+  BACKGROUND_LIST,
+  BACKGROUND_WAIT,
   BackgroundCancelled,
+  builtinSpecs,
   isBackgroundEnd,
   type RecordedBackground,
   recordedBackground,
   waitSpec,
   type YieldInfo,
 } from "../../tools/background.ts";
-import { type BackgroundCallsContext, type BackgroundContext, isPending } from "../../tools/context.ts";
+import { type BackgroundCallsContext, type BackgroundClaim, type BackgroundContext, isPending } from "../../tools/context.ts";
+import { ReportedToolError } from "../../tools/errors.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
-import type { BackgroundMove, CallEnd, ClaimedEnd, LabelClaim, NodeBackground, ShownEnd } from "../base.ts";
+import type { BackgroundCallFacts, BackgroundMove, CallEnd, ClaimedEnd, LabelClaim, NodeBackground, ShownEnd } from "../base.ts";
 import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
@@ -44,10 +51,171 @@ export function shownBackground(ctx: AgentRunContext, tool: FunctionTool): Recor
   return ctx.backgroundTools === true ? recordedBackground(tool, current()) : null;
 }
 
+/** Return the background built-ins' specs the agent is granted: all three under `background_tools: true`, else none. */
+export function shownBuiltins(ctx: AgentRunContext): ToolSpec[] {
+  return ctx.backgroundTools === true ? builtinSpecs(current().backgroundMaxWaitSeconds) : [];
+}
+
 /** Return the parameters the model sees for `tool`: its own, with yian's `wait` when `shownBackground` has one. */
 export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
   const recorded = shownBackground(ctx, tool);
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
+}
+
+/** What a background built-in's call runs with. */
+export interface BuiltinPorts {
+  /** The agent's background calls as the call reaches them; `null` without. */
+  readonly claims: CallClaims | null;
+  /** Its group's signal: a stop, or a sibling's failure. */
+  readonly signal: AbortSignal;
+  /** Aborted once the agent's steer inbox holds a steer. */
+  readonly steered: AbortSignal;
+  /** Aborted once the agent takes a host interrupt. */
+  readonly interrupted: AbortSignal;
+}
+
+/**
+ * Run the background built-in `name` (`background_list`, `background_wait` or `background_cancel`)
+ * with the model's `args`, on the agent's own calls: those of its run and steer inbox. Resolve
+ * with the text the model reads.
+ */
+export async function runBuiltin(ctx: AgentRunContext, name: string, args: Record<string, unknown>, ports: BuiltinPorts): Promise<string> {
+  const { background, steerInbox } = ctx;
+  const { claims } = ports;
+  // Without the run's background, a steer inbox or claims, the agent has no background calls.
+  const own = background === undefined || steerInbox === undefined || claims === null ? null : { background, inbox: steerInbox.inbox, claims };
+  const calls = own === null ? [] : own.background.calls(own.inbox);
+  const scheduler = ctx.scheduler ?? realScheduler;
+  if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
+  if (name === BACKGROUND_WAIT) return await waitBuiltin(own, calls, args, scheduler, ports);
+  return await cancelBuiltin(own, calls, args, ctx.nodeId);
+}
+
+/** The agent's background calls as a built-in reaches them: the run's, on its steer inbox, and its call's claims. */
+interface OwnCalls {
+  readonly background: NodeBackground;
+  readonly inbox: string;
+  readonly claims: CallClaims;
+}
+
+/** The call of `calls` whose handle is `handle`, given by the model. @throws ReportedToolError when none is. */
+function yours(calls: readonly BackgroundCallFacts[], handle: string): BackgroundCallFacts {
+  const call = calls.find((each) => each.handle === handle);
+  if (call === undefined) throw new ReportedToolError(`${handle} is not one of your background calls.`);
+  return call;
+}
+
+/** `count` calls, as a sentence's subject: `1 background call is`, `2 background calls are`. */
+const callsAre = (count: number) => `${count} background ${count === 1 ? "call is" : "calls are"}`;
+
+/** Why `background_wait` claims no end of an open call: its end came here, another call waits on it, or another process runs it. */
+const UNCLAIMED = {
+  ended: "has ended; its note will come",
+  claimed: "is still running; another call is waiting on it",
+  elsewhere: "is running in another process; its note will come",
+} as const;
+
+/**
+ * What `background_wait` reads. For calls `args.handles` names that have ended, each one's whole
+ * result, from the log, at once, then each named call still running. Else it claims each call it
+ * may (by default of all the agent's open calls) and returns at the first end, which it shows, at a
+ * steer, or after `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default; with
+ * nothing to claim it waits all the same, since the calls' notes come as steers. It says why it
+ * claims the others. An interrupt or a stop rejects with its abort.
+ *
+ * @throws ReportedToolError for arguments it refuses, or a handle of none of the agent's calls.
+ */
+async function waitBuiltin(
+  own: OwnCalls | null,
+  calls: readonly BackgroundCallFacts[],
+  args: Record<string, unknown>,
+  scheduler: Scheduler,
+  ports: BuiltinPorts,
+): Promise<string> {
+  const most = current().backgroundMaxWaitSeconds;
+  const given = typeof args["seconds"] === "bigint" ? Number(args["seconds"]) : (args["seconds"] ?? most);
+  if (typeof given !== "number" || !(given >= 0)) throw new ReportedToolError("`seconds` must be seconds, 0 or more");
+  const seconds = Math.min(given, most);
+  const listed = args["handles"] ?? null;
+  if (listed !== null && (!Array.isArray(listed) || !listed.every((handle) => typeof handle === "string"))) {
+    throw new ReportedToolError("`handles` must be a list of call handles");
+  }
+  if (listed?.length === 0) throw new ReportedToolError("`handles` must name at least one call");
+  const named = listed === null ? calls.filter((call) => call.state === "open") : [...new Set(listed)].map((handle) => yours(calls, handle));
+  const open = named.filter((call) => call.state === "open");
+  const ended = named.filter((call) => call.state === "settled");
+  if (ended.length > 0) {
+    const texts = ended.map((call) => [`${nameOf(call)} has ended: ${call.outcome}.`, own?.background.result(call.handle) ?? null]);
+    const results = texts.map((parts) => parts.filter((part) => part !== null).join("\n\n"));
+    return [...results, ...open.map((call) => `${nameOf(call)} is still running.`)].join("\n\n");
+  }
+  if (own === null || open.length === 0) return NONE_OPEN;
+  const claims: BackgroundClaim[] = [];
+  const unclaimed: string[] = [];
+  for (const call of open) {
+    if (call.claim === "free") claims.push(own.claims.claim(call.handle));
+    else unclaimed.push(`${nameOf(call)} ${UNCLAIMED[call.claim ?? "elsewhere"]}.`);
+  }
+  const running = open.filter((call) => call.claim !== "ended");
+  const done = new AbortController();
+  /** Resolve once `signal` aborts; never once the wait is done. */
+  const aborted = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true, signal: done.signal })));
+  try {
+    const first = await Promise.race([
+      ...claims.map((claim) => claim.ended.then((end) => ({ claim, end }))),
+      aborted(ports.steered).then(() => "steer" as const),
+      ...[ports.interrupted, ports.signal].map((signal) => aborted(signal).then(() => Promise.reject(signal.reason))),
+      scheduler.sleep(seconds * 1000, done.signal).then(() => "time" as const),
+    ]);
+    if (first === "steer") {
+      const came = running.length === 0 ? "A new message came." : `A new message came; ${callsAre(running.length)} still running.`;
+      return [came, ...unclaimed].join("\n");
+    }
+    if (first === "time") {
+      const still = running.length === 0 ? [] : [`Still running after ${seconds} s: ${running.map((call) => call.label).join(", ")}.`];
+      return [...still, ...unclaimed].join("\n");
+    }
+    // A cancelled call's end can't be shown: the cancel settled it.
+    if (first.end.outcome !== "cancelled") first.claim.show();
+    return first.end.text;
+  } finally {
+    done.abort();
+  }
+}
+
+/**
+ * What `background_cancel` reads: it cancels the agent's call `args.handle` for the model of agent
+ * `node`, or says how the call ended when it had.
+ *
+ * @throws ReportedToolError for a handle that isn't text, or of none of the agent's calls.
+ */
+async function cancelBuiltin(own: OwnCalls | null, calls: readonly BackgroundCallFacts[], args: Record<string, unknown>, node: string): Promise<string> {
+  const { handle } = args;
+  if (typeof handle !== "string") throw new ReportedToolError("`handle` must be a call's handle");
+  const call = yours(calls, handle);
+  // A cancel the run finds settled, whoever settled it first, says how the call ended.
+  if (own !== null && call.state === "open" && (await own.background.cancel(own.inbox, handle, node))) return `Cancelled ${call.label}.`;
+  const now = own?.background.calls(own.inbox).find((each) => each.handle === handle) ?? call;
+  return `${call.label} has already ended: ${now.outcome}.`;
+}
+
+/** What the model reads when none of its background calls is open. */
+const NONE_OPEN = "No background calls are open.";
+
+/** A call as the built-ins name it: its label and handle. */
+const nameOf = (call: BackgroundCallFacts) => `${call.label} (handle \`${call.handle}\`)`;
+
+/** What `background_list` reads: each `open` call, how long it has run by `now`, where it runs, and its last output. */
+function listText(open: readonly BackgroundCallFacts[], now: number): string {
+  if (open.length === 0) return NONE_OPEN;
+  const lines = open.map((call) => {
+    const seconds = Math.max(0, Math.round((now - call.startedAt) / 1000));
+    const output = call.progress === null || call.progress === "" ? "" : `, last output: ${call.progress}`;
+    const where = call.here ? `here${call.held ? " (its note held)" : ""}${output}` : "in another process";
+    return `- ${nameOf(call)}, ${call.tool}, running ${seconds} s, ${where}`;
+  });
+  return `${callsAre(open.length)} open:\n${lines.join("\n")}`;
 }
 
 /** The agent's background calls as one of its calls reaches them, and the ends that call showed. */
@@ -134,13 +302,12 @@ export function windowPlan(
 
 /**
  * Return what the model reads for a call in background mode checked with `open` calls open, which
- * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused; `null` under the cap.
+ * reach `YIAN_BACKGROUND_MAX_OPEN`, so it is refused: it points to the built-ins; `null` under the cap.
  */
 export function capRefusal(open: number): string | null {
   const most = current().backgroundMaxOpen;
   if (open < most) return null;
-  const calls = most === 1 ? "call" : "calls";
-  return `At most ${most} background ${calls} may be open at once; wait for a note saying one ended before you start another.`;
+  return `${callsAre(most)} open: wait on one with ${BACKGROUND_WAIT}, or stop one with ${BACKGROUND_CANCEL}.`;
 }
 
 /**

@@ -1,7 +1,7 @@
 # `build` declares `background: {wait: 3, max_wait: 60}` and its own `wait` argument, which it
 # may not require. Under `background_tools: true` the request shows yian's `wait` in its place: a
-# number from 0 to the tool's `max_wait`, described with the tool's default. The model answers
-# without calling it.
+# number from 0 to the tool's `max_wait`, described with the tool's default. The three background
+# built-ins follow the granted tools. The model answers without calling it.
 kind: run
 flow: |
   id: bg
@@ -56,7 +56,27 @@ host:
                   maximum: 60
                   description: Seconds to wait before moving to the background (default 3, at most 60); 0 runs it in the background at once.
               required: [target]
+          - name: background_list
+            description: "List your background calls still running: each one's handle, tool, label, how long it has run, its latest output, and whether it runs here or in another process."
+            parameters: {type: object, properties: {}}
+          - name: background_wait
+            description: Wait for one of your background calls to end and read its result, or a call that has ended to read all of it. It returns early when a new message comes. A call whose end it returns gets no note.
+            parameters:
+              type: object
+              properties:
+                handles:
+                  type: array
+                  items: {type: string, description: "A call's handle, as its \"still running\" result names it."}
+                  description: The calls to wait on; all of your calls still running by default.
+                seconds: {type: number, minimum: 0, maximum: 120, description: The most seconds to wait (default and at most 120).}
+          - name: background_cancel
+            description: Stop one of your background calls.
+            parameters:
+              type: object
+              properties:
+                handle: {type: string, description: "A call's handle, as its \"still running\" result names it."}
+              required: [handle]
         reply: {format: yian.message.v1, role: assistant, parts: [{type: text, text: done}]}
 expect:
   output: {status: succeeded, output: done}
-  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: done, type: text}], role: assistant}, purpose: chat, request_sha256: abbf5571a468722925a5ddaa104cc0160e6ccd7ec1564d7976a91f737e6391cf, response_id: null, usage: null}}], [pool_commit, chat, {value: done}], [pool_commit, chat, {key: chat.new_messages, steps: [9]}], [node_succeeded, chat, {commit: 10, messages: 11}], [node_started, __end__], [pool_commit, __end__, {value: done}], [node_succeeded, __end__, {commit: 14}]]
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: done, type: text}], role: assistant}, purpose: chat, request_sha256: d37e4124ea9aa4987b977f697785aaa6710c59fa5e4589d7e3dccb7e6fd13e32, response_id: null, usage: null}}], [pool_commit, chat, {value: done}], [pool_commit, chat, {key: chat.new_messages, steps: [9]}], [node_succeeded, chat, {commit: 10, messages: 11}], [node_started, __end__], [pool_commit, __end__, {value: done}], [node_succeeded, __end__, {commit: 14}]]

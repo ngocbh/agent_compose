@@ -340,7 +340,7 @@ function resolveGrant(grant: ToolGrant, scopes: readonly GrantScope[]): Resolved
 
 /**
  * Return a request's tool list: each granted tool's spec under its visible name, in grant order,
- * then `loadSkill` when given.
+ * then `loadSkill` when given, then `builtins`.
  *
  * @param specOf The spec of a granted tool as its host describes it, or `null` when it has none.
  * @returns The specs, empty when nothing is granted; `null` when `specOf` has no spec for a tool.
@@ -349,6 +349,7 @@ export function requestToolSpecs(
   granted: readonly GrantedTool[],
   specOf: (tool: GrantedTool) => ToolSpec | null,
   loadSkill: ToolSpec | null,
+  builtins: readonly ToolSpec[] = [],
 ): ToolSpec[] | null {
   const specs: ToolSpec[] = [];
   for (const tool of granted) {
@@ -358,6 +359,7 @@ export function requestToolSpecs(
     specs.push(new ToolSpec({ name: tool.visible, description, parameters, strict }));
   }
   if (loadSkill !== null) specs.push(loadSkill);
+  specs.push(...builtins);
   return specs;
 }
 

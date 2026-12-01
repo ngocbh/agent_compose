@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
+import { ToolCallStarted } from "../src/events.ts";
+import type { ChatModel } from "../src/llm/events.ts";
 import { type ScriptedReply, ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
@@ -553,7 +555,7 @@ output: \${chat.output}
   build.finish("exit 0");
   await until(() => settled(log, "r/chat/1/0"));
   expect(sendsOf(log).at(-1)).toMatchObject({ by: { kind: "tool", name: "build", run: "r", node: "chat" } });
-  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters" }] });
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: "build 1 (handle `r/chat/1/0`) ended after 0 s: done.\n\nexi\n… cut at 3 characters; background_wait with its handle returns all of it" }] });
 });
 
 test.each(["a new listener", "null"] as const)("an advance that can't move the run still takes its onNote (%s)", async (second) => {
@@ -646,7 +648,7 @@ test("two agents on one steer inbox share its calls and its cap", async () => {
   );
   const options = { tools: { build: build.tool }, models: serving(model), env: hostEnv(dir, { YIAN_BACKGROUND_MAX_OPEN: "1" }) };
   const { log } = await chat(TWO_AGENTS_ONE_INBOX, options, "go");
-  expect(resultText(stepsOf(log, "b"), "c1")).toBe("At most 1 background call may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(stepsOf(log, "b"), "c1")).toBe("1 background call is open: wait on one with background_wait, or stop one with background_cancel.");
   expect(backgroundOfLog(log).map((call) => [call.node, call.inbox, call.state])).toEqual([["a", "m", "open"]]);
   expect(build.calls).toHaveLength(1);
 });
@@ -691,7 +693,7 @@ test("the cap counts another reply's calls as they stood at the reply, so a resu
   await until(() => build.calls.length === 2);
   build.finish("A done"); // its note steers turn 2's first call, which moves
   await running;
-  const refusal = "At most 2 background calls may be open at once; wait for a note saying one ended before you start another.";
+  const refusal = "2 background calls are open: wait on one with background_wait, or stop one with background_cancel.";
   expect(resultText(stepsOf(log, "loop#1/chat"), "c2")).toBe(refusal);
   // Cut after the first call's yield, before the refusal: a resume checks the second call again.
   const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "");
@@ -1055,10 +1057,12 @@ test("a claimed end is shown in the claimer's result, which settles the call sho
       return `read: ${text}`;
     },
   });
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("done")], CONFIG);
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), callReply(["background_wait", { handles: [handle] }, "c3"])];
+  const model = new ScriptedModel([...replies, textReply("done")], CONFIG);
   const flow = chatLoop({ times: 2, tools: ["build", "read"] });
-  const { log } = await chat(flow, { tools: { build: build.tool, read }, models: serving(model) }, "go");
-  const handle = handleOf(log, "c1");
+  const { log } = await chat(flow, { runId: "r", tools: { build: build.tool, read }, models: serving(model) }, "go");
+  expect(handleOf(log, "c1")).toBe(handle);
   const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "c2")!;
   expect(step["shows"]).toEqual([{ handle, outcome: "done" }]);
   expect(step["output"]).toBe(`read: build 1 (handle \`${handle}\`) ended after 0 s: done.\n\nexit 0`);
@@ -1066,6 +1070,25 @@ test("a claimed end is shown in the claimer's result, which settles the call sho
   expect(callOf(log, handle)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: seq });
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+  // background_wait reads the output that showed it from the log.
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c3")).toBe(`build 1 (handle \`${handle}\`) has ended: done.\n\n${step["output"]}`);
+});
+
+test("background_wait reads an end note's whole result from the run log", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"]), textReply("started"), callReply(["background_wait", { handles: [handle] }, "w1"]), textReply("read it")],
+    CONFIG,
+  );
+  // Its note is cut at 5 characters.
+  const env = hostEnv(dir, { YIAN_BACKGROUND_NOTE_CHARS: "5" });
+  const { log, drive } = await chat(chatLoop({ times: 2 }), { runId: "r", tools: { build: build.tool }, models: serving(model), env }, "go");
+  build.finish("x".repeat(20));
+  await until(() => settled(log, handle));
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: expect.stringContaining("… cut at 5 characters; background_wait with its handle returns all of it") }] });
+  await advance(drive);
+  expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe(`build 1 (handle \`${handle}\`) has ended: done.\n\n${"x".repeat(20)}`);
 });
 
 test("a claim lapses when its claimer settles without showing it, an error result included, and the end goes as a note once", async () => {
@@ -1281,4 +1304,101 @@ test("list() reads a claimed call whose end came here as here, until its claimer
   const { drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
   await advance(drive);
   expect(listed).toEqual({ here: true, progress: "90%", held: false });
+});
+
+test("a crash between background_cancel's record and its result: the resend finds the call cancelled and says so", async () => {
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), callReply(["background_cancel", { handle }, "x1"])];
+  const first = { env, log, tools: { build: build.tool }, models: serving(new ScriptedModel(replies, CONFIG)) };
+  // The cancel's result is refused, as a crash right after its record would leave it.
+  const cut = (_log: RunLog, record: unknown) => {
+    if (record instanceof NodeStepRecord && record.step["call_id"] === "x1") throw new Error("cut");
+  };
+  await withAppendHook(cut, async () => {
+    await runFlow(flow, {}, { ...first, runId: "r" });
+    await send(log, "m", userText("go"), { env });
+    await expect(advance(first)).rejects.toThrow("cut");
+  });
+  expect(readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord)).toHaveLength(1);
+  await advance({ env, log, tools: { build: build.tool }, models: serving(new ScriptedModel([textReply("done")], CONFIG)) });
+  expect(resultText(stepsOf(log, "loop#0/chat"), "x1")).toBe("build 1 has already ended: cancelled.");
+  expect(readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord)).toHaveLength(1);
+});
+
+test("background_wait on a call a host cancels while it waits reads that it was cancelled, and shows nothing", async () => {
+  const build = slowTool({ wait: 0 });
+  const { log, env, drive } = await waitingChat(
+    { build: build.tool },
+    [callReply(["build", {}, "c1"]), callReply(["background_wait", { seconds: 30 }, "w1"]), textReply("ok")],
+  );
+  const running = advance(drive);
+  const waits = () => stepsOf(log, "loop#0/chat").some((step) => JSON.stringify(step["output"] ?? null).includes("background_wait"));
+  await until(waits);
+  await settleTicks();
+  await cancelBackground(log, "m", { env, handles: [handleOf(log, "c1")] });
+  await running;
+  const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "w1")!;
+  expect([step["output"], step["shows"] ?? null]).toEqual([`build 1 (handle \`${handleOf(log, "c1")}\`) was cancelled.`, null]);
+});
+
+test("two agents on one steer inbox wait on one call: the second reads that another call waits on it", async () => {
+  const build = slowTool({ wait: 0 });
+  // `b` starts beside `a`, and waits until `a`'s background_wait holds the call's claim: the call
+  // claims as it starts.
+  const started: string[] = [];
+  const onEvent = (event: unknown) => void (event instanceof ToolCallStarted && started.push(event.toolCallId));
+  const holding = () => started.includes("w1");
+  const gatekeep = tool({
+    name: "gatekeep",
+    description: "Wait for a.",
+    parameters: { type: "object" },
+    execute: async () => {
+      await until(holding);
+      await settleTicks();
+      return "go";
+    },
+  });
+  const a = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["background_wait", { seconds: 30 }, "w1"]), textReply("a done")], CONFIG);
+  const b = new ScriptedModel([callReply(["gatekeep", {}, "g1"]), callReply(["background_wait", { seconds: 1 }, "w2"]), textReply("b done")], CONFIG);
+  // Each agent's requests go to its own script: `b`'s prompt is "go on".
+  const model: ChatModel = {
+    provider: "openai",
+    model: "test-model",
+    stream: (request, options) => (JSON.stringify(request.messages).includes("go on") ? b : a).stream(request, options),
+  };
+  const flow = TWO_AGENTS_ONE_INBOX.replace("    depends_on: [a]\n", "    depends_on: [heard]\n")
+    .replace("    tools: [build]\n    steer_inbox: ${input.m}\n    background_tools: true\n    output: !Optional(str)\n  rest", "    tools: [gatekeep]\n    steer_inbox: ${input.m}\n    background_tools: true\n    output: !Optional(str)\n  rest")
+    .replace("depends_on: [b]", "depends_on: [a, b]");
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const drive = { env, log, tools: { build: build.tool, gatekeep }, models: serving(model), onEvent };
+  await runFlow(await loadFlow(flow), {}, { ...drive, runId: "r" });
+  await send(log, "m", userText("go"), { env });
+  const running = advance(drive);
+  await until(() => stepsOf(log, "b").some((step) => step["call_id"] === "w2"));
+  build.finish("built");
+  await running;
+  const handle = "r/a/1/0";
+  expect(resultText(stepsOf(log, "b"), "w2")).toBe(
+    `Still running after 1 s: build 1.\nbuild 1 (handle \`${handle}\`) is still running; another call is waiting on it.`,
+  );
+  expect(resultText(stepsOf(log, "a"), "w1")).toStartWith(`build 1 (handle \`${handle}\`) ended after`);
+  expect(callOf(log, handle)!.delivered).toBe("shown");
+});
+
+test("a cut end note says background_wait with the call's handle returns all of it; a wait with none finds nothing open", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), textReply("started"), callReply(["background_wait", {}, "w1"]), textReply("read it")];
+  const env = hostEnv(dir, { YIAN_BACKGROUND_NOTE_CHARS: "5" });
+  const { log, drive } = await chat(chatLoop({ times: 2 }), { runId: "r", tools: { build: build.tool }, models: serving(new ScriptedModel(replies, CONFIG)), env }, "go");
+  build.finish("x".repeat(20));
+  await until(() => settled(log, handle));
+  expect((sendsOf(log).at(-1)!.value["parts"] as { text: string }[])[0]!.text).toEndWith("… cut at 5 characters; background_wait with its handle returns all of it");
+  await advance(drive);
+  expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe("No background calls are open.");
 });

@@ -15,12 +15,14 @@ import { ModelCallStarted, ToolCallFinished } from "../../src/events.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
-import { windowed } from "../../src/nodes/agent/background.ts";
+import { capRefusal, windowed } from "../../src/nodes/agent/background.ts";
 import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
+import { TOOL_INTERRUPTED_OUTCOME } from "../../src/nodes/agent/results.ts";
 import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
+import { BackgroundCancelledRecord, readRunLog } from "../../src/runtime/log.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { type BackgroundCancelled, backgroundEnd, type BackgroundOptions, type YieldInfo } from "../../src/tools/background.ts";
 import { pending, type ToolContext } from "../../src/tools/context.ts";
@@ -38,6 +40,7 @@ import {
   resultText,
   runAgentWith,
   slowTool,
+  type SteerAt,
   steerInbox,
   stepsOf,
   toolResultText,
@@ -569,7 +572,7 @@ test("a call in background mode that rejects with an abort as it moves fails: no
   expect([run.failed, (run.error as Error).name, yieldOf(run.steps, "c1")]).toEqual([true, "AbortError", undefined]);
 });
 
-test("over the cap a background-mode call is refused before the gate, with a text that names no built-in", async () => {
+test("over the cap a background-mode call is refused before the gate, with a text that points to the built-ins", async () => {
   install({ ...BUILTIN, modelRetries: 0, backgroundMaxOpen: 2 });
   const gated: string[] = [];
   const beforeToolCall = (call: GatedCall) => void gated.push(call.callId);
@@ -577,7 +580,7 @@ test("over the cap a background-mode call is refused before the gate, with a tex
   const background = fakeBackground({ open: ["build 1"] }); // one already open on m
   const { steps } = await runAgentWith(agentContext({ model: callsTo(["build", "build"]), tools: { build: build.tool }, background, beforeToolCall }));
   expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
-  expect(resultText(steps, "c2")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c2")).toBe("2 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
   expect(gated).toEqual(["r/chat/1/0"]);
   expect(build.calls).toHaveLength(1);
 });
@@ -589,7 +592,7 @@ test("the cap counts a group's earlier background-mode calls from their check, b
   const model = callsTo(["build", "lookup", "build", "build"]);
   const { steps } = await runAgentWith(agentContext({ model, tools: { build: build.tool, lookup: lookup.tool }, background: fakeBackground() }));
   expect(["c1", "c2", "c3"].map((id) => yieldOf(steps, id)?.["label"] ?? null)).toEqual(["build 1", null, "build 2"]);
-  expect(resultText(steps, "c4")).toBe("At most 2 background calls may be open at once; wait for a note saying one ended before you start another.");
+  expect(resultText(steps, "c4")).toBe("2 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
 });
 
 test("the cap leaves out a reply's earlier calls that ended in their window or were refused", async () => {
@@ -704,4 +707,159 @@ test("a tool claims one of the agent's background calls under its own call id, a
   await runAgentWith(agentContext({ model: oneCall("read"), tools: { read }, background }));
   expect(shown).toEqual(["show() comes after the call has ended", { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" }]);
   expect(background.claimed).toEqual([["r/chat/1/0", H1]]);
+});
+
+test("under background_tools the three built-ins are granted after the tools, never asked about, and rebuilt", async () => {
+  const gated: GatedCall[] = [];
+  const on = new ScriptedModel([callReply(["background_list", {}, "c1"]), textReply("ok")], CONFIG);
+  const beforeToolCall = (call: GatedCall) => void gated.push(call);
+  const { log, env } = await chat(chatLoop({ times: 1 }), { tools: { build: slowTool().tool }, models: serving(on), beforeToolCall }, "go");
+  expect(on.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build", "background_list", "background_wait", "background_cancel"]);
+  expect(on.requests[0]!.tools[2]!.parameters["properties"]).toMatchObject({ seconds: { type: "number", minimum: 0, maximum: 120 } });
+  expect(on.requests[0]!.tools[2]!.description).toEndWith("A call whose end it returns gets no note.");
+  expect(gated).toEqual([]);
+  expect((await agentCall(log, { nodeId: "loop#0/chat", n: 1 }, { env })).digestMismatch).toBe(false);
+  const off = new ScriptedModel([textReply("ok")], CONFIG);
+  await chat(chatLoop({ times: 1, background: false }), { tools: { build: slowTool().tool }, models: serving(off) }, "go");
+  expect(off.requests[0]!.tools.map((spec) => spec.name)).toEqual(["build"]);
+});
+
+test("the cap's text points to the built-ins", () => {
+  expect(capRefusal(7)).toBeNull();
+  expect(capRefusal(8)).toBe("8 background calls are open: wait on one with background_wait, or stop one with background_cancel.");
+  install({ ...BUILTIN, backgroundMaxOpen: 1 });
+  expect(capRefusal(1)).toBe("1 background call is open: wait on one with background_wait, or stop one with background_cancel.");
+});
+
+test("background_list lists the agent's open calls with how long they ran, their progress and where they run", async () => {
+  // build 1 and build 3 run here, their notes held; build 2's owner is another process; build 0 settled.
+  const background = fakeBackground({ used: ["build 0"], open: ["build 1", "build 2", "build 3"], here: { "build 1": "40%", "build 3": null }, held: true });
+  const { steps } = await runAgentWith(agentContext({ model: oneCall("background_list"), background, scheduler: virtualScheduler(12_000) }));
+  expect(resultText(steps, "c1")).toBe(
+    "3 background calls are open:\n" +
+      "- build 1 (handle `r/earlier/1/0`), build, running 12 s, here (its note held), last output: 40%\n" +
+      "- build 2 (handle `r/earlier/2/0`), build, running 12 s, in another process\n" +
+      "- build 3 (handle `r/earlier/3/0`), build, running 12 s, here (its note held)",
+  );
+  const none = await runAgentWith(agentContext({ model: oneCall("background_list"), background: fakeBackground() }));
+  expect(resultText(none.steps, "c1")).toBe("No background calls are open.");
+});
+
+/** The handles of `fakeBackground`'s first two open calls, `build 1` and `build 2`. */
+const [B1, B2] = ["r/earlier/0/0", "r/earlier/1/0"];
+
+/**
+ * Run an agent whose reply calls `background_wait` with `args` as `w1`, `build 1` and `build 2`
+ * running here unless `open` says otherwise, on a virtual clock: `end` ends a call so many
+ * milliseconds in, and `events` land in its steer inbox.
+ */
+async function waitRun(
+  args: JsonObject,
+  options: { end?: [string, number]; events?: SteerAt[]; open?: string[]; here?: Record<string, null>; ended?: string[]; claimed?: string[] } = {},
+) {
+  const scheduler = virtualScheduler(0);
+  const open = options.open ?? ["build 1", "build 2"];
+  const here = options.here ?? Object.fromEntries(open.map((label) => [label, null]));
+  const background = fakeBackground({ open, here, ended: options.ended, claimed: options.claimed });
+  if (options.end !== undefined) {
+    const [handle, at] = options.end;
+    void scheduler.sleep(at).then(() => background.end(handle, { outcome: "done", text: `${handle} ended after 3 s: done.\n\nok` }));
+  }
+  const model = new ScriptedModel([callReply(["background_wait", args, "w1"]), textReply("done")], CONFIG);
+  const inbox = steerInbox(options.events ?? [], scheduler);
+  return { ...(await runAgentWith(agentContext({ model, background, steerInbox: inbox, scheduler }))), background, scheduler };
+}
+
+test("background_wait returns at the first end, which it shows, or at a steer, or at its seconds", async () => {
+  const ends = await waitRun({}, { end: [B2, 3_000] });
+  expect(resultText(ends.steps, "w1")).toBe(`${B2} ended after 3 s: done.\n\nok`);
+  expect(ends.steps.find((step) => step["call_id"] === "w1")!["shows"]).toEqual([{ handle: B2, outcome: "done" }]);
+  expect([ends.background.claimed, ends.background.lapsed]).toEqual([[["r/chat/1/0", B1], ["r/chat/1/0", B2]], [["r/chat/1/0", [B2]]]]);
+  const steered = await waitRun({ seconds: 30 }, { events: [{ at: 2_000, text: "hi" }] });
+  expect(resultText(steered.steps, "w1")).toBe("A new message came; 2 background calls are still running.");
+  expect(steered.steps.find((step) => step["call_id"] === "w1")).not.toHaveProperty("shows");
+  expect(steered.background.lapsed).toEqual([["r/chat/1/0", []]]);
+  const timed = await waitRun({ seconds: 999 });
+  expect(resultText(timed.steps, "w1")).toBe("Still running after 120 s: build 1, build 2."); // clamped to the max wait
+  expect(timed.scheduler.now()).toBe(120_000);
+  const one = await waitRun({ handles: [B1], seconds: 1n as unknown as number });
+  expect([resultText(one.steps, "w1"), one.background.claimed]).toEqual(["Still running after 1 s: build 1.", [["r/chat/1/0", B1]]]);
+  const none = await waitRun({}, { open: [] });
+  expect(resultText(none.steps, "w1")).toBe("No background calls are open.");
+  // An interrupt ends it as it ends any call, and the agent ends interrupted.
+  const cut = await waitRun({}, { events: [{ at: 2_000, interrupt: true }] });
+  expect(resultText(cut.steps, "w1")).toBe(TOOL_INTERRUPTED_OUTCOME);
+  expect(cut.output).toBeInstanceOf(Interrupted);
+  // Bad arguments are the call's error.
+  const refusals: [JsonObject, string][] = [
+    [{ seconds: -1 }, "`seconds` must be seconds, 0 or more"],
+    [{ handles: "all" }, "`handles` must be a list of call handles"],
+    [{ handles: [] }, "`handles` must name at least one call"],
+    [{ handles: ["r/other/1/0"] }, "r/other/1/0 is not one of your background calls."],
+  ];
+  for (const [args, error] of refusals) {
+    const bad = await waitRun(args);
+    expect([resultText(bad.steps, "w1"), bad.steps.find((step) => step["call_id"] === "w1")!["is_error"]]).toEqual([error, true]);
+  }
+});
+
+test("background_wait reads a call that has ended from the log, its result in full, lists the others still running, and waits on another process's", async () => {
+  // build 1 ended with a long result, build 2's end a claimer showed, build 3 runs in another process.
+  const background = fakeBackground({ used: ["build 1", "build 2"], open: ["build 3"], results: { "build 1": "x".repeat(20_000), "build 2": "read: ok" } });
+  const [b1, b2, b3] = ["r/earlier/0/0", "r/earlier/1/0", "r/earlier/2/0"];
+  const model = new ScriptedModel(
+    [callReply(["background_wait", { handles: [b1] }, "w1"]), callReply(["background_wait", { handles: [b2, b3] }, "w2"]), callReply(["background_wait", {}, "w3"]), textReply("done")],
+    CONFIG,
+  );
+  const scheduler = virtualScheduler(0);
+  const { steps } = await runAgentWith(agentContext({ model, background, scheduler }));
+  expect(resultText(steps, "w1")).toBe(`build 1 (handle \`${b1}\`) has ended: done.\n\n${"x".repeat(20_000)}`);
+  expect(resultText(steps, "w2")).toBe(`build 2 (handle \`${b2}\`) has ended: done.\n\nread: ok\n\nbuild 3 (handle \`${b3}\`) is still running.`);
+  // Nothing to claim: it waits for a steer, which its note would be, or its seconds.
+  expect(resultText(steps, "w3")).toBe(`Still running after 120 s: build 3.\nbuild 3 (handle \`${b3}\`) is running in another process; its note will come.`);
+  expect(scheduler.now()).toBe(120_000);
+  expect(background.claimed).toEqual([]);
+  expect(steps.find((step) => step["call_id"] === "w1")).not.toHaveProperty("shows");
+});
+
+test("background_cancel cancels one call, says how a settled one ended, and refuses a call not the agent's", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const cancels = [handle, handle, "r/other/1/0"].map((each, i) => callReply(["background_cancel", { handle: each }, `x${i + 1}`]));
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), ...cancels, textReply("done")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 1 }), { runId: "r", tools: { build: build.tool }, models: serving(model) }, "go");
+  const records = readRunLog(log).filter(({ record }) => record instanceof BackgroundCancelledRecord);
+  expect(records.map(({ record }) => record)).toMatchObject([
+    { inbox: "m", handles: [handle], why: "model", by: { kind: "agent", name: "loop/chat", run: "r", node: "loop#0/chat" } },
+  ]);
+  const steps = stepsOf(log, "loop#0/chat");
+  expect(resultText(steps, "x1")).toBe("Cancelled build 1.");
+  expect(resultText(steps, "x2")).toBe("build 1 has already ended: cancelled.");
+  expect([resultText(steps, "x3"), steps.find((step) => step["call_id"] === "x3")!["is_error"]]).toEqual(["r/other/1/0 is not one of your background calls.", true]);
+  expect((build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("model");
+  // A bad handle is the call's error too.
+  const bad = new ScriptedModel([callReply(["background_cancel", { handle: 7 }, "x1"]), textReply("done")], CONFIG);
+  const { log: second } = await chat(chatLoop({ times: 1 }), { tools: { build: build.tool }, models: serving(bad) }, "go");
+  expect(resultText(stepsOf(second, "loop#0/chat"), "x1")).toBe("`handle` must be a call's handle");
+});
+
+test("background_wait tells a call whose end came here from one another call waits on, claims the rest, and waits", async () => {
+  // build 1 ended here, its note on its way; another call's claim holds build 2; build 3 runs here; build 4 elsewhere.
+  const open = ["build 1", "build 2", "build 3", "build 4"];
+  const here = { "build 1": null, "build 2": null, "build 3": null };
+  const lines =
+    "build 1 (handle `r/earlier/0/0`) has ended; its note will come.\n" +
+    "build 2 (handle `r/earlier/1/0`) is still running; another call is waiting on it.\n" +
+    "build 4 (handle `r/earlier/3/0`) is running in another process; its note will come.";
+  const timed = fakeBackground({ open, here, ended: ["build 1"], claimed: ["build 2"] });
+  const model = new ScriptedModel([callReply(["background_wait", { seconds: 10 }, "w1"]), textReply("done")], CONFIG);
+  const { steps } = await runAgentWith(agentContext({ model, background: timed }));
+  expect(resultText(steps, "w1")).toBe(`Still running after 10 s: build 2, build 3, build 4.\n${lines}`);
+  expect(timed.claimed).toEqual([["r/chat/1/0", "r/earlier/2/0"]]);
+  const steered = await waitRun({ seconds: 30 }, { events: [{ at: 2_000, text: "hi" }], open, here, ended: ["build 1"], claimed: ["build 2"] });
+  expect(resultText(steered.steps, "w1")).toBe(`A new message came; 3 background calls are still running.\n${lines}`);
+  // With nothing to claim it waits too: the notes come as steers.
+  const ended = await waitRun({ seconds: 5 }, { open: ["build 1"], here: { "build 1": null }, ended: ["build 1"] });
+  expect(resultText(ended.steps, "w1")).toBe("build 1 (handle `r/earlier/0/0`) has ended; its note will come.");
+  expect(ended.scheduler.now()).toBe(5_000);
 });

@@ -548,6 +548,7 @@ describe("the background capability", () => {
     const given: NodeBackground = {
       owner: () => "o1",
       calls: () => [],
+      result: () => null,
       openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,
@@ -557,6 +558,7 @@ describe("the background capability", () => {
       note: async (handle) => (calls.push(`note ${handle}`), { sent: true }),
       claim: () => new Promise(() => {}),
       lapse: () => {},
+      cancel: async () => false,
     };
     return { given, calls };
   }

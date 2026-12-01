@@ -307,7 +307,9 @@ export interface FakeBackground extends NodeBackground {
  * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
  * checked against `options.labels`. Of those open calls, the ones `options.here` names by label
  * run in this process, with the progress it gives, and their notes are held when `options.held`
- * is set; the others' owner is another process. It keeps each call it adopts, which joins the open
+ * is set; the others' owner is another process. Those `options.ended` names ended here, and another
+ * call's claim holds those `options.claimed` names, so a claim of either is refused. A settled call's result is the one `options.results`
+ * gives by label, else `null`. It keeps each call it adopts, which joins the open
  * calls, as its yield joins a run's, and runs here. An interrupt cancelled an inbox's calls at the
  * seq `options.cancels` holds for it, which a test may set as the run goes.
  */
@@ -320,6 +322,9 @@ export function fakeBackground(
     open?: readonly string[];
     here?: Readonly<Record<string, string | null>>;
     held?: boolean;
+    ended?: readonly string[];
+    claimed?: readonly string[];
+    results?: Readonly<Record<string, string>>;
     cancels?: Map<string, number>;
   } = {},
 ): FakeBackground {
@@ -352,20 +357,34 @@ export function fakeBackground(
     claimed: claimedEnds,
     lapsed,
     end: (handle, end) => ends.get(handle)!.resolve(end),
+    result: (handle) => {
+      const call = run.calls.get(handle);
+      return call?.state === "settled" ? (options.results?.[call.label] ?? null) : null;
+    },
     claim: (inbox, handle, claimer) => {
       if (!here.has(handle) || run.calls.get(handle)?.inbox !== inbox) throw new RangeError(`'${handle}' is not a call this process runs on inbox '${inbox}'`);
+      if (options.ended?.includes(run.calls.get(handle)!.label)) throw new RangeError(`background call '${handle}' has ended`);
+      if (options.claimed?.includes(run.calls.get(handle)!.label)) throw new RangeError(`background call '${handle}' is already claimed`);
       claimedEnds.push([claimer, handle]);
       ends.set(handle, Promise.withResolvers());
       return ends.get(handle)!.promise;
     },
     lapse: (claimer, shown) => void lapsed.push([claimer, shown]),
+    // Settles an open call of the inbox cancelled, as the record would.
+    cancel: async (inbox, handle) => {
+      const call = run.calls.get(handle);
+      if (call?.state !== "open" || call.inbox !== inbox) return false;
+      Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", why: "model" });
+      return true;
+    },
     owner: () => options.owner ?? "o1",
     calls: (inbox) =>
       [...run.calls.values()].filter((call) => call.inbox === inbox).map((call) => {
         const { handle, tool, label, node, owner, startedAt, state, outcome, delivered } = call;
         const progress = here.get(handle);
         const runs = progress !== undefined && state === "open";
-        return { handle, tool, label, node, owner, startedAt, state, outcome, delivered, here: runs, progress: runs ? progress() : null, held: runs && options.held === true };
+        const claim = !runs ? null : options.ended?.includes(label) ? "ended" : options.claimed?.includes(label) ? "claimed" : "free";
+        return { handle, tool, label, node, owner, startedAt, state, outcome, delivered, here: runs, progress: runs ? progress() : null, held: runs && options.held === true, claim } as const;
       }),
     openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
     labels,
