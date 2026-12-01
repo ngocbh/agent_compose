@@ -905,6 +905,8 @@ interface LoadOptions {
  * @param options.baseDir The directory a CODE node's `./file.ts:fn` reference and an `!include`
  *   path resolve against (default: the first search path, else the current directory), symlinks
  *   followed. A file read through the search path resolves its own against its own real directory.
+ *   A root filling's `template:` resolves from it too, else from the first search path; with
+ *   neither, the load refuses it (never the current directory).
  * @param options.codeRoot A directory every CODE reference's file must resolve inside (a relative
  *   one against the current directory); symlinks are resolved on both sides. A reference outside
  *   it is a `LoadError` at its `code:` value. The files read through the search path are checked
@@ -948,7 +950,16 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const includes = diskIncludes(ownDir, ctx, rootFile);
   const key = join(ownDir, rootName(sourceLabel));
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
-  const { document, base } = await parseFlowText(root, diskChain(ctx, ownDir), ctx.memoryTools.keys());
+  let reader = diskChain(ctx, ownDir);
+  if (baseDir === null && (searchPaths === null || searchPaths.length === 0)) {
+    // `ownDir` is then the working folder, which never holds a root's flow template; a deeper
+    // filling's `template:` resolves from that filling's own folder.
+    const disk = reader;
+    reader = {
+      template: (from, ref, fail) => (from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail)),
+    };
+  }
+  const { document, base } = await parseFlowText(root, reader, ctx.memoryTools.keys());
   const hosted = new Map<string, unknown>();
   const resolver: ChildResolver | null =
     childResolver === null
@@ -969,6 +980,11 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   });
   return checkRoot(flow);
 }
+
+/** The refusal of a root's `template:` when the load names no folder to resolve it from. */
+const NO_TEMPLATE_FOLDER =
+  "`template:` resolves from baseDir or the first search path, and this load gives neither; pass one " +
+  "(a flow template is never read from the working folder)";
 
 /**
  * Check each CODE reference of every flow a host resolver returned, its own children and a

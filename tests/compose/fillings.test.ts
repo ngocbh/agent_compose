@@ -257,3 +257,24 @@ describe("loading a filling", () => {
     expect(error.diagnostic.frames[0]!.range.startLine).toBe(5);
   });
 });
+
+describe("the root's folder", () => {
+  const NO_FOLDER =
+    "`template:` resolves from baseDir or the first search path, and this load gives neither; pass one " +
+    "(a flow template is never read from the working folder) (chain: triage.yaml)";
+
+  test.each([
+    ["neither option", {}],
+    ["an empty search path", { searchPaths: [] }],
+  ])("a root filling with %s is refused at its template: value", async (_, options) => {
+    const error = await loadErrorAsync(loadFlow(ACME, { sourceLabel: "triage.yaml", env: NO_ENV, ...options }));
+    expect(error.message).toBe(NO_FOLDER);
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["triage.yaml", 4]);
+  });
+
+  test("with baseDir, the template: resolves beside it", async () => {
+    write(EXAMPLE);
+    const flow = await loadFlow(KAI, { baseDir: join(tmp, "acme/people/kai/sops"), sourceLabel: "triage.yaml", env: NO_ENV });
+    expect(flow.compiled.nodes.has("triage")).toBe(true);
+  });
+});
