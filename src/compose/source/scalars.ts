@@ -404,9 +404,10 @@ export function composeFlowDocument(
     }
     if (over !== null) {
       const kind = isSeq(over) ? "list" : "mapping";
+      const values = weighted ? ", each `!include(T)` as the value it reads and each filled hole as its fill" : "";
       throw new FlowLoaderError(
         `this ${kind} holds more than ${limit} YAML nodes, counting each alias as a copy ` +
-          `of what it names${weighted ? " and each `!include(T)` as the value it reads" : ""}; ` +
+          `of what it names${values}; ` +
           `the limit for a YAML document is ${limit} ` +
           "(YIAN_MAX_YAML_NODES; each mapping, list, and scalar is a node)",
         over,
