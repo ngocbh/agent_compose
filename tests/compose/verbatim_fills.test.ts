@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
+import { SourceDocument } from "../../src/compose/source/document.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import type { AgentNode } from "../../src/nodes/agent/node.ts";
 import type { CodeNode } from "../../src/nodes/code/node.ts";
@@ -245,5 +246,28 @@ describe("case branches", () => {
   test("an authored fill at then: is typed in, so it makes the call", async () => {
     const flow = await loadFilled(routed("{{v}}"), fillsOf("  v: call(helper, a=authored)\n"), tmp);
     expect(await outputOf(flow, { flag: true })).toBe("HELPER a=authored");
+  });
+});
+
+describe("!include fills at tagged holes", () => {
+  /** The fills an `!include` in a filling gives, `n` reading `text`. */
+  const included = (text: string) =>
+    SourceDocument.parseFilling("fill:\n  n: !include n.md\n", "f.yaml", new Map([["n.md", text]])).fills("fill");
+
+  test.each([
+    ["a flow input's default", "id: f\nname: f\ninput:\n  w: !str {{n}}\nnodes: {}\noutput: ${input.w}\n"],
+    ["a value entry", "id: f\nname: f\nnodes:\n  e: !str {{n}}\noutput: ${e.output}\n"],
+  ])("%s takes the included text as the tag's value", async (_, template) => {
+    expect(await outputOf(await loadFilled(template, included("Ada"), tmp))).toBe("Ada");
+  });
+
+  test("an agent variable takes the included text", async () => {
+    const flow = await loadFilled(agent("    variables:\n      company: !str {{n}}\n    prompt: for ${company}\n"), included("Acme"), tmp);
+    expect((await sent(flow)).at(-1)).toEqual(["user", "for Acme"]);
+  });
+
+  test("an !include gives text, so a tag that isn't text refuses it, naming the !include", async () => {
+    const error = await loadErrorAsync(loadFilled("id: f\nname: f\nnodes:\n  n: !int {{n}}\noutput: ${n.output}\n", included("2"), tmp));
+    expect(error.message).toBe("'n': `!include n.md` gives text, which is not a valid int; write the value in the filling instead");
   });
 });

@@ -973,6 +973,10 @@ class TaggedValueReader {
       return places.length === 0 ? message : `${message} (${places.join(", ")})`;
     }
     const text = cursor.scalarText;
+    // An `!include` fill at a tagged hole: the file's text, which a tag never reads as another type.
+    if (cursor.included && typeof value === "string") {
+      return `${reprText(label)}: \`${text}\` gives text, which is not a valid ${tag}; write the value in the filling instead`;
+    }
     if (text === null) {
       let message = `${reprText(label)}: the value is not a valid ${tag}: ${error.message}`;
       if (error.path.length > 0) message += ` (at \`${pathLabel(label, error.path)}\`)`;
