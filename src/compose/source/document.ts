@@ -652,6 +652,37 @@ export function parseYamlLiteral(text: string): Value {
   return document._value;
 }
 
+/** A scalar's text with its text holes' fills spliced in. */
+interface Spliced {
+  readonly text: string;
+  /** The holes still open, at their offsets in `text`. */
+  readonly open: readonly TextHole[];
+  /** Where each spliced fill came from. */
+  readonly from: readonly FillPart[];
+}
+
+/**
+ * Return a text hole's fill as text: a string as it is, a number as its filling writes it.
+ *
+ * @throws HoleError at `range` for any other value.
+ */
+function spliceText(name: string, definition: Definition, range: SourceRange): string {
+  if (definition.kind === "scalar") {
+    const { value, raw } = definition;
+    if (typeof value === "string") return value;
+    if ((typeof value === "bigint" || typeof value === "number") && raw !== null) return raw;
+  }
+  const what =
+    definition.kind === "mapping"
+      ? "a mapping"
+      : definition.kind === "sequence"
+        ? "a list"
+        : definition.value === null
+          ? "null"
+          : "a boolean";
+  throw new HoleError(`{{${name}}} sits in text, so its fill must be text or a number, not ${what}`, range);
+}
+
 /** What one pass over a composed document builds. */
 interface Built {
   readonly definitions: Definition[];
@@ -1377,6 +1408,33 @@ function build(
     return offset;
   };
   /**
+   * Splice into `read`'s text the fill of each of its holes `holeFills` holds: text as it is, a
+   * number as its filling writes it. A hole with no fill stays as written.
+   *
+   * @throws HoleError at `range`, with a frame at the fill, for a fill that isn't text or a number.
+   */
+  const spliceFills = (read: ReadHoles, range: SourceRange): Spliced => {
+    let text = "";
+    let from = 0;
+    const open: TextHole[] = [];
+    const sources: FillPart[] = [];
+    for (const hole of read.holes) {
+      text += read.text.slice(from, hole.start);
+      from = hole.end;
+      const fill = holeFills.get(hole.name);
+      if (fill === undefined) {
+        open.push({ name: hole.name, start: text.length, end: text.length + hole.end - hole.start });
+        text += read.text.slice(hole.start, hole.end);
+        continue;
+      }
+      const definition = fill.layer._definitions[fill.definition]!;
+      const part = fillPart(hole.name, fill, definition.range);
+      text += spliceText(hole.name, definition, new FillRange(range, [part]));
+      sources.push(part);
+    }
+    return { text: text + read.text.slice(from), open, from: sources };
+  };
+  /**
    * Read `text`, the value at `range`, for `{{`; a refusal is located at `range`, and spells the
    * escape as a double-quoted scalar writes it when `doubleQuoted`.
    */
@@ -1454,6 +1512,8 @@ function build(
       }
       let lineRanges = literalLineRanges(source, starts, node, value);
       let held: HoleDef | null = null;
+      // A scalar a text fill was spliced into sits where it is written, naming the fills.
+      let located: SourceRange = range;
       if (typeof value === "string") {
         const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE);
         // An escape read as `{{` changes the text, so its lines no longer align with the source.
@@ -1467,13 +1527,23 @@ function build(
           const whole = read.whole ? holeFills.get(read.holes[0]!.name) : undefined;
           if (whole !== undefined) return graftFill(node, read.holes[0]!.name, whole, tag, range);
           held = { holes: read.holes, whole: read.whole, path: false };
+          if (!read.whole) {
+            const spliced = spliceFills(read, range);
+            if (spliced.from.length > 0) {
+              value = spliced.text;
+              // The splice changed the text, so its lines no longer align with the source.
+              lineRanges = null;
+              located = new FillRange(range, spliced.from);
+            }
+            held = spliced.open.length > 0 ? { holes: spliced.open, whole: false, path: false } : null;
+          }
         }
       }
       const id = reserve(node, value);
       definitions[id] = Object.freeze({
         kind: "scalar",
         value,
-        range,
+        range: located,
         raw: text,
         constructedLineRanges: lineRanges,
         style: STYLES[node.type!],

@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 
+import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { FillRange } from "../../src/compose/source/common.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
@@ -135,5 +136,45 @@ describe("marks on copies", () => {
     const layer = SourceDocument.parseFilling("fill:\n  s: !include(str) a.md\n  t: !include a.md\n", "f.yaml", new Map([["a.md", "x $$ y\n"]]));
     const root = filled("a: {{s}}\nb: {{t}}\n", layer.fills("fill")).root;
     expect([root.child("a").verbatim, root.child("a").tag, root.child("b").included]).toEqual([true, null, true]);
+  });
+});
+
+describe("text holes", () => {
+  test("a text hole takes its fill's text, or a number as its filling writes it", () => {
+    const root = filled('p: "Triage ${issue} for {{company}} v{{v}}."\n', fillsOf("  company: Acme\n  v: 1.10\n")).root;
+    expect(root.child("p").value).toBe("Triage ${issue} for Acme v1.10.");
+    expect(root.child("p").verbatimParts).toBeNull();
+    expect((root.child("p").range as FillRange).fills.map((part) => part.name)).toEqual(["company", "v"]);
+  });
+
+  test("an authored fill splices in as typed: its ${...} is read where it lands", () => {
+    expect(filled('p: "a {{x}} b"\n', fillsOf("  x: '${input.y}'\n")).root.child("p").value).toBe("a ${input.y} b");
+  });
+
+  test("a block scalar keeps its line break around a text hole", () => {
+    expect(filled("p: |\n  {{x}}\n", fillsOf("  x: hi\n")).root.child("p").value).toBe("hi\n");
+  });
+
+  test("a hole left open in text stays as written beside a filled one", () => {
+    const document = filled('p: "{{a}} and {{b}}"\n', fillsOf("  a: x\n"));
+    expect(document.root.child("p").value).toBe("x and {{b}}");
+    expect(document.holes.map((hole) => [hole.name, hole.kind])).toEqual([["b", "text"]]);
+  });
+
+  test.each([
+    ["null", "  x:\n", "null"],
+    ["a boolean", "  x: true\n", "a boolean"],
+    ["a mapping", "  x: {a: 1}\n", "a mapping"],
+    ["a list", "  x: [1]\n", "a list"],
+  ])("a text hole refuses %s, at the hole with a frame at the fill", (_, lines, what) => {
+    let error: unknown;
+    try {
+      filled('p: "a {{x}}"\n', fillsOf(lines));
+    } catch (thrown) {
+      error = thrown;
+    }
+    expect(error).toBeInstanceOf(LoadError);
+    expect((error as LoadError).message).toBe(`{{x}} sits in text, so its fill must be text or a number, not ${what}`);
+    expect((error as LoadError).diagnostic.frames.map((frame) => frame.label)).toEqual(["t.yaml"]);
   });
 });
