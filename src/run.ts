@@ -3413,8 +3413,8 @@ export interface UnreadSend {
  *   line throws `RunLogLineTooLongError`.
  * @returns The status, the nodes in flight, the crashed counts, the run's id, schema, flow
  *   fingerprint, last seq, start time and (once ended) end time, a failed run's
- *   failure, a waiting run's waits, readiness and wake time, and an unended run's unread sends and
- *   closed inboxes.
+ *   failure, a waiting run's waits, readiness and wake time, an unended run's unread sends and
+ *   closed inboxes, and the run's background calls, each `live` when its owner's lease is held.
  * @throws Error (code `ENOENT`) when `log` doesn't exist, and the `fs` error of a failed read.
  * @throws RunLogSchemaError when a record's schema isn't one this version reads.
  * @throws RunLogChangedError when the log shrank while it was read and no writer holds it.

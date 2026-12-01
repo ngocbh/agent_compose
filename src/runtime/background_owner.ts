@@ -6,21 +6,23 @@
  * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
  * only on its own timers. It aborts a call a record cancelled (a cancel, or the run's end), and
- * waits no longer for it.
+ * waits no longer for it. While it runs calls it holds a lease beside the log, and while no
+ * segment here moves the run it watches the log for records another process made. A host's detach
+ * lets go of all of it.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
  * runtime/background, runtime/background_notes (the notes' texts), runtime/background_owed (unread
- * and owed notes), runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), runtime/waits, tools/background (label rules, abort reasons),
- * tools/gate (`isThenable`), typesys.
+ * and owed notes), runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records, the log's
+ * reader and lock probe), runtime/run_index (the run scan), runtime/state (`DeliveryRefused`),
+ * runtime/waits, tools/background (label rules, abort reasons), tools/gate (`isThenable`), typesys.
  */
+
+import { rmSync, statSync } from "node:fs";
 
 import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { rmSync, statSync } from "node:fs";
-
 import { lockFile, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
@@ -371,7 +373,7 @@ export class LogOwner {
     try {
       lease.release();
     } catch (error) {
-      this.#warn("a background calls' lease wasn't given back", error);
+      this.#warn(`the lease of background calls of run log ${this.#segment.log} wasn't given back`, error);
     }
   }
 
