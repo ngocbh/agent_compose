@@ -275,7 +275,8 @@ output:
   and the call's end comes back later as a message in the steer inbox, signed by the call's label
   (`build 1`), so take that inbox in a loop to read it. A tool may send notes while its call runs;
   a quiet one is an action, so the loop must skip turns of actions only. At most 8 calls are open
-  per steer inbox.
+  per steer inbox. The agent is also granted `background_list`, `background_wait` and
+  `background_cancel`, so it can list, wait on and stop its calls.
   The run's end cancels the calls still running. See
   [Background calls](https://yian.readthedocs.io/agents/#background-calls).
 - **An agent a host may interrupt needs an `Optional(...)` output.** An interrupted agent's

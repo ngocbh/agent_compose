@@ -998,7 +998,7 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
   never the call. Once moved, its
   `ctx.signal` is its own, aborted with a `BackgroundCancelled` when this process sees a record
-  cancel it (`why`: `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
+  cancel it (`why`: `model`, `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
   limit; a cancel or a run's end made by another process stops it when this process next advances
   the run. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
