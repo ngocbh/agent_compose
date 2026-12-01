@@ -291,6 +291,61 @@ defs:
 - `yian check billing.yaml` loads every def. `yian run billing.yaml` fails before anything runs.
 - A file with neither `nodes:` nor `defs:` doesn't load.
 
+## Flow templates
+
+A **flow template** is a flow file with `{{name}}` holes. It can't run until every hole is
+filled.
+
+```yaml title="shared/sops/triage.yaml" check=template
+id: triage
+name: Triage
+version: "1"
+input:
+  issue: !str
+  notes: !FileMemory
+nodes:
+  triage:
+    kind: agent
+    llm_config: {{llm}}
+    input:
+      issue: ${input.issue}
+      notes: ${input.notes}
+    tools: {{tools}}
+    prompt: "Triage ${issue} for {{company}}."
+    output: !str
+output: ${triage.output}
+```
+
+- A hole is `{{name}}`: ASCII letters, digits and `_`, not starting with a digit. Spaces may pad
+  the name.
+- A hole that is a value's whole text takes its fill as a value: text, a number, a map, a list
+  or null. `{{llm}}` and `"{{llm}}"` are the same hole.
+- A hole inside other text takes text or a number, spliced in.
+- Every place a name appears takes the same fill. A hole has no type and no default: a setting
+  the run may change stays an input.
+- Loading a flow template fails with `compose.flow_template`, naming every open hole.
+- Text an `!include` or `!include(T)` reads is never read for holes.
+
+Quote text that starts with a hole or sits inside `[...]` or `{...}`: `"{{company}} triage"`.
+YAML refuses the unquoted forms, and yian's error says to quote.
+
+A hole goes anywhere a value goes, except:
+
+| Not here | Why |
+|---|---|
+| A mapping key | A flow template's keys (node ids, input names) are fixed |
+| `id:`, `name:`, `version:` at the top | A filling sets its own |
+| The whole `nodes:`, `input:`, `uses:`, `defs:` or `typedefs:`; a node's whole `input:` or `variables:`; a whole node | They are mappings of names |
+| `system:` | It decides where the file's `uses:` refs resolve |
+| An `input:` or `variables:` entry's whole value, untagged | Put it after a tag: `tone: !str {{tone}}` |
+| A node's `output:` | It is a type; fill a typedef: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}` |
+| A `<<:` merge source; a compact flow | They change the flow's shape |
+| With an anchor or a core tag | Repeat the hole instead |
+
+Any `{{` in a flow file is a hole or an error. Write a literal `{{` as `{{"{{"}}`, and GitHub
+Actions' `${{ secrets.TOKEN }}` as `$${{"{{"}} secrets.TOKEN }}`, or put such text in a file you
+`!include`.
+
 ## Dependencies and ordering
 
 yian works out the order from the data. A node that reads `${total.output}` runs after `total`,
