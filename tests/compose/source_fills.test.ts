@@ -1,12 +1,30 @@
-/** Fills in the source layer: a filling parses under its own rules, and lists its fills. */
+/**
+ * Fills in the source layer: a filling parses under its own rules and lists its fills, and pass 2
+ * places them at holes, whole or spliced into text, with their marks, weight and frames.
+ */
 
 import { describe, expect, test } from "bun:test";
 
+import { FillRange } from "../../src/compose/source/common.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
-import type { SourceRange } from "../../src/diagnostics.ts";
+import { SourceRange } from "../../src/diagnostics.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
+
+describe("marks", () => {
+  test("a parsed scalar has no verbatim parts", () => {
+    expect(SourceDocument.parse("a: x\n", "t.yaml").root.child("a").verbatimParts).toBeNull();
+  });
+
+  test("a FillRange sits at the hole and names where its fill came from", () => {
+    const range = new FillRange(new SourceRange(3, 5, 3, 12), [
+      { name: "llm", label: "acme.yaml", text: "fill:\n  llm: x\n", range: new SourceRange(2, 8, 2, 9) },
+    ]);
+    expect(at(range)).toEqual([3, 5, 3, 12]);
+    expect(range.fills.map((part) => [part.name, part.label, part.range.startLine])).toEqual([["llm", "acme.yaml", 2]]);
+  });
+});
 
 describe("parseFilling", () => {
   test("a filling reads as plain YAML, its {{ only as the escape", () => {

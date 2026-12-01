@@ -3,7 +3,7 @@
  * occurrence paths, the private definition records, and YAML-value snapshots.
  */
 
-import type { SourceRange } from "../../diagnostics.ts";
+import { SourceRange } from "../../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { isList, isRecord, jsTypeName, type Value, type ValueRecord } from "../../typesys/index.ts";
 // Type-only: `document.ts` imports this module at runtime.
@@ -37,9 +37,32 @@ export class SourceSyntaxError extends YianRangeError {
   }
 }
 
-/** A `{{` the reader refuses, or a hole where none may go. */
+/** A `{{` the reader refuses, a hole where none may go, or a fill that can't go where its hole is. */
 export class HoleError extends SourceSyntaxError {
   override name = "HoleError";
+}
+
+/** Where one fill at a hole came from: the hole's name, the layer's label and text, and the fill's own range there. */
+export interface FillPart {
+  readonly name: string;
+  readonly label: string;
+  readonly text: string;
+  readonly range: SourceRange;
+}
+
+/**
+ * The range of a value a fill gave a filled flow template: it sits at the hole (or at the scalar a
+ * text fill was spliced into), and names where each fill came from, so a diagnostic adds a frame
+ * there.
+ */
+export class FillRange extends SourceRange {
+  readonly fills: readonly FillPart[];
+
+  constructor(at: SourceRange, fills: readonly FillPart[]) {
+    super(at.startLine, at.startCol, at.endLine, at.endCol);
+    this.fills = Object.freeze([...fills]);
+    Object.freeze(this);
+  }
 }
 
 /** Source provenance for one unchanged text scalar. */
@@ -151,8 +174,8 @@ export type ScalarStyle = "plain" | "single" | "double" | "literal" | "folded";
  * local tag text without the leading `!`, `null` when the scalar is untagged or carries a
  * YAML core tag. `included` says the value is a file's text an `!include` read: untagged, its
  * style `literal` and its `raw` the `!include` as written. `verbatim` says the value is text
- * that is never a template: the text `!include(str)` read, or a string in a value `!include(T)`
- * read.
+ * that is never a template: the text `!include(str)` read, a string in a value `!include(T)`
+ * read, or a string in a host's fill.
  */
 export interface ScalarDef {
   readonly kind: "scalar";
@@ -164,6 +187,11 @@ export interface ScalarDef {
   readonly tag: string | null;
   readonly included: boolean;
   readonly verbatim: boolean;
+  /**
+   * The `[start, end)` offsets in `value` that verbatim fills took at text holes, text never read as
+   * a template; `null` when none did.
+   */
+  readonly verbatimParts: readonly (readonly [number, number])[] | null;
 }
 
 /**

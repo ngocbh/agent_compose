@@ -671,7 +671,7 @@ const ANCHOR_ON_HOLE =
 /** Return a scalar's definition: read as written, its lines not located, neither included nor verbatim. */
 function scalarDefinition(value: Value, range: SourceRange, raw: string, style: ScalarStyle, tag: string | null): ScalarDef {
   const written = { kind: "scalar", value, range, raw, constructedLineRanges: null, style, tag } as const;
-  return Object.freeze({ ...written, included: false, verbatim: false });
+  return Object.freeze({ ...written, included: false, verbatim: false, verbatimParts: null });
 }
 
 /** The message for core tag `tag` on a hole. */
@@ -901,6 +901,7 @@ function build(
       tag: null,
       included: false,
       verbatim: false,
+      verbatimParts: null,
     };
     const none = { holeDefs: new Map(), holeNodes: new Set<Node>() };
     return { definitions: [Object.freeze(empty)], ids, nonTextKey: null, includes: [], typedIncludes, ...none };
@@ -935,6 +936,7 @@ function build(
         tag: null,
         included: false,
         verbatim: false,
+        verbatimParts: null,
       }),
     );
     values.push(null);
@@ -1174,6 +1176,7 @@ function build(
       tag: text === undefined ? INCLUDE_TAG : null,
       included: text !== undefined,
       verbatim: false,
+      verbatimParts: null,
     });
     return id;
   };
@@ -1213,6 +1216,7 @@ function build(
         tag: `${INCLUDE_TAG}(${type})`,
         included: false,
         verbatim: false,
+        verbatimParts: null,
       });
       return id;
     }
@@ -1232,6 +1236,7 @@ function build(
       tag: type,
       included: false,
       verbatim: true,
+      verbatimParts: null,
     });
     typedIncludes.set(id, Object.freeze({ type, path, written, data: null, text: text! }));
     return id;
@@ -1388,6 +1393,7 @@ function build(
         tag,
         included: false,
         verbatim: false,
+        verbatimParts: null,
       });
       if (held !== null) holeDefs.set(id, held);
       return id;
