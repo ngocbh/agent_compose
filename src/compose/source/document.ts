@@ -1316,8 +1316,8 @@ function build(
    * other keys) as the value of the whole-value hole `node` named `name`, and return its root's
    * id. Each copy sits at the hole's `range`, as a `FillRange` naming its own place in the layer;
    * the root takes the hole's local tag `tag`, and every other copy is untagged. A copy keeps its
-   * style, raw text and marks. A layer is plain YAML, so the subtree is a tree, each mapping one
-   * leaf of arcs.
+   * style, raw text and marks, and a verbatim fill's strings are marked `verbatim`. A layer is plain
+   * YAML, so the subtree is a tree, each mapping one leaf of arcs.
    */
   const graftFill = (node: AnchoredNode, name: string, fill: Fill, tag: string | null, range: SourceRange): number => {
     const from = fill.layer._definitions;
@@ -1344,7 +1344,15 @@ function build(
       values.push(definition.value);
       if (definition.kind === "scalar") {
         definitions.push(
-          Object.freeze({ ...definition, range: located(definition.range), constructedLineRanges: null, tag: own, verbatimParts: null }),
+          Object.freeze({
+            ...definition,
+            range: located(definition.range),
+            constructedLineRanges: null,
+            tag: own,
+            // A host's value is data: no field reads it as a text template.
+            verbatim: definition.verbatim || (fill.verbatim && typeof definition.value === "string"),
+            verbatimParts: null,
+          }),
         );
       } else if (definition.kind === "sequence") {
         const itemDefinitions = Object.freeze(definition.itemDefinitions.map((item) => renumber.get(item)!));

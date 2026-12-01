@@ -122,3 +122,18 @@ describe("whole-value holes", () => {
     expect(filled("a: {{x}}\nb: {{y}}\n", fillsOf("  x: 1\n")).holes.map((hole) => hole.name)).toEqual(["y"]);
   });
 });
+
+describe("marks on copies", () => {
+  test("a verbatim fill's strings are marked verbatim; an authored fill's are not", () => {
+    const lines = "  v: {k: 'a ${x}', n: [1, 'b']}\n";
+    const host = filled("a: {{v}}\n", fillsOf(lines, { verbatim: true })).root.child("a");
+    expect([host.child("k").verbatim, host.child("n").child(1).verbatim, host.child("n").child(0).verbatim]).toEqual([true, true, false]);
+    expect(filled("a: {{v}}\n", fillsOf(lines)).root.child("a").child("k").verbatim).toBe(false);
+  });
+
+  test("an !include(str) fill stays verbatim and untagged; an !include fill stays included", () => {
+    const layer = SourceDocument.parseFilling("fill:\n  s: !include(str) a.md\n  t: !include a.md\n", "f.yaml", new Map([["a.md", "x $$ y\n"]]));
+    const root = filled("a: {{s}}\nb: {{t}}\n", layer.fills("fill")).root;
+    expect([root.child("a").verbatim, root.child("a").tag, root.child("b").included]).toEqual([true, null, true]);
+  });
+});
