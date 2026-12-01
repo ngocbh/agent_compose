@@ -11,7 +11,7 @@
  *
  * A `call:` resolves a compiler-owned inline body, then an in-file `defs:` callable (built by the
  * same `assemble`), then a `uses:` alias resolved through the injected `childResolver`
- * (`(path, version) -> ComposedFlow`, sync or async). Every alias resolves, in source order, before
+ * (`(path, version, from) -> ComposedFlow`, sync or async). Every alias resolves, in source order, before
  * any def or the root assembles, so assembly itself stays synchronous and reads each import from
  * the scope's memo. A recursive or mutually recursive def is refused. The loader derives the
  * callable's signature and bakes its compiled flow onto the built `CallNode` so `run` drives the
@@ -123,10 +123,16 @@ import {
 
 /**
  * Resolves a `uses:` ref to its flow: `path` is the ref's flow path and `version` its
- * `@<version>` (`null` when unpinned). It may return the flow or a promise of it; a pinned ref's
- * flow must declare that `version`, or the load fails.
+ * `@<version>` (`null` when unpinned). `from` is the real path of the folder the ref resolves
+ * against: the folder of the file that wrote it, the flow template's for a filled flow, so a host
+ * resolves `resolve(from, path + ".yaml")`. It may return the flow or a promise of it; a pinned
+ * ref's flow must declare that `version`, or the load fails.
  */
-export type ChildResolver = (path: string, version: string | null) => ComposedFlow | Promise<ComposedFlow>;
+export type ChildResolver = (
+  path: string,
+  version: string | null,
+  from: string,
+) => ComposedFlow | Promise<ComposedFlow>;
 
 const UNLOCATED_DIAGNOSTICS = new LoadDiagnostics();
 
@@ -966,8 +972,8 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const resolver: ChildResolver | null =
     childResolver === null
       ? null
-      : async (path, version) => {
-          const child = await childResolver(path, version);
+      : async (path, version, from) => {
+          const child = await childResolver(path, version, from);
           hosted.set(usesRef(path, version), child);
           return child;
         };
@@ -2235,7 +2241,8 @@ export class CallableScope implements AssemblyScope {
       if (active >= limit) throw this.#importTooDeep(alias, active + 1, limit);
       let child: unknown;
       try {
-        child = await ACTIVE_IMPORTS.run(active + 1, () => external(ref.path, ref.version));
+        const from = this.#baseDir ?? process.cwd();
+        child = await ACTIVE_IMPORTS.run(active + 1, () => external(ref.path, ref.version, from));
       } catch (error) {
         if (error instanceof LoadError) throw error;
         // A resolver's own failure is a load error.
