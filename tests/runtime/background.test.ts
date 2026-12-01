@@ -12,10 +12,18 @@ import { loadFlow } from "../../src/compose/loader.ts";
 import { Parameter, ValueContract } from "../../src/nodes/contracts.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { cancel } from "../../src/run.ts";
-import { applyBackgroundRecord, BackgroundState, openOnInbox, openOnInboxAt, settleAtEnd } from "../../src/runtime/background.ts";
+import {
+  applyBackgroundRecord,
+  BackgroundState,
+  cancelledSince,
+  openOnInbox,
+  openOnInboxAt,
+  settleAtEnd,
+} from "../../src/runtime/background.ts";
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { type DeliveryOp, prepareDelivery } from "../../src/runtime/engine.ts";
 import {
+  BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
   decodeRecord,
@@ -110,12 +118,12 @@ test("the map's JSON form is checked field by field", () => {
   applyBackgroundRecord(b, { seq: 9, record: yieldRecord("chat") });
   const json = JSON.parse(JSON.stringify(b)) as { calls: [string, Record<string, unknown>][] };
   const [[, call]] = json.calls as [[string, Record<string, unknown>]];
-  const damaged = (change: Record<string, unknown>, handle = H) => ({ calls: [[handle, { ...call, ...change }]] });
+  const damaged = (change: Record<string, unknown>, handle = H) => ({ calls: [[handle, { ...call, ...change }]], interruptCancels: [] });
   expect(() => BackgroundState.fromJSON(damaged({}, "other"))).toThrow("background JSON calls 'other' holds handle");
   expect(() => BackgroundState.fromJSON(damaged({ moved: "later" }))).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(damaged({ yieldSeq: 1.5 }))).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(damaged({ outcome: "done" }))).toThrow("an open call has no outcome");
-  expect(() => BackgroundState.fromJSON({ calls: [], more: [] })).toThrow(RangeError);
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], more: [] })).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(null)).toThrow(RangeError);
 });
 
@@ -327,6 +335,57 @@ test("background_settled settles an open call as it says, keeps its result, and 
   // A result past the run's limit is refused, as an end note's is.
   const big = withOpenHandle();
   expect((thrown(() => prepareDelivery(big.state, settleOp(H, "refused", "x".repeat(2 * 1024 * 1024)))) as DeliveryRefused).reason).toBe("too_large");
+});
+
+/** A map whose calls `handles` are open on inbox `m`, yielded at seqs 9, 10, …, each signed `build <k>`. */
+function mapWithOpen(...handles: string[]): BackgroundState {
+  const b = new BackgroundState();
+  handles.forEach((handle, index) => {
+    applyBackgroundRecord(b, { seq: 9 + index, record: yieldRecord("chat", { handle, label: `build ${index + 1}` }) });
+  });
+  return b;
+}
+
+test("background_cancelled settles each call it names in one record; an interrupt's is kept as its inbox's cancel", () => {
+  const record = new BackgroundCancelledRecord({ inbox: "m", handles: [H, OTHER], by: null, why: "host" });
+  const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 15, record);
+  expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
+  expect(() => new BackgroundCancelledRecord({ inbox: null, handles: [H], why: "host" })).toThrow("only a stop's cancel names no inbox");
+  expect(() => new BackgroundCancelledRecord({ inbox: "m", handles: [H], why: "stop" })).toThrow("a stop's cancel names no inbox");
+  expect(() => new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "host" })).toThrow("only an interrupt's cancel may name no handle");
+  expect(() => new BackgroundCancelledRecord({ inbox: "m", handles: [OTHER, H], why: "host" })).toThrow("handles must be sorted");
+  const b = mapWithOpen(H, OTHER);
+  applyBackgroundRecord(b, { seq: 15, record });
+  expect([H, OTHER].map((h) => [b.calls.get(h)!.outcome, b.calls.get(h)!.delivered, b.calls.get(h)!.settledAt])).toEqual([
+    ["cancelled", "none", 15],
+    ["cancelled", "none", 15],
+  ]);
+  // Only an interrupt's cancel counts for the calls its agents were moving, and it may name none.
+  expect(cancelledSince(b, "m", 0)).toBe(false);
+  applyBackgroundRecord(b, { seq: 16, record: new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "interrupt" }) });
+  expect([cancelledSince(b, "m", 15), cancelledSince(b, "m", 16), cancelledSince(b, "n", 0)]).toEqual([true, false, false]);
+  expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [["m", "x"]] })).toThrow("must be [inbox, seq] pairs");
+});
+
+test("a cancel delivery names open calls of its inbox, leaves settled ones out, and a replay refuses one that names a settled call", () => {
+  const { log, state } = withOpenHandle();
+  const cancel = (inbox: string, handles: string[] | null) => prepareDelivery(state, { kind: "background_cancel", inbox, handles, why: "host" });
+  expect((thrown(() => cancel("m", [OTHER])) as DeliveryRefused).reason).toBe("unknown_call");
+  expect((thrown(() => cancel("n", [H])) as DeliveryRefused).reason).toBe("unknown_call");
+  expect((thrown(() => cancel("q", null)) as DeliveryRefused).reason).toBe("unknown_inbox");
+  expect(cancel("n", null)).toBeNull();
+  const prepared = cancel("m", null) as PreparedTransition;
+  commitPrepared(log, state, prepared);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "cancelled", delivered: "none", settledAt: prepared.expectedSequence });
+  expect([cancel("m", [H]), cancel("m", null)]).toEqual([null, null]);
+  const records = readRunLog(log.path);
+  const replayed = replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow });
+  expect(replayed.background).toEqual(state.background);
+  expect(() => prepareRecord(replayed, records.at(-1)!.record)).toThrow(`background call '${H}' already settled`);
+  const scan = emptyRunScan();
+  for (const envelope of records) foldRunScan(scan, envelope);
+  expect(scan.background).toEqual(state.background);
 });
 
 test("a held end is owed under its settle's seq; a note sent again is taken only for what the call owes, and pays it", () => {

@@ -540,7 +540,7 @@ test("the interrupt delivery op prepares the interrupt; a missing running is non
   // rule, and only the waiting reader is named.
   const offline = prepareDelivery(state, { kind: "interrupt", inbox: "msgs" }) as PreparedTransition;
   expect([...(offline.record as InterruptedRecord).nodes]).toEqual(["w"]);
-  expect(() => prepareDelivery(state, { kind: "nope" } as never)).toThrow(/send, withdraw, complete, release, close, interrupt, cancel or background_settled/);
+  expect(() => prepareDelivery(state, { kind: "nope" } as never)).toThrow(/send, withdraw, complete, release, close, interrupt, cancel, background_settled or background_cancel/);
 });
 
 // --- The remembered Stop's window ------------------------------------------------------------- //

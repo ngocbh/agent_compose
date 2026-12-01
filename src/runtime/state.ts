@@ -92,6 +92,8 @@ import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, settleAt
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
+  type BackgroundCancelBy,
+  BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
   canonicalSeed,
@@ -866,6 +868,12 @@ interface BackgroundSettledDelta {
   readonly handle: string;
 }
 
+/** Cancelling background calls; the background fold applies it. */
+interface BackgroundCancelledDelta {
+  readonly kind: "backgroundCancelled";
+  readonly handles: readonly string[];
+}
+
 /** Interrupting steer-inbox readers; the waits fold applies it. `closedCalls` are the host calls it closes. */
 interface InterruptedDelta {
   readonly kind: "interrupted";
@@ -911,7 +919,8 @@ interface FrontierPlan extends PlanAnchors {
     | InboxClosedDelta
     | InboxWithdrawnDelta
     | InterruptedDelta
-    | BackgroundSettledDelta;
+    | BackgroundSettledDelta
+    | BackgroundCancelledDelta;
 }
 
 /** The touched coordinates of one successful output commit. */
@@ -1514,6 +1523,51 @@ function settleRefusal(state: RunState, record: BackgroundSettledRecord): { reas
   const size = record.result === null ? 0 : eventBytes(record.result);
   if (size <= state.runDefaults.maxEventBytes) return null;
   return { reason: "too_large", message: eventTooLarge(`the result of background call ${handle}`, size, state) };
+}
+
+/**
+ * Prepare the cancel of background calls of the top-level inbox `inbox`, or of any inbox for a host
+ * stop (`inbox` null): those `handles` names, else every one open. A named call that already
+ * settled is left out, so a cancel made again appends nothing.
+ *
+ * @returns The canonical `BackgroundCancelledRecord` and its plan, with no observers; `null` when
+ *   none of the calls is open.
+ * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
+ *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no such
+ *   inbox; `unknown_call` when a named handle is no call of the inbox.
+ */
+export function prepareBackgroundCancelled(
+  state: RunState,
+  cancel: { inbox: string | null; handles: readonly string[] | null; why: BackgroundCancelBy; by?: Author | null },
+): PreparedTransition | null {
+  if (!isExactly(state, RunState)) throw new YianTypeError("prepareBackgroundCancelled expects a RunState");
+  requireDeliverable(state);
+  const { inbox, handles, why, by = null } = cancel;
+  if (inbox !== null) requireDeclaredInbox(state, inbox);
+  const calls = [...state.background.calls.values()].filter((call) => inbox === null || call.inbox === inbox);
+  for (const handle of handles ?? []) {
+    if (!calls.some((call) => call.handle === handle)) {
+      const of = inbox === null ? "" : ` of inbox ${reprText(inbox)}`;
+      throw new DeliveryRefused("unknown_call", `the run has no background call ${reprText(handle)}${of}`);
+    }
+  }
+  const open = calls.filter((call) => call.state === "open" && (handles === null || handles.includes(call.handle)));
+  if (open.length === 0) return null;
+  const sorted = open.map((call) => call.handle).sort(compareCodeUnits);
+  return prepareRecord(state, new BackgroundCancelledRecord({ inbox, handles: sorted, by, why }));
+}
+
+/** Why the run refuses `record`: a handle it names is no open call of its inbox; `null` when it doesn't. */
+function cancelRefusal(state: RunState, record: BackgroundCancelledRecord): string | null {
+  if (record.inbox !== null && inboxElementType(state, record.inbox) === null) return `the run has no inbox ${reprText(record.inbox)}`;
+  for (const handle of record.handles) {
+    const call = state.background.calls.get(handle);
+    if (call === undefined || (record.inbox !== null && call.inbox !== record.inbox)) {
+      return `the run has no background call ${reprText(handle)} of inbox ${reprText(record.inbox ?? "")}`;
+    }
+    if (call.state !== "open") return `background call ${reprText(handle)} already settled`;
+  }
+  return null;
 }
 
 /**
@@ -2451,6 +2505,7 @@ const FRONTIER_RECORDS = [
   InboxWithdrawnRecord,
   InterruptedRecord,
   BackgroundSettledRecord,
+  BackgroundCancelledRecord,
 ] as const;
 
 /**
@@ -2582,6 +2637,10 @@ export function prepareRecord(
     const refused = settleRefusal(state, canonical);
     if (refused !== null) throw new YianRangeError(refused.message);
     delta = { kind: "backgroundSettled", handle: canonical.handle };
+  } else if (isExactly(canonical, BackgroundCancelledRecord)) {
+    const refused = cancelRefusal(state, canonical);
+    if (refused !== null) throw new YianRangeError(refused);
+    delta = { kind: "backgroundCancelled", handles: canonical.handles };
   } else if (isExactly(canonical, InboxClosedRecord)) {
     validateInboxClosed(state, canonical);
     delta = { kind: "inboxClosed", inbox: canonical.inbox };
@@ -2636,6 +2695,7 @@ function frontierObservers(record: RunRecord, delta: FrontierPlan["delta"]): Run
     case "inboxClosed":
     case "withdrawn":
     case "backgroundSettled":
+    case "backgroundCancelled":
       return [];
   }
 }
@@ -3581,6 +3641,8 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     if (!sameItems(delta.nodeIds, record.nodes)) throw new YianRangeError("frontier interrupt delta disagrees with its record");
   } else if (isExactly(record, BackgroundSettledRecord) && delta.kind === "backgroundSettled") {
     if (delta.handle !== record.handle) throw new YianRangeError("frontier settle delta disagrees with its record");
+  } else if (isExactly(record, BackgroundCancelledRecord) && delta.kind === "backgroundCancelled") {
+    if (!sameItems(delta.handles, record.handles)) throw new YianRangeError("frontier cancel delta disagrees with its record");
   } else {
     throw new YianTypeError("frontier record and prevalidated delta disagree");
   }
@@ -3655,6 +3717,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     case "runWaiting":
     case "inboxClosed":
     case "backgroundSettled":
+    case "backgroundCancelled":
       break;
   }
   state.nextSequence = prepared.expectedSequence + 1;

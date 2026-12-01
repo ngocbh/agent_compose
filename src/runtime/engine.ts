@@ -66,6 +66,7 @@ import {
 import type { LiveChannel } from "./live.ts";
 import {
   type BackgroundSend,
+  type BackgroundCancelBy,
   type BackgroundSettledRecord,
   InterruptedRecord,
   isRunLog,
@@ -92,6 +93,7 @@ import {
   prepareFlowCallFailed,
   prepareFlowExpanded,
   prepareAppliedStop,
+  prepareBackgroundCancelled,
   prepareBackgroundSettled,
   prepareComplete,
   prepareInboxClosed,
@@ -269,7 +271,8 @@ export function resumedAttemptEvents(state: RunState, record: RunResumedRecord):
 
 /**
  * One host delivery: a send, a withdraw of an inbox's unread sends (every one, or the ones `events`
- * names), a completed call, a released hold, an inbox close, an interrupt or a cancel, and who
+ * names), a completed call, a released hold, an inbox close, an interrupt or a cancel, a settle or
+ * a cancel of background calls (all of an inbox's open ones when `handles` is absent), and who
  * makes it (`by`, recorded on its record).
  * An interrupt's `running` are the in-flight readers of its inbox, which only the engine knows;
  * absent offline: then any in-flight node counts as an open reader for the idle rule. Its
@@ -291,6 +294,12 @@ export type DeliveryOp = (
   | { readonly kind: "interrupt"; readonly inbox: string; readonly running?: readonly string[]; readonly standing?: boolean }
   | { readonly kind: "cancel" }
   | ({ readonly kind: "background_settled" } & ConstructorParameters<typeof BackgroundSettledRecord>[0])
+  | {
+      readonly kind: "background_cancel";
+      readonly inbox: string | null;
+      readonly handles?: readonly string[] | null;
+      readonly why: BackgroundCancelBy;
+    }
 ) & { readonly by?: Author | null };
 
 /**
@@ -324,11 +333,13 @@ export function prepareDelivery(state: RunState, op: DeliveryOp): PreparedTransi
       const { handle, outcome, delivered, result } = op;
       return prepareBackgroundSettled(state, { handle, outcome, delivered, result });
     }
+    case "background_cancel":
+      return prepareBackgroundCancelled(state, { inbox: op.inbox, handles: op.handles ?? null, why: op.why, by });
     default: {
       const unknown: never = op;
       const kind = (unknown as { readonly kind: unknown }).kind;
       throw new YianTypeError(
-        `a delivery's kind must be send, withdraw, complete, release, close, interrupt, cancel or background_settled, got ${reprText(String(kind))}`,
+        `a delivery's kind must be send, withdraw, complete, release, close, interrupt, cancel, background_settled or background_cancel, got ${reprText(String(kind))}`,
       );
     }
   }

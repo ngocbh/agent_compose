@@ -14,6 +14,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
 import {
+  BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
   InboxWithdrawnRecord,
@@ -81,13 +82,18 @@ const CALL_KEYS = [
   "settledAt", "notes", "sent", "owed", "endSent",
 ] as const;
 
-/** The background calls a run's records build, by handle, in yield order. */
+/**
+ * The background calls a run's records build, by handle, in yield order, and the seq of the latest
+ * interrupt that cancelled each steer inbox's calls.
+ */
 export class BackgroundState {
   readonly calls = new Map<string, BackgroundCall>();
+  /** By inbox: the seq of the latest `interrupted` with `cancel_background`, or `background_cancelled` by an interrupt. */
+  readonly interruptCancels = new Map<string, number>();
 
-  /** Return the plain JSON form, the map as its `[handle, call]` entries in order. */
-  toJSON(): { calls: [string, BackgroundCall][] } {
-    return { calls: [...this.calls] };
+  /** Return the plain JSON form, each map as its entries in order. */
+  toJSON(): { calls: [string, BackgroundCall][]; interruptCancels: [string, number][] } {
+    return { calls: [...this.calls], interruptCancels: [...this.interruptCancels] };
   }
 
   /**
@@ -97,13 +103,23 @@ export class BackgroundState {
    * @throws RangeError when `json` isn't such a form.
    */
   static fromJSON(json: unknown): BackgroundState {
-    const entries = isRecord(json) && Object.keys(json).length === 1 ? json["calls"] : undefined;
-    if (!Array.isArray(entries)) throw new YianRangeError("background JSON must hold exactly calls, an array");
+    const sized = isRecord(json) && Object.keys(json).length === 2;
+    const [entries, cancels] = sized ? [json["calls"], json["interruptCancels"]] : [];
+    if (!Array.isArray(entries) || !Array.isArray(cancels)) {
+      throw new YianRangeError("background JSON must hold exactly calls and interruptCancels, arrays");
+    }
     const state = new BackgroundState();
     for (const entry of entries) {
       const [handle, call] = Array.isArray(entry) && entry.length === 2 ? entry : [];
       if (typeof handle !== "string") throw new YianRangeError("background JSON calls must be [handle, call] pairs");
       state.calls.set(handle, callFromJson(call, handle));
+    }
+    for (const entry of cancels) {
+      const [inbox, seq] = Array.isArray(entry) && entry.length === 2 ? [entry[0], intOrNull(entry[1])] : [];
+      if (typeof inbox !== "string" || seq === null || seq === undefined) {
+        throw new YianRangeError("background JSON interruptCancels must be [inbox, seq] pairs");
+      }
+      state.interruptCancels.set(inbox, seq);
     }
     return state;
   }
@@ -258,8 +274,9 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * (its result stays in the send, at `settledAt`), as a `background_settled` settles it as that
  * says (its result stays there), and a note it sends while it runs counts. A withdraw by a call's
  * own `by` makes the note it takes owed, as a held end's settle is; any other that takes the send
- * of its end leaves it `withdrawn`. A
- * handle already in the map is never opened again, and a send the run would refuse
+ * of its end leaves it `withdrawn`. A `background_cancelled` settles each call it names
+ * `cancelled`, and one by an interrupt is kept as its inbox's latest interrupt-cancel. A handle
+ * already in the map is never opened again, and a send the run would refuse
  * (`backgroundSendRefusal`) changes nothing.
  */
 export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly seq: number; readonly record: RunRecord }): void {
@@ -286,6 +303,11 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     if (call?.state !== "open") return;
     Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     if (record.delivered === "held") call.owed.push(seq);
+    return;
+  }
+  if (record instanceof BackgroundCancelledRecord) {
+    for (const handle of record.handles) cancelAt(b.calls.get(handle), seq);
+    if (record.why === "interrupt") b.interruptCancels.set(record.inbox!, seq);
     return;
   }
   if (record instanceof InboxWithdrawnRecord) {
@@ -321,11 +343,20 @@ export function backgroundSendRefusal(
   return null;
 }
 
+/** Settle `call`, when it is open, `cancelled` at `seq`; none was delivered. */
+function cancelAt(call: BackgroundCall | undefined, seq: number): void {
+  if (call?.state === "open") Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", settledAt: seq });
+}
+
 /** Settle every open call `cancelled` at `seq`, the commit that ended the run; none was delivered. */
 export function settleAtEnd(b: BackgroundState, seq: number): void {
-  for (const call of b.calls.values()) {
-    if (call.state === "open") Object.assign(call, { state: "settled", outcome: "cancelled", delivered: "none", settledAt: seq });
-  }
+  for (const call of b.calls.values()) cancelAt(call, seq);
+}
+
+/** Whether an interrupt recorded after the record at `seq` cancelled the calls of `inbox`. */
+export function cancelledSince(b: BackgroundState, inbox: string, seq: number): boolean {
+  const at = b.interruptCancels.get(inbox);
+  return at !== undefined && at > seq;
 }
 
 /** Return the open calls of `inbox`, in yield order. */
