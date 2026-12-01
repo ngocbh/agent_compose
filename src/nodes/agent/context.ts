@@ -26,7 +26,7 @@ import type { ToolSet } from "../../tools/registry.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import { eventBytes, type JsonObject, logJson } from "../../typesys/json.ts";
 import { FileRef, jsonSafeText, type Type, type ValueRecord } from "../../typesys/values.ts";
-import { type BackgroundMove, CapabilityFault, type NodeBackground, type NodeCaps, type SteerInbox } from "../base.ts";
+import { type BackgroundMove, type CallEnd, CapabilityFault, type NodeBackground, type NodeCaps, type SteerInbox } from "../base.ts";
 import type { NodeSteps } from "../contracts.ts";
 import type { CloserReason } from "./results.ts";
 import { foldSteps, type NumberedStep, type SteerRender, type StepExchange, steerValues } from "./messages.ts";
@@ -171,6 +171,14 @@ export interface ToolResultFields {
   readonly note?: string | null;
   /** Set only on a call's yield: the facts of its move to the background, which open its handle. */
   readonly background?: YieldFields | null;
+  /** The background calls whose ends the call's result shows (`BackgroundClaim.show`), which it settles. */
+  readonly shows?: readonly ShownEnd[];
+}
+
+/** A background call's end a call's result shows. */
+export interface ShownEnd {
+  readonly handle: string;
+  readonly outcome: CallEnd["outcome"];
 }
 
 /** What a yield records of a call that moved to the background, which its record opens. */
@@ -586,7 +594,7 @@ export class AgentSteps {
 
   /**
    * Write a tool call's result as a `tool_result` step: `call_id`, `started_at`, `output`,
-   * `is_error`, and `closed`, `note` and a yield's `background` when given.
+   * `is_error`, and `closed`, `note`, a yield's `background` and the ends it `shows` when given.
    *
    * @returns The step's `n`.
    * @throws Whatever `NodeSteps.record` throws.
@@ -602,6 +610,7 @@ export class AgentSteps {
     if (result.closed !== undefined) step["closed"] = result.closed;
     if (result.note != null) step["note"] = result.note;
     if (result.background != null) step["background"] = { ...result.background };
+    if (result.shows !== undefined && result.shows.length > 0) step["shows"] = result.shows.map(({ handle, outcome }) => ({ handle, outcome }));
     const n = this.#record(step, options);
     this.#answered.add(result.callId);
     return n;

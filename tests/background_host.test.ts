@@ -1037,3 +1037,30 @@ test("a withdraw by the call's own by outside a hold owes the note, and it goes 
   await until(() => sendsOf(log).at(-1)!.key === `background:${H}:end:again:${note.seq}`);
   expect(callOf(log, H)!.owed).toEqual([]);
 });
+
+test("a claimed end is shown in the claimer's result, which settles the call shown, and no note goes", async () => {
+  const build = slowTool({ wait: 0 });
+  const read = tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    execute: async (_args, ctx) => {
+      const claim = ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle);
+      build.finish("exit 0");
+      const { text } = await claim.ended;
+      claim.show();
+      return `read: ${text}`;
+    },
+  });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("done")], CONFIG);
+  const flow = chatLoop({ times: 2, tools: ["build", "read"] });
+  const { log } = await chat(flow, { tools: { build: build.tool, read }, models: serving(model) }, "go");
+  const handle = handleOf(log, "c1");
+  const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "c2")!;
+  expect(step["shows"]).toEqual([{ handle, outcome: "done" }]);
+  expect(step["output"]).toBe(`read: build 1 (handle \`${handle}\`) ended after 0 s: done.\n\nexit 0`);
+  const seq = readRunLog(log).find(({ record }) => record instanceof NodeStepRecord && record.step["call_id"] === "c2")!.seq;
+  expect(callOf(log, handle)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: seq });
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+});

@@ -88,7 +88,15 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, openOnInbox, settleAtEnd, yieldFacts } from "./background.ts";
+import {
+  applyBackgroundRecord,
+  BackgroundState,
+  backgroundSendRefusal,
+  openOnInbox,
+  settleAtEnd,
+  shownEnds,
+  yieldFacts,
+} from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -4619,6 +4627,7 @@ function validateNodeStep(state: RunState, record: NodeStepRecord): void {
   const step = record.step;
   if (step["kind"] === "tool_result") {
     if (Object.hasOwn(step, "background")) validateYieldStep(state, nodeId, step, idle);
+    if (Object.hasOwn(step, "shows")) validateShowsStep(state, nodeId, step, idle);
     validateToolResultStep(state, nodeId, step, idle);
   } else if (step["kind"] === "released") {
     validateReleasedStep(state, nodeId, step);
@@ -4766,15 +4775,41 @@ function validateYieldStep(state: RunState, nodeId: string, step: Readonly<JsonO
   }
   // The top-level inbox, which the end note is sent to, whatever a def's input declared it as.
   if (!inboxHoldsMessages(state, inbox)) throw new YianRangeError(`a yield's inbox ${reprText(inbox)} can't hold a Message`);
-  const calls = [...state.background.calls.values()];
-  // What the state knows of the node's steer inbox: its steer steps' and its earlier yields' inbox.
-  const steer = (state.nodeSteps.get(nodeId) ?? []).find((prior) => prior["kind"] === "steer");
-  const reads = steer?.["inbox"] ?? calls.find((call) => call.node === nodeId)?.inbox;
+  const reads = steerInboxOf(state, nodeId);
   if (reads !== undefined && reads !== inbox) {
-    throw new YianRangeError(`node ${reprText(nodeId)} reads steer inbox ${reprText(String(reads))}, not ${reprText(inbox)}`);
+    throw new YianRangeError(`node ${reprText(nodeId)} reads steer inbox ${reprText(reads)}, not ${reprText(inbox)}`);
   }
   if (state.background.calls.has(handle)) throw new YianRangeError(`call ${reprText(handle)} already moved to the background`);
-  if (calls.some((call) => call.label === label)) throw new YianRangeError(`label \`${label}\` is already used in this run`);
+  if ([...state.background.calls.values()].some((call) => call.label === label)) {
+    throw new YianRangeError(`label \`${label}\` is already used in this run`);
+  }
+}
+
+/** What the state knows of the steer inbox node `nodeId` reads: its steer steps', else its earlier yields'. */
+function steerInboxOf(state: RunState, nodeId: string): string | undefined {
+  const steer = (state.nodeSteps.get(nodeId) ?? []).find((prior) => prior["kind"] === "steer");
+  return steer === undefined ? [...state.background.calls.values()].find((call) => call.node === nodeId)?.inbox : String(steer["inbox"]);
+}
+
+/**
+ * Require a claimer's `tool_result`, whose `shows` settles background calls `shown`, to be written
+ * by a running node that lets its tools run in the background, in the shape `shownEnds` reads, each
+ * call it shows open and of the steer inbox the state knows the node reads.
+ */
+function validateShowsStep(state: RunState, nodeId: string, step: Readonly<JsonObject>, idle: boolean): void {
+  if (!state.flow.nodes.get(nodeId)!.allowsBackgroundTools()) {
+    throw new YianRangeError(`node ${reprText(nodeId)} doesn't run tools in the background`);
+  }
+  if (idle) throw new YianRangeError(`${idleNode(state, nodeId)} shows no background call; only a running node does`);
+  const reads = steerInboxOf(state, nodeId);
+  for (const { handle } of shownEnds(step)) {
+    const call = state.background.calls.get(handle);
+    const shows = `a tool_result shows background call ${reprText(handle)}`;
+    if (call?.state !== "open") throw new YianRangeError(`${shows}, which isn't open`);
+    if (reads !== undefined && call.inbox !== reads) {
+      throw new YianRangeError(`${shows} of inbox ${reprText(call.inbox)}; node ${reprText(nodeId)} reads ${reprText(reads)}`);
+    }
+  }
 }
 
 /** The steps' fields only an AGENT's `pending` step holds. */

@@ -116,6 +116,7 @@ import {
 } from "./context.ts";
 import {
   backgroundCallsOf,
+  type CallClaims,
   capRefusal,
   link,
   Moved,
@@ -695,6 +696,8 @@ interface PlannedCall {
   readonly invoke: (signal: AbortSignal, background?: BackgroundContext | null) => Promise<unknown>;
   /** What the model reads for a call in background mode refused at the cap (`capRefusal`). */
   readonly capped?: string;
+  /** The agent's background calls as the call reaches them, whose claims lapse as it settles; `null` without. */
+  readonly claims?: CallClaims | null;
 }
 
 /** What a call the hook is asked about acts on, as its tool says, and what it reads when that fails. */
@@ -1413,7 +1416,7 @@ async function planCall(
   const target = source === null ? null : { read: () => toolset.gateTarget(checked, options), failed };
   const gate = { source, target, attempt };
   const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
-  return { planned, safe: toolset.isConcurrencySafe(checked) };
+  return { planned: { ...planned, claims: backgroundCalls }, safe: toolset.isConcurrencySafe(checked) };
 }
 
 /**
@@ -1626,7 +1629,9 @@ async function runGroup(
       const content = reported ? reportedText(call.name, value) : toolText(call.name, value);
       // Once the node stopped, the stop may be what ended the call, so its result isn't written.
       if (!signal?.aborted) {
-        turn.steps.toolResult({ callId: call.id, startedAt, output: content, isError: reported, note }, { settled: true });
+        // Only a result the model reads as the call's own shows the ends it claimed.
+        const shows = reported ? [] : (planned.claims?.shows() ?? []);
+        turn.steps.toolResult({ callId: call.id, startedAt, output: content, isError: reported, note, shows }, { settled: true });
       }
       return { content, reported };
     } catch (error) {

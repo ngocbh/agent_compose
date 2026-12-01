@@ -31,7 +31,7 @@ import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
 import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
-import type { AgentRunContext, YieldFields } from "./context.ts";
+import type { AgentRunContext, ShownEnd, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
 import { reportedText, toolText } from "./results.ts";
@@ -50,15 +50,9 @@ export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonO
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
 }
 
-/** A background call's end a call's result shows. */
-export interface ShownEnd {
-  readonly handle: string;
-  readonly outcome: CallEnd["outcome"];
-}
-
 /** The agent's background calls as one of its calls reaches them, and the ends that call showed. */
 export interface CallClaims extends BackgroundCallsContext {
-  /** The ends this call showed, for its result's `shows`. */
+  /** The ends this call showed of calls still open, for its result's `shows`. */
   shows(): readonly ShownEnd[];
   /** This call settled, its result showing `shown`: its other claims lapse, and it claims no more. */
   settle(shown: readonly ShownEnd[]): void;
@@ -89,7 +83,8 @@ export function backgroundCallsOf(ctx: AgentRunContext, claimer: string): CallCl
       };
       return { ended, show };
     },
-    shows: () => [...shown],
+    // A call a record settled meanwhile, a cancel say, can't be shown.
+    shows: () => shown.filter((each) => background.calls(inbox).some((call) => call.handle === each.handle && call.state === "open")),
     settle: (written) => {
       settled = true;
       background.lapse(claimer, written.map((each) => each.handle));

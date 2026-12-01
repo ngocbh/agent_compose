@@ -646,3 +646,40 @@ test("the calls open just before a seq: yielded before it, and settled after it 
   expect(openOnInboxAt(map, "m", 10).map((each) => each.handle)).toEqual(["before, still open", "before, settled after"]);
   expect(openOnInbox(map, "m").map((each) => each.handle)).toEqual(["before, still open", "after"]);
 });
+
+/** A claimer's `tool_result` for its call `c2`, showing `shows`. */
+const claimerStep = (shows: unknown, fields: JsonObject = {}): JsonObject =>
+  ({ kind: "tool_result", call_id: "c2", started_at: FIXED_AT, output: "read: ok", is_error: false, shows, ...fields }) as JsonObject;
+
+test("a claimer's result settles each call it shows shown; the run refuses one that is no open call of its inbox, or shows no end", () => {
+  const { log, state } = withOpenHandle();
+  const refusals: [JsonObject, string][] = [
+    [claimerStep([{ handle: H, outcome: null }]), "a shown call has ended: its outcome can't be null"],
+    [claimerStep([{ handle: H, outcome: "cancelled" }]), "a shown call's outcome must be one of done, failed, timed_out"],
+    [claimerStep([]), "a tool_result's shows must be a non-empty list of {handle, outcome}"],
+    [claimerStep([{ handle: H }]), "a tool_result's shows must be a non-empty list of {handle, outcome}"],
+    [claimerStep([{ handle: H, outcome: "done" }, { handle: H, outcome: "done" }]), "a tool_result shows each call once"],
+    [claimerStep([{ handle: H, outcome: "done" }], { is_error: true }), "only a call's own result shows a background call's end"],
+    [claimerStep([{ handle: OTHER, outcome: "done" }]), `a tool_result shows background call '${OTHER}', which isn't open`],
+  ];
+  for (const [step, message] of refusals) expect(() => prepareNodeStep(state, "chat", step)).toThrow(message);
+  applyBackgroundRecord(state.background, { seq: 3, record: yieldRecord("chat", { handle: OTHER, inbox: "n", label: "build 2" }) });
+  expect(() => prepareNodeStep(state, "chat", claimerStep([{ handle: OTHER, outcome: "done" }]))).toThrow(
+    `a tool_result shows background call '${OTHER}' of inbox 'n'; node 'chat' reads 'm'`,
+  );
+  state.background.calls.delete(OTHER);
+  const shown = prepareNodeStep(state, "chat", claimerStep([{ handle: H, outcome: "done" }]));
+  commitPrepared(log, state, shown);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: shown.expectedSequence });
+  // A replay and a scan settle it the same way, and the fold skips a shows the reducer refuses.
+  const records = readRunLog(log.path);
+  expect(replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow }).background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  const scan = emptyRunScan();
+  for (const each of records) foldRunScan(scan, each);
+  expect(scan.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
+  for (const [step] of refusals.slice(0, -1)) {
+    const b = mapWithOpen(H);
+    applyBackgroundRecord(b, { seq: 30, record: new NodeStepRecord("chat", 3, step) });
+    expect(b.calls.get(H)!.state).toBe("open");
+  }
+});
