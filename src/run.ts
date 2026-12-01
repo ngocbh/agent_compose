@@ -629,7 +629,14 @@ function segmentBackground(
   const labels = backgroundLabels(options);
   const capability: NodeBackground = {
     owner: () => owner.owner(),
-    open: (inbox) => openOnInbox(state.background, inbox),
+    calls: (inbox) =>
+      [...state.background.calls.values()].filter((call) => call.inbox === inbox).map((call) => {
+        const { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered } = call;
+        // A call adopted here runs here, or its end is given or sent here.
+        const adopted = owner.adopted(handle);
+        const here = { here: adopted !== null, progress: adopted?.progress() ?? null, held: adopted !== null && owner.held() };
+        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...here };
+      }),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
     holdsMessages: (inbox) => {
@@ -642,6 +649,8 @@ function segmentBackground(
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
+    claim: (inbox, handle, claimer) => owner.claim(inbox, handle, claimer),
+    lapse: (claimer, shown) => owner.lapse(claimer, shown),
   };
   return { capability, owner };
 }

@@ -9,7 +9,7 @@
  */
 
 import { reprText } from "../diagnostics.ts";
-import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
+import { BACKGROUND_MOVES, type BackgroundMove, type ShownEnd } from "../nodes/base.ts";
 import type { BackgroundCancelWhy } from "../tools/background.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
@@ -238,6 +238,39 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
   return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, cancelled, startedAt };
 }
 
+/** The outcomes of a call whose end a claimer's result may show: one that ran to its end. */
+const SHOWN_OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "timed_out"];
+
+/**
+ * Return the ends the claimer's `step` (a `tool_result` with `shows`) shows: `shows` a non-empty
+ * list of `{handle, outcome}`, each handle a non-empty text named once and each outcome one of
+ * `SHOWN_OUTCOMES`; the step no error, closer or yield. The reducer refuses a step this refuses, and
+ * the fold skips it.
+ *
+ * @throws RangeError naming what the step gets wrong.
+ */
+export function shownEnds(step: Readonly<JsonObject>): ShownEnd[] {
+  const shows = step["shows"];
+  const shape = "a tool_result's shows must be a non-empty list of {handle, outcome}";
+  if (!Array.isArray(shows) || shows.length === 0) throw new YianRangeError(shape);
+  const ends = shows.map((entry): ShownEnd => {
+    const { handle, outcome } = isRecord(entry) ? entry : {};
+    if (!isRecord(entry) || Object.keys(entry).length !== 2 || typeof handle !== "string" || handle === "" || outcome === undefined) {
+      throw new YianRangeError(shape);
+    }
+    if (outcome === null) throw new YianRangeError("a shown call has ended: its outcome can't be null");
+    if (!SHOWN_OUTCOMES.includes(outcome as BackgroundOutcome)) {
+      throw new YianRangeError(`a shown call's outcome must be one of ${SHOWN_OUTCOMES.join(", ")}`);
+    }
+    return { handle, outcome: outcome as ShownEnd["outcome"] };
+  });
+  if (new Set(ends.map((end) => end.handle)).size !== ends.length) throw new YianRangeError("a tool_result shows each call once");
+  if (step["is_error"] !== false || Object.hasOwn(step, "closed") || Object.hasOwn(step, "background")) {
+    throw new YianRangeError("only a call's own result shows a background call's end: no error, closer or yield");
+  }
+  return ends;
+}
+
 /**
  * The call a node step opens: a `tool_result` whose `background` is a yield `yieldFacts` reads, or
  * `null`. The reducer refuses any other before it is recorded, so a scan of any log skips one.
@@ -281,7 +314,8 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
  * `cancelled` when it was cancelled as it moved; an end note's send settles its open call `note`
  * (its result stays in the send, at `settledAt`), as a `background_settled` settles it as that
- * says (its result stays there), and a note it sends while it runs counts. A withdraw by a call's
+ * says (its result stays there), and a claimer's `tool_result` settles each open call it shows
+ * `shown` (its output at `settledAt`); a note a call sends while it runs counts. A withdraw by a call's
  * own `by` makes the note it takes owed, as a held end's settle is, unless the call was cancelled;
  * any other that takes the send of its end leaves it `withdrawn`. A `background_cancelled` settles
  * each call it names `cancelled`, which then owes nothing, as an `interrupted` that cancels
@@ -335,6 +369,20 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
       if (record.by?.kind !== "tool") {
         if (event === call.endSent) call.delivered = "withdrawn";
       } else if (call.outcome !== "cancelled") call.owed = [...call.owed, event].sort((x, y) => x - y);
+    }
+    return;
+  }
+  if (record instanceof NodeStepRecord && record.step["kind"] === "tool_result" && Object.hasOwn(record.step, "shows")) {
+    let ends: ShownEnd[];
+    try {
+      ends = shownEnds(record.step);
+    } catch (error) {
+      if (error instanceof RangeError) return;
+      throw error;
+    }
+    for (const { handle, outcome } of ends) {
+      const call = b.calls.get(handle);
+      if (call?.state === "open") Object.assign(call, { state: "settled", outcome, delivered: "shown", settledAt: seq });
     }
     return;
   }

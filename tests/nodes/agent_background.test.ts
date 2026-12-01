@@ -663,3 +663,45 @@ test("a hook that fails warns once, even when its fallback label is refused too"
   expect(yieldOf(steps, "c1")).toMatchObject({ label: "build 2" });
   expect(warnings).toEqual(["tool `build`'s onYield failed (no shell), so its call is signed `build 2`"]);
 });
+
+test("a tool's call lists the agent's open calls, with how long they ran, their progress and where they run", async () => {
+  // build 1 and build 3 run here, their notes held; build 2's owner is another process; build 0 settled.
+  const background = fakeBackground({ used: ["build 0"], open: ["build 1", "build 2", "build 3"], here: { "build 1": "40%", "build 3": null }, held: true });
+  const lookup = slowTool(null, {}, { endsAtOnce: true, name: "lookup" });
+  await runAgentWith(agentContext({ model: oneCall("lookup"), tools: { lookup: lookup.tool }, background }));
+  expect(lookup.calls[0]!.ctx.backgroundCalls!.list().map(({ handle, label, startedAt, here, progress, held }) => [handle, label, startedAt, here, progress, held])).toEqual([
+    ["r/earlier/1/0", "build 1", 0, true, "40%", true],
+    ["r/earlier/2/0", "build 2", 0, false, null, false],
+    ["r/earlier/3/0", "build 3", 0, true, null, true],
+  ]);
+  // Under background_tools: false a call gets none.
+  await runAgentWith(agentContext({ model: oneCall("lookup"), tools: { lookup: lookup.tool }, background, backgroundTools: false }));
+  expect(lookup.calls[1]!.ctx.backgroundCalls).toBeNull();
+});
+
+test("a tool claims one of the agent's background calls under its own call id, and show() comes only after the end", async () => {
+  const background = fakeBackground({ open: ["build 1"], here: { "build 1": null } });
+  const H1 = "r/earlier/0/0";
+  const shown: unknown[] = [];
+  const read = tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    execute: async (_args, ctx) => {
+      const claim = ctx.backgroundCalls!.claim(H1);
+      try {
+        claim.show();
+      } catch (error) {
+        shown.push((error as Error).message);
+      }
+      background.end(H1, { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" });
+      shown.push(await claim.ended);
+      claim.show();
+      expect(() => ctx.backgroundCalls!.claim("r/elsewhere/0/0")).toThrow("'r/elsewhere/0/0' is not a call this process runs on inbox 'm'");
+      return "read it";
+    },
+  });
+  await runAgentWith(agentContext({ model: oneCall("read"), tools: { read }, background }));
+  expect(shown).toEqual(["show() comes after the call has ended", { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" }]);
+  expect(background.claimed).toEqual([["r/chat/1/0", H1]]);
+});

@@ -69,6 +69,58 @@ export interface BackgroundContext {
   note(text: string, options?: { quiet?: boolean }): Promise<{ sent: boolean; reason?: string }>;
 }
 
+/** One of an agent's background calls still running, as `BackgroundCallsContext.list` gives it. */
+export interface ListedBackgroundCall {
+  /** Its handle: its call id. */
+  readonly handle: string;
+  /** Its tool's name, as the model sees it. */
+  readonly tool: string;
+  /** The label its messages are signed with, such as `build 1`. */
+  readonly label: string;
+  /** When it started, by the run's clock (epoch milliseconds). */
+  readonly startedAt: number;
+  /** Whether this process runs it, or gives or sends its end; else another process runs it. */
+  readonly here: boolean;
+  /** Its latest progress (`BackgroundContext.progress`), when `here`; else `null`. */
+  readonly progress: string | null;
+  /** Whether a host's hold keeps its note, when `here`. */
+  readonly held: boolean;
+}
+
+/** A claim on the end of one of an agent's background calls (`BackgroundCallsContext.claim`). */
+export interface BackgroundClaim {
+  /**
+   * Resolves once the call ends, with how it ended and its end note's text, uncut; or once a record
+   * cancels it, with `cancelled`. Never rejects.
+   */
+  readonly ended: Promise<{ readonly outcome: "done" | "failed" | "timed_out" | "cancelled"; readonly text: string }>;
+  /**
+   * Mark the end as shown: return its text in this call's result, then `show()`, and the result
+   * settles the call `shown`, so no note of it goes. It does nothing once this call has settled or
+   * moved to the background.
+   *
+   * @throws RangeError before `ended` resolved, or for a call that was cancelled.
+   */
+  show(): void;
+}
+
+/**
+ * The background calls of the agent making a call, the calls of its run and steer inbox, as a host
+ * tool's call of an agent with `background_tools: true` reaches them.
+ */
+export interface BackgroundCallsContext {
+  /** The calls still running, in the order they moved. */
+  list(): readonly ListedBackgroundCall[];
+  /**
+   * Claim the end of call `handle`, which this process runs: while the claim stands no note of it
+   * goes. Without `show()`, the claim lapses when this call settles, and the end goes as a note.
+   *
+   * @throws RangeError when this process doesn't run the call, another claim holds it, or this
+   *   call has settled.
+   */
+  claim(handle: string): BackgroundClaim;
+}
+
 /**
  * Who is calling a tool, the host's app object, the call's abort signal, its interrupt signal, its
  * steer signal, and what a call in background mode gets.
@@ -143,10 +195,15 @@ export class ToolContext<T = unknown> {
   readonly steered: AbortSignal;
   /** What a call in background mode gets; `null` for every other call. */
   readonly background: BackgroundContext | null;
+  /**
+   * The agent's background calls, for a host tool's call of an agent with `background_tools: true`;
+   * else `null`, a tool module's call included.
+   */
+  readonly backgroundCalls: BackgroundCallsContext | null;
 
   /**
    * Build a frozen context from its fields; without `interrupted` or `steered`, a signal that never
-   * aborts, and without `background`, `null`.
+   * aborts, and without `background` or `backgroundCalls`, `null`.
    */
   constructor(fields: {
     callId: string;
@@ -159,6 +216,7 @@ export class ToolContext<T = unknown> {
     interrupted?: AbortSignal;
     steered?: AbortSignal;
     background?: BackgroundContext | null;
+    backgroundCalls?: BackgroundCallsContext | null;
   }) {
     this.callId = fields.callId;
     this.attempt = fields.attempt;
@@ -170,6 +228,7 @@ export class ToolContext<T = unknown> {
     this.interrupted = fields.interrupted ?? new AbortController().signal;
     this.steered = fields.steered ?? new AbortController().signal;
     this.background = fields.background ?? null;
+    this.backgroundCalls = fields.backgroundCalls ?? null;
     Object.freeze(this);
   }
 }

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
-import { ScriptedModel } from "../src/llm/testing.ts";
+import { type ScriptedReply, ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
@@ -42,11 +42,14 @@ import {
   type RunLog,
 } from "../src/runtime/log.ts";
 import { commitPrepared, DeliveryRefused, type PreparedTransition } from "../src/runtime/state.ts";
-import { pending, type ToolContext } from "../src/tools/context.ts";
+import { type BackgroundClaim, pending, type ToolContext } from "../src/tools/context.ts";
+import { ReportedToolError } from "../src/tools/errors.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
+import type { ToolEntry } from "../src/tools/registry.ts";
 import {
   type BackgroundCancelled,
+  type BackgroundOptions,
   DEFAULT_PEOPLE,
   isBackgroundCancelled,
   labelStem,
@@ -1036,4 +1039,246 @@ test("a withdraw by the call's own by outside a hold owes the note, and it goes 
   expect(taken.map((event) => event.seq)).toEqual([note.seq]);
   await until(() => sendsOf(log).at(-1)!.key === `background:${H}:end:again:${note.seq}`);
   expect(callOf(log, H)!.owed).toEqual([]);
+});
+
+test("a claimed end is shown in the claimer's result, which settles the call shown, and no note goes", async () => {
+  const build = slowTool({ wait: 0 });
+  const read = tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    execute: async (_args, ctx) => {
+      const claim = ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle);
+      build.finish("exit 0");
+      const { text } = await claim.ended;
+      claim.show();
+      return `read: ${text}`;
+    },
+  });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("done")], CONFIG);
+  const flow = chatLoop({ times: 2, tools: ["build", "read"] });
+  const { log } = await chat(flow, { tools: { build: build.tool, read }, models: serving(model) }, "go");
+  const handle = handleOf(log, "c1");
+  const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "c2")!;
+  expect(step["shows"]).toEqual([{ handle, outcome: "done" }]);
+  expect(step["output"]).toBe(`read: build 1 (handle \`${handle}\`) ended after 0 s: done.\n\nexit 0`);
+  const seq = readRunLog(log).find(({ record }) => record instanceof NodeStepRecord && record.step["call_id"] === "c2")!.seq;
+  expect(callOf(log, handle)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: seq });
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+});
+
+test("a claim lapses when its claimer settles without showing it, an error result included, and the end goes as a note once", async () => {
+  const build = slowTool({ wait: 0 }, {}, { safe: true });
+  // `peek` claims build 1 and returns at once; `fumble` claims build 2, ends both, shows build 2, then reports an error.
+  const peek = tool({ name: "peek", description: "Peek.", parameters: { type: "object" }, execute: (_args, ctx) => {
+    ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle);
+    return "peeked";
+  } });
+  const fumble = tool({ name: "fumble", description: "Fumble.", parameters: { type: "object" }, execute: async (_args, ctx) => {
+    const claim = ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[1]!.handle);
+    build.finish("one");
+    build.finish("two");
+    await claim.ended;
+    claim.show();
+    throw new ReportedToolError("dropped it");
+  } });
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"], ["build", {}, "c2"]), callReply(["peek", {}, "c3"]), callReply(["fumble", {}, "c4"]), textReply("done")],
+    CONFIG,
+  );
+  const flow = chatLoop({ times: 2, tools: ["build", "peek", "fumble"] });
+  const { log } = await chat(flow, { tools: { build: build.tool, peek, fumble }, models: serving(model) }, "go");
+  const [h1, h2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  await until(() => settled(log, h1) && settled(log, h2));
+  await settleTicks();
+  expect(stepsOf(log, "loop#0/chat").find((step) => step["call_id"] === "c4")).not.toHaveProperty("shows");
+  expect(sendsOf(log).filter((sent) => sent.key?.endsWith(":end")).map((sent) => sent.key)).toEqual([`background:${h1}:end`, `background:${h2}:end`]);
+  expect([callOf(log, h1)!.delivered, callOf(log, h2)!.delivered]).toEqual(["note", "note"]);
+});
+
+/** The keys of the run log's background sends: end notes, notes and owed notes. */
+const backgroundKeys = (log: string) => sendsOf(log).flatMap((sent) => (sent.key?.startsWith("background:") ? [sent.key] : []));
+
+/** Start a two-turn chat loop granting `tools` on a fresh log, with `replies`, and send `go`; the caller advances it. */
+async function waitingChat(tools: Record<string, ToolEntry>, replies: ScriptedReply[]) {
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const drive = { env, log, tools, models: serving(new ScriptedModel(replies, CONFIG)) };
+  await runFlow(await loadFlow(chatLoop({ times: 2, tools: Object.keys(tools) })), {}, drive);
+  await send(log, "m", userText("go"), { env });
+  return { log, env, drive };
+}
+
+/** A tool `read` that claims the agent's first open call and hands its claim to `use`, returning what `use` returns. */
+const reader = (use: (claim: BackgroundClaim, ctx: ToolContext) => Promise<string>, background: BackgroundOptions | null = null) =>
+  tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    background,
+    execute: (_args, ctx) => use(ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle), ctx),
+  });
+
+test("a claimer that moves to the background lets its claim go: the end goes as a note, and its ended still resolves", async () => {
+  const build = slowTool({ wait: 0 });
+  const claimed = Promise.withResolvers<void>();
+  const seen = Promise.withResolvers<{ outcome: string }>();
+  const read = reader(async (claim) => {
+    claimed.resolve();
+    seen.resolve(await claim.ended);
+    claim.show(); // does nothing: the claimer moved
+    return "read";
+  }, { wait: 30 });
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  const running = advance(drive);
+  await claimed.promise;
+  await interrupt(log, "m", { env }); // moves `read` to the background
+  await running;
+  build.finish("exit 0");
+  expect(await seen.promise).toMatchObject({ outcome: "done" });
+  const h1 = handleOf(log, "c1");
+  await until(() => settled(log, h1));
+  expect(callOf(log, h1)!.delivered).toBe("note");
+  expect(backgroundKeys(log).filter((key) => key.startsWith(`background:${h1}`))).toEqual([`background:${h1}:end`]);
+});
+
+test("a claimed call a host cancels resolves its claimer's ended as cancelled, which show() refuses", async () => {
+  const build = slowTool({ wait: 0 });
+  const claimed = Promise.withResolvers<void>();
+  const refused: string[] = [];
+  const read = reader(async (claim) => {
+    claimed.resolve();
+    const end = await claim.ended;
+    try {
+      claim.show();
+    } catch (error) {
+      refused.push((error as Error).message);
+    }
+    return `read: ${end.outcome}, ${end.text}`;
+  });
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  const running = advance(drive);
+  await claimed.promise;
+  const h1 = handleOf(log, "c1");
+  await cancelBackground(log, "m", { env, handles: [h1] });
+  await running;
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")).toBe(`read: cancelled, build 1 (handle \`${h1}\`) was cancelled.`);
+  expect(refused).toEqual(["the call was cancelled, so its end can't be shown"]);
+  expect(callOf(log, h1)).toMatchObject({ outcome: "cancelled", delivered: "none" });
+});
+
+test("a call cancelled after its end reached its claimer, before show(), shows nothing and sends no note", async () => {
+  const build = slowTool({ wait: 0 });
+  const got = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  const read = reader(async (claim) => {
+    build.finish("exit 0");
+    const { text } = await claim.ended;
+    got.resolve();
+    await go.promise;
+    claim.show();
+    return `read: ${text}`;
+  });
+  const warnings: string[] = [];
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  await withWarnings((message) => void warnings.push(message), async () => {
+    const running = advance(drive);
+    await got.promise;
+    await cancelBackground(log, "m", { env, handles: [handleOf(log, "c1")] });
+    go.resolve();
+    await running;
+    await settleTicks();
+  });
+  expect(stepsOf(log, "loop#0/chat").find((step) => step["call_id"] === "c2")).not.toHaveProperty("shows");
+  expect(callOf(log, handleOf(log, "c1"))).toMatchObject({ outcome: "cancelled", delivered: "none" });
+  expect([backgroundKeys(log), warnings]).toEqual([[], []]);
+});
+
+test("under a host's hold a shown end is shown, and an unshown one settles held and goes once at the release", async () => {
+  for (const show of [true, false]) {
+    const build = slowTool({ wait: 0 });
+    const read = reader(async (claim) => {
+      build.finish("exit 0");
+      await claim.ended;
+      if (show) claim.show();
+      return "read";
+    });
+    const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+    const hold = await holdNotes(log);
+    await advance(drive);
+    const h1 = handleOf(log, "c1");
+    await until(() => settled(log, h1));
+    await hold.release();
+    await settleTicks();
+    expect(callOf(log, h1)!.delivered).toBe(show ? "shown" : "held");
+    expect(backgroundKeys(log)).toHaveLength(show ? 0 : 1);
+  }
+});
+
+test("a cut right after the claimer's result that shows an end: the resume replays it, and no note goes", async () => {
+  const build = slowTool({ wait: 0 });
+  const read = reader(async (claim) => {
+    build.finish("exit 0");
+    const { text } = await claim.ended;
+    claim.show();
+    return `read: ${text}`;
+  });
+  const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"])]);
+  const shown = () => readRunLog(log).some(({ record }) => record instanceof NodeStepRecord && Object.hasOwn(record.step, "shows"));
+  // The first append after the shows step is refused.
+  const cut = () => {
+    if (shown()) throw new Error("cut");
+  };
+  await withAppendHook(cut, () => expect(advance(drive)).rejects.toThrow("cut"));
+  await advance({ ...drive, models: serving(new ScriptedModel([textReply("ok")], CONFIG)) });
+  await settleTicks();
+  const h1 = handleOf(log, "c1");
+  expect([callOf(log, h1)!.delivered, backgroundKeys(log)]).toEqual(["shown", []]);
+  const records = readRunLog(log);
+  const flow = await loadFlow(chatLoop({ times: 2, tools: ["build", "read"] }));
+  expect(replayLog(log, flow).background.calls.get(h1)).toEqual(backgroundOfLog(log).find((call) => call.handle === h1));
+  expect(records.at(-1)!.seq).toBeGreaterThan(0);
+});
+
+test("a host stop while a claimer holds a claim settles the call once, whether its end came or not", async () => {
+  for (const ended of [true, false]) {
+    const build = slowTool({ wait: 0 });
+    const waiting = Promise.withResolvers<void>();
+    const read = reader(async (claim, ctx) => {
+      if (ended) {
+        build.finish("exit 0");
+        await claim.ended;
+      }
+      waiting.resolve();
+      return await new Promise((_resolve, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason)));
+    });
+    const stop = new AbortController();
+    const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"])]);
+    const running = advance({ ...drive, signal: stop.signal });
+    await waiting.promise;
+    stop.abort(new Error("stop"));
+    await expect(running).rejects.toThrow("stop");
+    if (!ended) build.finish("late");
+    await settleTicks();
+    const h1 = handleOf(log, "c1");
+    expect(callOf(log, h1)!.state).toBe("settled");
+    expect(backgroundKeys(log).length).toBeLessThanOrEqual(1);
+  }
+});
+
+test("list() reads a claimed call whose end came here as here, until its claimer settles", async () => {
+  const build = slowTool({ wait: 0 }, {}, { onStart: (ctx) => ctx.background?.progress("90%") });
+  let listed: unknown = null;
+  const read = reader(async (claim, ctx) => {
+    build.finish("exit 0");
+    await claim.ended;
+    const { here, progress, held } = ctx.backgroundCalls!.list()[0]!;
+    listed = { here, progress, held };
+    claim.show();
+    return "read";
+  });
+  const { drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  await advance(drive);
+  expect(listed).toEqual({ here: true, progress: "90%", held: false });
 });

@@ -14,12 +14,12 @@ import { ScriptedModel } from "../../src/llm/testing.ts";
 import { type AgentRunContext, DEFAULT_SYSTEM } from "../../src/nodes/agent/context.ts";
 import { runAgent } from "../../src/nodes/agent/loop.ts";
 import { userMessage } from "../../src/nodes/agent/structured.ts";
-import { type AdoptedCall, CapabilityFault, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
+import { type AdoptedCall, CapabilityFault, type ClaimedEnd, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
 import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
 import type { Author } from "../../src/memory/base.ts";
-import { type BackgroundCall, BackgroundState, openOnInbox, openOnInboxAt } from "../../src/runtime/background.ts";
+import { type BackgroundCall, BackgroundState, openOnInboxAt } from "../../src/runtime/background.ts";
 import { BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import {
   type BackgroundSend,
@@ -294,15 +294,22 @@ export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
   /** The labels claimed and neither committed nor dropped. */
   claims(): readonly string[];
+  /** Each claim of a call's end made, as `[claimer, handle]`, and each lapse, as `[claimer, shown]`. */
+  readonly claimed: [string, string][];
+  readonly lapsed: [string, readonly string[]][];
+  /** End the claimed call `handle` as `end`, its text the note's, as its owner would. */
+  end(handle: string, end: ClaimedEnd): void;
 }
 
 /**
  * A stand-in `NodeBackground`: owner `options.owner` (`o1`), an inbox that holds messages unless
  * `options.holds` is false, and labels claimed by a real owner over a run whose settled calls
  * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
- * checked against `options.labels`. It keeps each call it adopts, which joins the open calls, as its
- * yield joins a run's. An interrupt cancelled an inbox's calls at the seq `options.cancels` holds
- * for it, which a test may set as the run goes.
+ * checked against `options.labels`. Of those open calls, the ones `options.here` names by label
+ * run in this process, with the progress it gives, and their notes are held when `options.held`
+ * is set; the others' owner is another process. It keeps each call it adopts, which joins the open
+ * calls, as its yield joins a run's, and runs here. An interrupt cancelled an inbox's calls at the
+ * seq `options.cancels` holds for it, which a test may set as the run goes.
  */
 export function fakeBackground(
   options: {
@@ -311,6 +318,8 @@ export function fakeBackground(
     labels?: BackgroundLabels;
     used?: readonly string[];
     open?: readonly string[];
+    here?: Readonly<Record<string, string | null>>;
+    held?: boolean;
     cancels?: Map<string, number>;
   } = {},
 ): FakeBackground {
@@ -329,11 +338,35 @@ export function fakeBackground(
   for (const label of options.used ?? []) sign(label, false);
   for (const label of options.open ?? []) sign(label, true);
   const claimed = new Set<string>();
+  const ends = new Map<string, PromiseWithResolvers<ClaimedEnd>>();
+  const claimedEnds: [string, string][] = [];
+  const lapsed: [string, readonly string[]][] = [];
+  /** The progress of a call that runs here, by handle. */
+  const here = new Map<string, () => string | null>();
+  for (const call of run.calls.values()) {
+    if (options.here !== undefined && Object.hasOwn(options.here, call.label)) here.set(call.handle, () => options.here![call.label]!);
+  }
   return {
     adopted,
     claims: () => [...claimed],
+    claimed: claimedEnds,
+    lapsed,
+    end: (handle, end) => ends.get(handle)!.resolve(end),
+    claim: (inbox, handle, claimer) => {
+      if (!here.has(handle) || run.calls.get(handle)?.inbox !== inbox) throw new RangeError(`'${handle}' is not a call this process runs on inbox '${inbox}'`);
+      claimedEnds.push([claimer, handle]);
+      ends.set(handle, Promise.withResolvers());
+      return ends.get(handle)!.promise;
+    },
+    lapse: (claimer, shown) => void lapsed.push([claimer, shown]),
     owner: () => options.owner ?? "o1",
-    open: (inbox) => openOnInbox(run, inbox),
+    calls: (inbox) =>
+      [...run.calls.values()].filter((call) => call.inbox === inbox).map((call) => {
+        const { handle, tool, label, node, owner, startedAt, state, outcome, delivered } = call;
+        const progress = here.get(handle);
+        const runs = progress !== undefined && state === "open";
+        return { handle, tool, label, node, owner, startedAt, state, outcome, delivered, here: runs, progress: runs ? progress() : null, held: runs && options.held === true };
+      }),
     openAt: (inbox, seq) => openOnInboxAt(run, inbox, seq),
     labels,
     holdsMessages: () => options.holds ?? true,
@@ -341,6 +374,7 @@ export function fakeBackground(
     adopt: (call) => {
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
+      here.set(call.handle, call.progress);
     },
     note: async () => ({ sent: false, reason: "a stand-in sends no notes" }),
     claimLabel: (label, tool, stem, failed) => {

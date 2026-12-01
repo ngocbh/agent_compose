@@ -18,7 +18,7 @@
 import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
-import type { AdoptedCall, CallEnd, LabelClaim } from "../nodes/base.ts";
+import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
 import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
@@ -202,11 +202,21 @@ export class BackgroundOwners {
   }
 }
 
+/** A claim on a call's end: the claimer's id, and whether its result showed the end once the claim lapses. */
+interface Claim {
+  readonly claimer: string;
+  readonly shown: PromiseWithResolvers<boolean>;
+}
+
 /** A call an owner adopted: the notes it numbered, whether its function returned, and how its end stops being waited for. */
 interface LiveCall {
   readonly call: AdoptedCall;
   notes: number;
   over: boolean;
+  /** The claim that holds back its end note, while it stands. */
+  claim: Claim | null;
+  /** The end each of its claims, lapsed ones included, is given once the call ends or a record cancels it. */
+  readonly claimed: PromiseWithResolvers<ClaimedEnd>[];
   /** Resolves with `null` once a record cancelled the call, which then sends nothing, or with its end at its time limit. */
   readonly stopped: PromiseWithResolvers<CallEnd | null>;
   /** Aborted once the call is over, which clears its time limit's timer. */
@@ -283,7 +293,7 @@ export class LogOwner {
    */
   adopt(call: AdoptedCall): void {
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live: LiveCall = { call, notes: 0, over: false, stopped: Promise.withResolvers(), timer: new AbortController() };
+    const live: LiveCall = { call, notes: 0, over: false, claim: null, claimed: [], stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
     const { timeLimitS: limit, startedAt } = call;
     // What is left of its limit by the run's clock, slept on the owner's own timers.
@@ -447,7 +457,10 @@ export class LogOwner {
     if (this.#cancelled.has(call.handle)) return;
     this.#cancelled.add(call.handle);
     call.abort(new BackgroundCancelled(why));
-    this.#live.get(call.handle)?.stopped.resolve(null);
+    const live = this.#live.get(call.handle);
+    live?.stopped.resolve(null);
+    // A claim whose end came already keeps it.
+    for (const claimed of live?.claimed ?? []) claimed.resolve({ outcome: "cancelled", text: `${call.label} (handle \`${call.handle}\`) was cancelled.` });
     for (const notes of [this.#owed, this.#unread]) {
       for (const [seq, sent] of notes) if (sent.call.handle === call.handle) notes.delete(seq);
     }
@@ -458,6 +471,52 @@ export class LogOwner {
     if (live.over || this.#cancelled.has(live.call.handle)) return;
     live.call.abort(new BackgroundTimedOut(seconds));
     live.stopped.resolve(timedOutEnd(seconds));
+  }
+
+  /**
+   * Claim for call `claimer` the end of call `handle` of `inbox`, which this process runs: while the
+   * claim stands its end note isn't sent. Resolves with its end once it ends, its text the end
+   * note's, cut only to fit the run's events, even after the claim lapsed; or with `cancelled` once
+   * a record cancels it. The claim stands until `lapse`.
+   *
+   * @throws RangeError when this process doesn't run the call on `inbox`, its end came, or another
+   *   claim holds it.
+   */
+  claim(inbox: string, handle: string, claimer: string): Promise<ClaimedEnd> {
+    const live = this.#live.get(handle);
+    if (live === undefined || live.call.inbox !== inbox) {
+      throw new YianRangeError(`${reprText(handle)} is not a call this process runs on inbox ${reprText(inbox)}`);
+    }
+    if (live.over || this.#cancelled.has(handle)) throw new YianRangeError(`background call ${reprText(handle)} has ended`);
+    if (live.claim !== null) throw new YianRangeError(`background call ${reprText(handle)} is already claimed`);
+    live.claim = { claimer, shown: Promise.withResolvers() };
+    const ended = Promise.withResolvers<ClaimedEnd>();
+    live.claimed.push(ended);
+    return ended.promise;
+  }
+
+  /**
+   * End the claims of call `claimer`, which settled or moved, its result showing the ends of the
+   * calls `shown`, which that settles: no note of them goes. The end of each other call it claimed
+   * goes as its note, now or when it ends.
+   */
+  lapse(claimer: string, shown: readonly string[]): void {
+    for (const live of this.#live.values()) {
+      const { claim } = live;
+      if (claim?.claimer !== claimer) continue;
+      live.claim = null;
+      claim.shown.resolve(shown.includes(live.call.handle));
+    }
+  }
+
+  /** The call `handle` while this process has it: it runs here, or its end is given or sent here; else `null`. */
+  adopted(handle: string): AdoptedCall | null {
+    return this.#live.get(handle)?.call ?? null;
+  }
+
+  /** Whether a host's hold keeps this log's notes. */
+  held(): boolean {
+    return this.#ports.held(this.key);
   }
 
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
@@ -473,8 +532,9 @@ export class LogOwner {
   /**
    * Wait for `call` to end, or to reach its time limit, then send its end note; never rejects. A
    * timed-out call's note gives its limit as its time, and its later value is dropped. A call a
-   * record cancelled sends none, and isn't waited for; one that ends while notes are held settles
-   * `held`. A note the run refuses as `ended` or `settled` is dropped, since no one waits for it.
+   * record cancelled sends none, and isn't waited for. A claimed call's end goes to its claimer,
+   * and its note waits until the claim lapses, unless the claimer showed it. One that ends while
+   * notes are held settles `held`. A note the run refuses as `ended` or `settled` is dropped, since no one waits for it.
    * Any other refusal settles the call `refused` with its result, warned of unless the inbox
    * closed, so its handle never stays open; any other failure leaves it open, with a warning.
    */
@@ -493,6 +553,12 @@ export class LogOwner {
       end = ended;
       const now = end.outcome === "timed_out" ? call.startedAt + call.timeLimitS! * 1000 : this.#segment.scheduler.now();
       note = endNote(call, end, { ...this.#segment.limits, now });
+      if (live.claimed.length > 0) {
+        const text = endNote(call, end, { ...this.#segment.limits, noteChars: Infinity, now }).text;
+        for (const claimed of live.claimed) claimed.resolve({ outcome: end.outcome, text });
+      }
+      // The claimer's result that showed it settled it, as a cancel meanwhile did.
+      if (live.claim !== null && ((await live.claim.shown.promise) || this.#cancelled.has(call.handle))) return;
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;

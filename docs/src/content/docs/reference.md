@@ -319,5 +319,11 @@ An `interrupted` record with `cancel_background: true` settles every open call o
 `cancelled`. A yield whose inbox has such an interrupt recorded after its reply's `model_call`
 holds `cancelled: true`: it opens and settles the call at once.
 
+A call's `tool_result` that shows background calls' ends (a tool's `claim(handle).show()`) holds
+`shows: [{handle, outcome}]`, each `outcome` `done`, `failed` or `timed_out`. It settles each call
+it names `delivered: shown`, and no end note is sent; its `output` is what the model reads. The run
+refuses an entry with no outcome, one that names no open call of the agent's steer inbox, and
+`shows` on an error result.
+
 `yian status` reads these records to say where a run stands. See [How yian works](/how-it-works/)
 for how yian replays a log to recover a run.

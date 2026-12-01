@@ -509,7 +509,7 @@ async function capsSeenByNodes(options: Partial<FlowEngineOptions>): Promise<Map
 test("the engine gives its background capability to steer-inbox readers only", async () => {
   const background: NodeBackground = {
     owner: () => "o1",
-    open: () => [],
+    calls: () => [],
     openAt: () => [],
     labels: { people: ["the user"], reserved: {} },
     holdsMessages: () => true,
@@ -517,6 +517,8 @@ test("the engine gives its background capability to steer-inbox readers only", a
     claimLabel: (stem) => ({ label: `${stem} 1`, committed: () => {}, drop: () => {} }),
     adopt: () => {},
     note: async () => ({ sent: true }),
+    claim: () => new Promise(() => {}),
+    lapse: () => {},
   };
   const seen = await capsSeenByNodes({ background });
   expect(seen.get("chat")!.background!.owner()).toBe("o1");

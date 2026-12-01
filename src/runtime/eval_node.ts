@@ -193,8 +193,8 @@ function steerInboxCapability(
 /**
  * Wrap the engine's background capability for one evaluation: once the evaluation ended,
  * `claimLabel` and `adopt` throw a `CapabilityFault`; whatever either throws reaches `onFault` as a
- * capability fault before it is thrown, so a node that catches it can't hide it. `note` stays open:
- * a moved call sends notes after its node settled.
+ * capability fault before it is thrown, so a node that catches it can't hide it. The rest stays
+ * open: a moved call sends notes after its node settled, and a claimer's claims lapse as it settles.
  */
 function backgroundCapability(
   background: NodeBackground,
@@ -213,7 +213,7 @@ function backgroundCapability(
   };
   return {
     owner: () => background.owner(),
-    open: (inbox) => background.open(inbox),
+    calls: (inbox) => background.calls(inbox),
     openAt: (inbox, seq) => background.openAt(inbox, seq),
     labels: background.labels,
     holdsMessages: (inbox) => background.holdsMessages(inbox),
@@ -221,6 +221,8 @@ function backgroundCapability(
     claimLabel: (label, tool, stem, failed) => guarded(() => background.claimLabel(label, tool, stem, failed)),
     adopt: (call) => guarded(() => background.adopt(call)),
     note: (handle, text, quiet) => background.note(handle, text, quiet),
+    claim: (inbox, handle, claimer) => background.claim(inbox, handle, claimer),
+    lapse: (claimer, shown) => background.lapse(claimer, shown),
   };
 }
 

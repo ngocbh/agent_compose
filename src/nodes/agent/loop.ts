@@ -100,7 +100,7 @@ import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { freezeParsed, type JsonObject } from "../../typesys/json.ts";
 import { formatRecordTime, parseDuration } from "../../typesys/temporal.ts";
 import { isRecord, rejectDeepNesting, type Type, TypeCheckError, type ValueRecord } from "../../typesys/values.ts";
-import { CapabilityFault, Output, Pending, type RebuiltRequest, type RebuiltRequests, type SteerInbox } from "../base.ts";
+import { CapabilityFault, Output, Pending, type RebuiltRequest, type RebuiltRequests, type ShownEnd, type SteerInbox } from "../base.ts";
 import type { CallView } from "../contracts.ts";
 import {
   AgentLoopError,
@@ -115,6 +115,8 @@ import {
   sentCredentials,
 } from "./context.ts";
 import {
+  backgroundCallsOf,
+  type CallClaims,
   capRefusal,
   link,
   Moved,
@@ -694,6 +696,8 @@ interface PlannedCall {
   readonly invoke: (signal: AbortSignal, background?: BackgroundContext | null) => Promise<unknown>;
   /** What the model reads for a call in background mode refused at the cap (`capRefusal`). */
   readonly capped?: string;
+  /** The agent's background calls as the call reaches them, whose claims lapse as it settles; `null` without. */
+  readonly claims?: CallClaims | null;
 }
 
 /** What a call the hook is asked about acts on, as its tool says, and what it reads when that fails. */
@@ -1399,8 +1403,9 @@ async function planCall(
     const never = new AbortController().signal;
     signals = { interrupted: never, steered: never };
   }
+  const backgroundCalls = backgroundCallsOf(ctx, callId ?? `${ctx.nodeId}/${turn.n}/${index}`);
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
-    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
+    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background, backgroundCalls });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
   // which waits for a person already. The tool the name resolves to decides, not the name: a
   // node's own tool comes first, under any name.
@@ -1411,7 +1416,7 @@ async function planCall(
   const target = source === null ? null : { read: () => toolset.gateTarget(checked, options), failed };
   const gate = { source, target, attempt };
   const planned = { call, index, callId, deadline, resumable, refused: false, ...gate, interrupted, steered, window, invoke };
-  return { planned, safe: toolset.isConcurrencySafe(checked) };
+  return { planned: { ...planned, claims: backgroundCalls }, safe: toolset.isConcurrencySafe(checked) };
 }
 
 /**
@@ -1571,6 +1576,8 @@ async function runGroup(
   const relay = () => controller.abort(signal!.reason);
   // Set in a callback, so declared wide: a `null` initializer would narrow it for good.
   let failure = null as { error: unknown } | null;
+  /** The ends each call's written result showed. */
+  const written = new Map<PlannedCall, readonly ShownEnd[]>();
   const fail = (error: unknown) => {
     // Only the first failure in time is kept and aborts; aborting again changes nothing.
     failure ??= { error };
@@ -1624,7 +1631,10 @@ async function runGroup(
       const content = reported ? reportedText(call.name, value) : toolText(call.name, value);
       // Once the node stopped, the stop may be what ended the call, so its result isn't written.
       if (!signal?.aborted) {
-        turn.steps.toolResult({ callId: call.id, startedAt, output: content, isError: reported, note }, { settled: true });
+        // Only a result the model reads as the call's own shows the ends it claimed.
+        const shows = reported ? [] : (planned.claims?.shows() ?? []);
+        turn.steps.toolResult({ callId: call.id, startedAt, output: content, isError: reported, note, shows }, { settled: true });
+        written.set(planned, shows);
       }
       return { content, reported };
     } catch (error) {
@@ -1712,6 +1722,8 @@ async function runGroup(
           return { error };
         },
       );
+      // As the call settles, however it ended, the claims its result didn't show lapse.
+      void outcome.then(() => planned.claims?.settle(written.get(planned) ?? []));
       settling.push(outcome.then((ended) => ({ planned, outcome: ended })));
       // `observeToolCall` calls `invoke` synchronously unless publishing the started event threw;
       // its rejection is seen only later, so the next call must not start in the meantime.
