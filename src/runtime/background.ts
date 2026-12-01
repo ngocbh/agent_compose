@@ -445,7 +445,8 @@ export function settleAtEnd(b: BackgroundState, seq: number): void {
 
 /** Whether an interrupt recorded after the record at `seq` cancelled the calls `node` moves on `inbox`. */
 export function cancelledSince(b: BackgroundState, inbox: string, node: string, seq: number): boolean {
-  return (b.interruptCancels.get(inbox) ?? -1) > seq || (b.nodeCancels.get(node) ?? -1) > seq;
+  const after = (at: number | undefined) => at !== undefined && at > seq;
+  return after(b.interruptCancels.get(inbox)) || after(b.nodeCancels.get(node));
 }
 
 /** Return the open calls of `inbox`, in yield order. */
