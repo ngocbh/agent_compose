@@ -8,9 +8,10 @@
  * only on its own timers. It aborts a call the run's end cancelled.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/background, runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
- * runtime/state (`DeliveryRefused`), runtime/waits (`withdrawableEvents`), tools/background (label
- * rules, abort reasons), tools/gate (`isThenable`), typesys.
+ * runtime/background, runtime/background_notes (the notes' texts), runtime/engine (`DeliveryOp`),
+ * runtime/log (`BackgroundSend`, records), runtime/state (`DeliveryRefused`), runtime/waits
+ * (`withdrawableEvents`), tools/background (label rules, abort reasons), tools/gate (`isThenable`),
+ * typesys.
  */
 
 import { reprText } from "../diagnostics.ts";
@@ -21,10 +22,9 @@ import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts
 import { BackgroundCancelled, type BackgroundLabels, labelStem, toolLabelRefusal } from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
-import { eventBytes } from "../typesys/json.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
-import { codePointCount } from "../typesys/values.ts";
 import type { BackgroundState } from "./background.ts";
+import { type EndNote, endNote, type NoteLimits, runningNote } from "./background_notes.ts";
 import type { DeliveryOp } from "./engine.ts";
 import { type BackgroundSend, InboxWithdrawnRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
@@ -59,19 +59,6 @@ interface Sent {
  * @throws DeliveryRefused when the run refuses it; nothing was appended.
  */
 export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) => Promise<DeliverResult>;
-
-/** The run's recorded limits on a call's notes. */
-export interface NoteLimits {
-  /** `YIAN_BACKGROUND_NOTE_CHARS`: the most characters of a call's text the agent reads. */
-  readonly noteChars: number;
-  /** `YIAN_MAX_EVENT_BYTES`: the largest event the run's inboxes take. */
-  readonly maxEventBytes: number;
-  /** `YIAN_BACKGROUND_MAX_NOTES`: the most notes a call sends while it runs, besides its end note. */
-  readonly maxNotes: number;
-}
-
-/** The limits that cut a note's text. */
-type Cut = Pick<NoteLimits, "noteChars" | "maxEventBytes">;
 
 /** What `note()` answers once the call's end is out of its hands. */
 const ENDED = "the call has ended";
@@ -586,91 +573,4 @@ export class LogOwner {
       await this.#ports.timers.sleep(wait);
     }
   }
-}
-
-/** A call's end note: the text its agent reads, the message that carries it, and the result to record. */
-export interface EndNote {
-  readonly text: string;
-  /** A user message signed by the call's label, as an `Inbox(Message)` takes it. */
-  readonly message: { readonly role: "user"; readonly author: string; readonly parts: readonly [{ type: "text"; text: string }] };
-  /** The call's whole result, cut only to fit `YIAN_MAX_EVENT_BYTES`. */
-  readonly result: string;
-}
-
-/**
- * Return the end note of `call`, which ended as `end` at `limits.now` (the run's clock): a head
- * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
- * `limits.noteChars` characters (code points), then further until the message fits
- * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
- * `maxEventBytes`. A cut text ends with where it was cut. A lone surrogate in the text or the
- * result is replaced by U+FFFD.
- */
-export function endNote(
-  call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
-  end: CallEnd,
-  limits: Cut & { readonly now: number },
-): EndNote {
-  const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
-  const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
-  const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
-  const text = noteText(head, end.text, limits, message);
-  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
-  const result = fitted(end.result.toWellFormed(), Number.POSITIVE_INFINITY, (cut) => eventBytes(cut) <= limits.maxEventBytes);
-  return { text, message: message(text), result };
-}
-
-/**
- * Return the message of a note `call` sends while it runs, cut as an end note is: a loud one is
- * signed by its label and names its handle; a quiet one is an action of the tool `background`,
- * whose summary is `text` and whose arguments name the call's handle and tool.
- */
-export function runningNote(call: Pick<AdoptedCall, "label" | "handle" | "tool">, text: string, quiet: boolean, limits: Cut): object {
-  if (!quiet) {
-    const message = (said: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text: said }] });
-    return message(noteText(`${call.label} (handle \`${call.handle}\`) is still running.\n\n`, text, limits, message));
-  }
-  const action = (summary: string) => ({
-    role: "user",
-    author: call.label,
-    parts: [{ type: "action", tool: "background", summary, arguments: { handle: call.handle, tool: call.tool } }],
-  });
-  return action(noteText("", text, limits, action));
-}
-
-/**
- * Return `head`, then `said` cut at `limits.noteChars` characters (code points) and further until
- * `message` of the text fits `limits.maxEventBytes`; a head that alone is over it is cut too. A cut
- * text ends with where it was cut. A lone surrogate in `said` is replaced by U+FFFD.
- */
-function noteText(head: string, said: string, limits: Cut, message: (text: string) => unknown): string {
-  const fits = (text: string) => eventBytes(message(text)) <= limits.maxEventBytes;
-  // A lone surrogate can't be written to the log, so it reads as U+FFFD.
-  const whole = said.toWellFormed();
-  const body = fitted(whole, limits.noteChars, (cut) => fits(head + cut));
-  return fits(head + body) ? head + body : fitted(head + whole, Number.POSITIVE_INFINITY, fits);
-}
-
-/** `text` cut after its first `chars` characters (code points), with a line saying so. */
-function cutAt(text: string, chars: number): string {
-  let index = 0;
-  for (let count = 0; count < chars; count++) index += text.codePointAt(index)! > 0xffff ? 2 : 1;
-  return `${text.slice(0, index)}\n… cut at ${chars} characters`;
-}
-
-/**
- * Return `text` when it has at most `most` characters and `fits` holds for it; else the longest
- * `cutAt(text, k)`, `k` at most `most` and under its length, that fits, or `cutAt(text, 0)` when
- * none does.
- */
-function fitted(text: string, most: number, fits: (text: string) => boolean): string {
-  const chars = codePointCount(text);
-  if ((chars <= most && fits(text)) || chars === 0) return text;
-  // A cut of more characters is never shorter, so the cuts that fit are the first ones.
-  let [low, high] = [0, Math.min(most, chars - 1)];
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (fits(cutAt(text, mid))) low = mid;
-    else high = mid - 1;
-  }
-  return cutAt(text, low);
 }
