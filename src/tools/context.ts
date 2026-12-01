@@ -79,29 +79,34 @@ export interface ListedBackgroundCall {
   readonly label: string;
   /** When it started, by the run's clock (epoch milliseconds). */
   readonly startedAt: number;
-  /** Whether this process runs it; else another process does. */
+  /** Whether this process runs it, or gives or sends its end; else another process runs it. */
   readonly here: boolean;
-  /** Its latest progress (`BackgroundContext.progress`), when this process runs it; else `null`. */
+  /** Its latest progress (`BackgroundContext.progress`), when `here`; else `null`. */
   readonly progress: string | null;
-  /** Whether a host's hold keeps its note, when this process runs it. */
+  /** Whether a host's hold keeps its note, when `here`. */
   readonly held: boolean;
 }
 
 /** A claim on the end of one of an agent's background calls (`BackgroundCallsContext.claim`). */
 export interface BackgroundClaim {
-  /** Resolves once the call ends: how it ended, and its end note's text, uncut. */
-  readonly ended: Promise<{ readonly outcome: "done" | "failed" | "timed_out"; readonly text: string }>;
   /**
-   * Show the end in this call's result, which settles the call: no note of it goes.
+   * Resolves once the call ends, with how it ended and its end note's text, uncut; or once a record
+   * cancels it, with `cancelled`. Never rejects.
+   */
+  readonly ended: Promise<{ readonly outcome: "done" | "failed" | "timed_out" | "cancelled"; readonly text: string }>;
+  /**
+   * Mark the end as shown: return its text in this call's result, then `show()`, and the result
+   * settles the call `shown`, so no note of it goes. It does nothing once this call has settled or
+   * moved to the background.
    *
-   * @throws RangeError before `ended` resolved.
+   * @throws RangeError before `ended` resolved, or for a call that was cancelled.
    */
   show(): void;
 }
 
 /**
- * The background calls of the agent making a call, the calls of its run and steer inbox, as a call
- * of an agent with `background_tools: true` reaches them.
+ * The background calls of the agent making a call, the calls of its run and steer inbox, as a host
+ * tool's call of an agent with `background_tools: true` reaches them.
  */
 export interface BackgroundCallsContext {
   /** The calls still running, in the order they moved. */
@@ -190,7 +195,10 @@ export class ToolContext<T = unknown> {
   readonly steered: AbortSignal;
   /** What a call in background mode gets; `null` for every other call. */
   readonly background: BackgroundContext | null;
-  /** The agent's background calls, for any call of an agent with `background_tools: true`; else `null`. */
+  /**
+   * The agent's background calls, for a host tool's call of an agent with `background_tools: true`;
+   * else `null`, a tool module's call included.
+   */
   readonly backgroundCalls: BackgroundCallsContext | null;
 
   /**

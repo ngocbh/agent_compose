@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { loadFlow } from "../src/compose/loader.ts";
-import { ScriptedModel } from "../src/llm/testing.ts";
+import { type ScriptedReply, ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
@@ -42,12 +42,14 @@ import {
   type RunLog,
 } from "../src/runtime/log.ts";
 import { commitPrepared, DeliveryRefused, type PreparedTransition } from "../src/runtime/state.ts";
-import { pending, type ToolContext } from "../src/tools/context.ts";
+import { type BackgroundClaim, pending, type ToolContext } from "../src/tools/context.ts";
 import { ReportedToolError } from "../src/tools/errors.ts";
 import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
+import type { ToolEntry } from "../src/tools/registry.ts";
 import {
   type BackgroundCancelled,
+  type BackgroundOptions,
   DEFAULT_PEOPLE,
   isBackgroundCancelled,
   labelStem,
@@ -1093,4 +1095,118 @@ test("a claim lapses when its claimer settles without showing it, an error resul
   expect(stepsOf(log, "loop#0/chat").find((step) => step["call_id"] === "c4")).not.toHaveProperty("shows");
   expect(sendsOf(log).filter((sent) => sent.key?.endsWith(":end")).map((sent) => sent.key)).toEqual([`background:${h1}:end`, `background:${h2}:end`]);
   expect([callOf(log, h1)!.delivered, callOf(log, h2)!.delivered]).toEqual(["note", "note"]);
+});
+
+/** The keys of the run log's background sends: end notes, notes and owed notes. */
+const backgroundKeys = (log: string) => sendsOf(log).flatMap((sent) => (sent.key?.startsWith("background:") ? [sent.key] : []));
+
+/** Start a two-turn chat loop granting `tools` on a fresh log, with `replies`, and send `go`; the caller advances it. */
+async function waitingChat(tools: Record<string, ToolEntry>, replies: ScriptedReply[]) {
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const drive = { env, log, tools, models: serving(new ScriptedModel(replies, CONFIG)) };
+  await runFlow(await loadFlow(chatLoop({ times: 2, tools: Object.keys(tools) })), {}, drive);
+  await send(log, "m", userText("go"), { env });
+  return { log, env, drive };
+}
+
+/** A tool `read` that claims the agent's first open call and hands its claim to `use`, returning what `use` returns. */
+const reader = (use: (claim: BackgroundClaim, ctx: ToolContext) => Promise<string>, background: BackgroundOptions | null = null) =>
+  tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    background,
+    execute: (_args, ctx) => use(ctx.backgroundCalls!.claim(ctx.backgroundCalls!.list()[0]!.handle), ctx),
+  });
+
+test("a claimer that moves to the background lets its claim go: the end goes as a note, and its ended still resolves", async () => {
+  const build = slowTool({ wait: 0 });
+  const claimed = Promise.withResolvers<void>();
+  const seen = Promise.withResolvers<{ outcome: string }>();
+  const read = reader(async (claim) => {
+    claimed.resolve();
+    seen.resolve(await claim.ended);
+    claim.show(); // does nothing: the claimer moved
+    return "read";
+  }, { wait: 30 });
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  const running = advance(drive);
+  await claimed.promise;
+  await interrupt(log, "m", { env }); // moves `read` to the background
+  await running;
+  build.finish("exit 0");
+  expect(await seen.promise).toMatchObject({ outcome: "done" });
+  const h1 = handleOf(log, "c1");
+  await until(() => settled(log, h1));
+  expect(callOf(log, h1)!.delivered).toBe("note");
+  expect(backgroundKeys(log).filter((key) => key.startsWith(`background:${h1}`))).toEqual([`background:${h1}:end`]);
+});
+
+test("a claimed call a host cancels resolves its claimer's ended as cancelled, which show() refuses", async () => {
+  const build = slowTool({ wait: 0 });
+  const claimed = Promise.withResolvers<void>();
+  const refused: string[] = [];
+  const read = reader(async (claim) => {
+    claimed.resolve();
+    const end = await claim.ended;
+    try {
+      claim.show();
+    } catch (error) {
+      refused.push((error as Error).message);
+    }
+    return `read: ${end.outcome}, ${end.text}`;
+  });
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  const running = advance(drive);
+  await claimed.promise;
+  const h1 = handleOf(log, "c1");
+  await cancelBackground(log, "m", { env, handles: [h1] });
+  await running;
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c2")).toBe(`read: cancelled, build 1 (handle \`${h1}\`) was cancelled.`);
+  expect(refused).toEqual(["the call was cancelled, so its end can't be shown"]);
+  expect(callOf(log, h1)).toMatchObject({ outcome: "cancelled", delivered: "none" });
+});
+
+test("a call cancelled after its end reached its claimer, before show(), shows nothing and sends no note", async () => {
+  const build = slowTool({ wait: 0 });
+  const got = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  const read = reader(async (claim) => {
+    build.finish("exit 0");
+    const { text } = await claim.ended;
+    got.resolve();
+    await go.promise;
+    claim.show();
+    return `read: ${text}`;
+  });
+  const warnings: string[] = [];
+  const { log, env, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  await withWarnings((message) => void warnings.push(message), async () => {
+    const running = advance(drive);
+    await got.promise;
+    await cancelBackground(log, "m", { env, handles: [handleOf(log, "c1")] });
+    go.resolve();
+    await running;
+    await settleTicks();
+  });
+  expect(stepsOf(log, "loop#0/chat").find((step) => step["call_id"] === "c2")).not.toHaveProperty("shows");
+  expect(callOf(log, handleOf(log, "c1"))).toMatchObject({ outcome: "cancelled", delivered: "none" });
+  expect([backgroundKeys(log), warnings]).toEqual([[], []]);
+});
+
+test("list() reads a claimed call whose end came here as here, until its claimer settles", async () => {
+  const build = slowTool({ wait: 0 }, {}, { onStart: (ctx) => ctx.background?.progress("90%") });
+  let listed: unknown = null;
+  const read = reader(async (claim, ctx) => {
+    build.finish("exit 0");
+    await claim.ended;
+    const { here, progress, held } = ctx.backgroundCalls!.list()[0]!;
+    listed = { here, progress, held };
+    claim.show();
+    return "read";
+  });
+  const { drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+  await advance(drive);
+  expect(listed).toEqual({ here: true, progress: "90%", held: false });
 });

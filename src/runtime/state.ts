@@ -4801,6 +4801,9 @@ function validateShowsStep(state: RunState, nodeId: string, step: Readonly<JsonO
     throw new YianRangeError(`node ${reprText(nodeId)} doesn't run tools in the background`);
   }
   if (idle) throw new YianRangeError(`${idleNode(state, nodeId)} shows no background call; only a running node does`);
+  // What the state knows of the node's steer inbox. A node that has read no steer and moved no call
+  // has none it knows, so the check can't refuse its showing another inbox's call; the live loop
+  // claims only calls of the agent's own inbox.
   const reads = steerInboxOf(state, nodeId);
   for (const { handle } of shownEnds(step)) {
     const call = state.background.calls.get(handle);

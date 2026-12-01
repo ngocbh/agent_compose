@@ -613,7 +613,7 @@ test("a claim holds back a call's end note, gives the claimer the whole end, and
   expect(() => log.claim("m", H, "r/chat/3/0")).toThrow(`background call '${H}' is already claimed`);
   first.resolve(END);
   // Its text is the end note's, uncut: the claimer reads all of it.
-  expect(await ended).toEqual({ ...END, text: `build 1 (handle \`${H}\`) ended after 0 s: done.\n\nexit 0` });
+  expect(await ended).toEqual({ outcome: "done", text: `build 1 (handle \`${H}\`) ended after 0 s: done.\n\nexit 0` });
   await settleTicks();
   expect(sent).toEqual([]); // no note while the claim stands
   log.lapse("r/chat/2/0", [H]); // its claimer's result showed it

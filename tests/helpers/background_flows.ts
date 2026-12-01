@@ -14,7 +14,7 @@ import { ScriptedModel } from "../../src/llm/testing.ts";
 import { type AgentRunContext, DEFAULT_SYSTEM } from "../../src/nodes/agent/context.ts";
 import { runAgent } from "../../src/nodes/agent/loop.ts";
 import { userMessage } from "../../src/nodes/agent/structured.ts";
-import { type AdoptedCall, type CallEnd, CapabilityFault, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
+import { type AdoptedCall, CapabilityFault, type ClaimedEnd, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
 import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
@@ -298,7 +298,7 @@ export interface FakeBackground extends NodeBackground {
   readonly claimed: [string, string][];
   readonly lapsed: [string, readonly string[]][];
   /** End the claimed call `handle` as `end`, its text the note's, as its owner would. */
-  end(handle: string, end: CallEnd): void;
+  end(handle: string, end: ClaimedEnd): void;
 }
 
 /**
@@ -338,7 +338,7 @@ export function fakeBackground(
   for (const label of options.used ?? []) sign(label, false);
   for (const label of options.open ?? []) sign(label, true);
   const claimed = new Set<string>();
-  const ends = new Map<string, PromiseWithResolvers<CallEnd>>();
+  const ends = new Map<string, PromiseWithResolvers<ClaimedEnd>>();
   const claimedEnds: [string, string][] = [];
   const lapsed: [string, readonly string[]][] = [];
   /** The progress of a call that runs here, by handle. */

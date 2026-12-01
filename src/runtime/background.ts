@@ -9,7 +9,7 @@
  */
 
 import { reprText } from "../diagnostics.ts";
-import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
+import { BACKGROUND_MOVES, type BackgroundMove, type ShownEnd } from "../nodes/base.ts";
 import type { BackgroundCancelWhy } from "../tools/background.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
@@ -241,12 +241,6 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
 /** The outcomes of a call whose end a claimer's result may show: one that ran to its end. */
 const SHOWN_OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "timed_out"];
 
-/** A background call's end a claimer's `tool_result` shows. */
-export interface ShownEnd {
-  readonly handle: string;
-  readonly outcome: BackgroundOutcome;
-}
-
 /**
  * Return the ends the claimer's `step` (a `tool_result` with `shows`) shows: `shows` a non-empty
  * list of `{handle, outcome}`, each handle a non-empty text named once and each outcome one of
@@ -268,7 +262,7 @@ export function shownEnds(step: Readonly<JsonObject>): ShownEnd[] {
     if (!SHOWN_OUTCOMES.includes(outcome as BackgroundOutcome)) {
       throw new YianRangeError(`a shown call's outcome must be one of ${SHOWN_OUTCOMES.join(", ")}`);
     }
-    return { handle, outcome: outcome as BackgroundOutcome };
+    return { handle, outcome: outcome as ShownEnd["outcome"] };
   });
   if (new Set(ends.map((end) => end.handle)).size !== ends.length) throw new YianRangeError("a tool_result shows each call once");
   if (step["is_error"] !== false || Object.hasOwn(step, "closed") || Object.hasOwn(step, "background")) {

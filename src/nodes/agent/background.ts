@@ -30,8 +30,8 @@ import type { FunctionTool } from "../../tools/function_tools.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
-import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
-import type { AgentRunContext, ShownEnd, YieldFields } from "./context.ts";
+import type { BackgroundMove, CallEnd, ClaimedEnd, LabelClaim, NodeBackground, ShownEnd } from "../base.ts";
+import type { AgentRunContext, YieldFields } from "./context.ts";
 import { isFlowCall } from "./flow_tools.ts";
 import { errorName } from "./live.ts";
 import { reportedText, toolText } from "./results.ts";
@@ -54,7 +54,7 @@ export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonO
 export interface CallClaims extends BackgroundCallsContext {
   /** The ends this call showed of calls still open, for its result's `shows`. */
   shows(): readonly ShownEnd[];
-  /** This call settled, its result showing `shown`: its other claims lapse, and it claims no more. */
+  /** This call settled or moved, its result showing `shown`: its other claims lapse, and it claims no more. */
   settle(shown: readonly ShownEnd[]): void;
 }
 
@@ -71,15 +71,14 @@ export function backgroundCallsOf(ctx: AgentRunContext, claimer: string): CallCl
   return {
     list: () => background.calls(inbox).filter((call) => call.state === "open"),
     claim: (handle) => {
-      if (settled) throw new YianRangeError("a call claims background calls only while it runs");
-      let end: CallEnd | null = null;
-      const ended = background.claim(inbox, handle, claimer).then((given) => {
-        end = given;
-        return { outcome: given.outcome, text: given.text };
-      });
+      if (settled) throw new YianRangeError("a call claims background calls only until it settles or moves to the background");
+      let end: ClaimedEnd | null = null;
+      const ended = background.claim(inbox, handle, claimer).then((given) => (end = given));
+      // Once this call settled or moved, its result is written: a show comes too late to count.
       const show = () => {
         if (end === null) throw new YianRangeError("show() comes after the call has ended");
-        if (!shown.some((each) => each.handle === handle)) shown.push({ handle, outcome: end.outcome });
+        if (end.outcome === "cancelled") throw new YianRangeError("the call was cancelled, so its end can't be shown");
+        if (!settled && !shown.some((each) => each.handle === handle)) shown.push({ handle, outcome: end.outcome });
       };
       return { ended, show };
     },
@@ -304,8 +303,15 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       }
       try {
         const { node, startedAt } = call;
-        const adopted = { ...fields, node, startedAt, timeLimitS: call.plan.timeLimitS, ended, progress: () => progress };
-        background.adopt({ ...adopted, abort: (reason) => own.abort(reason) });
+        background.adopt({
+          ...fields,
+          node,
+          startedAt,
+          timeLimitS: call.plan.timeLimitS,
+          ended,
+          progress: () => progress,
+          abort: (reason) => own.abort(reason),
+        });
       } catch (error) {
         own.abort(error);
         reject(error);

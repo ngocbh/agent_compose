@@ -100,7 +100,7 @@ import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { freezeParsed, type JsonObject } from "../../typesys/json.ts";
 import { formatRecordTime, parseDuration } from "../../typesys/temporal.ts";
 import { isRecord, rejectDeepNesting, type Type, TypeCheckError, type ValueRecord } from "../../typesys/values.ts";
-import { CapabilityFault, Output, Pending, type RebuiltRequest, type RebuiltRequests, type SteerInbox } from "../base.ts";
+import { CapabilityFault, Output, Pending, type RebuiltRequest, type RebuiltRequests, type ShownEnd, type SteerInbox } from "../base.ts";
 import type { CallView } from "../contracts.ts";
 import {
   AgentLoopError,
@@ -109,7 +109,6 @@ import {
   checkStopped,
   type HoldFields,
   interruptRequested,
-  type ShownEnd,
   type YieldFields,
   recordedResponse,
   RequestDigest,

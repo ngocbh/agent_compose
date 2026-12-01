@@ -694,7 +694,7 @@ test("a tool claims one of the agent's background calls under its own call id, a
       } catch (error) {
         shown.push((error as Error).message);
       }
-      background.end(H1, { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok", result: "ok" });
+      background.end(H1, { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" });
       shown.push(await claim.ended);
       claim.show();
       expect(() => ctx.backgroundCalls!.claim("r/elsewhere/0/0")).toThrow("'r/elsewhere/0/0' is not a call this process runs on inbox 'm'");

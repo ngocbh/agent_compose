@@ -26,7 +26,7 @@ import type { ToolSet } from "../../tools/registry.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import { eventBytes, type JsonObject, logJson } from "../../typesys/json.ts";
 import { FileRef, jsonSafeText, type Type, type ValueRecord } from "../../typesys/values.ts";
-import { type BackgroundMove, type CallEnd, CapabilityFault, type NodeBackground, type NodeCaps, type SteerInbox } from "../base.ts";
+import { type BackgroundMove, CapabilityFault, type NodeBackground, type NodeCaps, type ShownEnd, type SteerInbox } from "../base.ts";
 import type { NodeSteps } from "../contracts.ts";
 import type { CloserReason } from "./results.ts";
 import { foldSteps, type NumberedStep, type SteerRender, type StepExchange, steerValues } from "./messages.ts";
@@ -173,12 +173,6 @@ export interface ToolResultFields {
   readonly background?: YieldFields | null;
   /** The background calls whose ends the call's result shows (`BackgroundClaim.show`), which it settles. */
   readonly shows?: readonly ShownEnd[];
-}
-
-/** A background call's end a call's result shows. */
-export interface ShownEnd {
-  readonly handle: string;
-  readonly outcome: CallEnd["outcome"];
 }
 
 /** What a yield records of a call that moved to the background, which its record opens. */

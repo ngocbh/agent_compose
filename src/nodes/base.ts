@@ -689,6 +689,18 @@ export interface CallEnd {
   readonly result: string;
 }
 
+/** A claimed call's end, as its claimer gets it: how it ended, or that a record cancelled it, and its end note's text. */
+export interface ClaimedEnd {
+  readonly outcome: CallEnd["outcome"] | "cancelled";
+  readonly text: string;
+}
+
+/** A background call's end a call's result shows. */
+export interface ShownEnd {
+  readonly handle: string;
+  readonly outcome: CallEnd["outcome"];
+}
+
 /** A call whose yield committed: its facts, its end, and how to abort it. */
 export interface AdoptedCall {
   readonly handle: string;
@@ -748,11 +760,12 @@ export interface NodeBackground {
   note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }>;
   /**
    * Claim for call `claimer` the end of call `handle` of `inbox`, which this process runs: while
-   * the claim stands its end note isn't sent. Resolves with its end, its text the end note's, uncut.
+   * the claim stands its end note isn't sent. Resolves with its end, its text the end note's, uncut,
+   * or with `cancelled` once a record cancels it.
    *
-   * @throws RangeError when this process doesn't run the call, or another claim holds it.
+   * @throws RangeError when this process doesn't run the call, it ended, or another claim holds it.
    */
-  claim(inbox: string, handle: string, claimer: string): Promise<CallEnd>;
+  claim(inbox: string, handle: string, claimer: string): Promise<ClaimedEnd>;
   /** Call `claimer` settled, its result showing the ends of `shown`: its other claims lapse, and their ends go as notes. */
   lapse(claimer: string, shown: readonly string[]): void;
 }

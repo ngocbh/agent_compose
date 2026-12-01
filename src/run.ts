@@ -632,9 +632,10 @@ function segmentBackground(
     calls: (inbox) =>
       [...state.background.calls.values()].filter((call) => call.inbox === inbox).map((call) => {
         const { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered } = call;
-        const running = owner.running(handle);
-        const here = running !== null;
-        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, here, progress: running?.progress() ?? null, held: here && owner.held() };
+        // A call adopted here runs here, or its end is given or sent here.
+        const adopted = owner.adopted(handle);
+        const here = { here: adopted !== null, progress: adopted?.progress() ?? null, held: adopted !== null && owner.held() };
+        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...here };
       }),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
