@@ -330,7 +330,8 @@ export function fakeBackground(
 ): FakeBackground {
   const adopted: AdoptedCall[] = [];
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
-  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
+  // The log isn't a file, so its lease holds nothing.
+  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
   const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();

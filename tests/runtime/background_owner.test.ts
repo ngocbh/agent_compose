@@ -4,17 +4,22 @@
  * busy, on its own timers.
  */
 
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
-import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
+import { isLocked, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
+  leasePath,
   type LogOwner,
   type NoteEvent,
   type OwnerSegment,
@@ -45,6 +50,8 @@ const LOG2 = "/runs/s.jsonl";
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024, maxNotes: 20 };
 /** What the segment that moved run `r` gives its owner. */
 const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+/** A lease that holds nothing, for logs that aren't files. */
+const NO_LEASE = () => ({ release() {} });
 /** A plain end. */
 const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
@@ -64,7 +71,7 @@ function owners(options: Partial<BackgroundOwnersOptions> = {}) {
     sent.push(op);
     return { seq: 20 + sent.length };
   };
-  const made = new BackgroundOwners({ deliver, newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0), ...options });
+  const made = new BackgroundOwners({ deliver, newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0), lease: NO_LEASE, ...options });
   return { owners: made, sent };
 }
 
@@ -142,7 +149,7 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   const timers = recordingSleeps(virtualScheduler(0), sleeps);
   const segmentSleeps: number[] = [];
   const scheduler = recordingSleeps(virtualScheduler(0), segmentSleeps);
-  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers }).forLog(LOG, { ...SEGMENT, scheduler });
+  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers, lease: NO_LEASE }).forLog(LOG, { ...SEGMENT, scheduler });
   await adoptAndEnd(log, END);
   expect(sleeps).toEqual([100, 200, 400, 800, 1600, 3200, 5000]);
   // The run's clock never moved for it.
@@ -150,7 +157,7 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   expect(busy).toBe(-1);
   // The run's end stops the retries.
   const stopped = refusingAfter(2, "ended");
-  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0) }).forLog(LOG2, SEGMENT), END);
+  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0), lease: NO_LEASE }).forLog(LOG2, SEGMENT), END);
   expect(stopped.calls).toBe(3);
 });
 
@@ -484,7 +491,7 @@ function holding() {
     } else ops.push(op.kind);
     return { seq: at, record: null };
   };
-  const owners = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) });
+  const owners = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0), lease: NO_LEASE });
   const log = owners.forLog(LOG, SEGMENT);
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
@@ -652,4 +659,61 @@ test("a detach aborts the calls still running, stops a note retrying on a busy l
   await settleTicks();
   expect([tries, log.live(), warned]).toEqual([tried, [], []]);
   expect(background.ownerOf(LOG)).toBeUndefined();
+});
+
+const dir = mkdtempSync(join(tmpdir(), "yian-background-owner-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A real, empty run log in this file's temp folder. */
+function realLog(name: string): string {
+  const path = join(dir, name);
+  writeFileSync(path, "");
+  return realpathSync(path);
+}
+
+test("an owner holds its lease from its first move to its last settling append, then removes the file", async () => {
+  const log = realLog("lease.jsonl");
+  const ids = ["o1", "o2"];
+  const deliver: BackgroundDeliver = async () => ({ seq: 1 });
+  const background = new BackgroundOwners({ deliver, newOwnerId: () => ids.shift()!, timers: virtualScheduler(0) });
+  const owner = background.forLog(log, { ...SEGMENT, log });
+  expect(owner.owner()).toBe("o1"); // the first move takes it
+  expect(isLocked(leasePath(log, "o1"))).toBe(true);
+  await adoptAndEnd(owner, END);
+  expect(existsSync(leasePath(log, "o1"))).toBe(false);
+  expect(owner.owner()).toBe("o2"); // a new taking, a new id
+  const other = new BackgroundOwners({ deliver, newOwnerId: () => "p1", timers: virtualScheduler(0) });
+  expect(other.forLog(log, { ...SEGMENT, log }).owner()).toBe("p1"); // a second owner of the same run
+  expect([isLocked(leasePath(log, "o2")), isLocked(leasePath(log, "p1"))]).toEqual([true, true]);
+  // A move that is dropped (its yield's write refused) with nothing else live gives the lease back.
+  const third = new BackgroundOwners({ deliver, newOwnerId: () => "q1", timers: virtualScheduler(0) });
+  const claim = third.forLog(log, { ...SEGMENT, log }).claimLabel("build", new BackgroundState(), "build", "build", LABELS);
+  expect(isLocked(leasePath(log, "q1"))).toBe(true);
+  claim.drop();
+  expect(existsSync(leasePath(log, "q1"))).toBe(false);
+  // A yield that cancelled its call, which is never adopted, gives it back too.
+  const fourth = background.forLog(log, { ...SEGMENT, log });
+  await background.detach(log);
+  expect(existsSync(leasePath(log, "o2"))).toBe(false); // a detach gives it back
+  const again = background.forLog(log, { ...SEGMENT, log });
+  expect(again).not.toBe(fourth);
+  await other.detach(null);
+  expect(existsSync(leasePath(log, "p1"))).toBe(false);
+});
+
+test("a committed yield whose call is never adopted gives the lease back; a cancel of the last live call does too", async () => {
+  const log = realLog("committed.jsonl");
+  let ids = 0;
+  const background = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0) });
+  const owner = background.forLog(log, { ...SEGMENT, log });
+  owner.claimLabel("build", new BackgroundState(), "build", "build", LABELS).committed(); // cancelled at its yield
+  await settleTicks();
+  expect(existsSync(leasePath(log, "o1"))).toBe(false);
+  owner.claimLabel("build", new BackgroundState(), "build", "build", LABELS).committed();
+  owner.adopt(buildCall(Promise.withResolvers<CallEnd>().promise));
+  await settleTicks();
+  expect(isLocked(leasePath(log, "o2"))).toBe(true); // adopted: held while it runs
+  owner.sawRecord(new RunCancelledRecord(), null);
+  expect(existsSync(leasePath(log, "o2"))).toBe(false); // at once, so a terminal result reads it dead
+  await owner.settledAll();
 });

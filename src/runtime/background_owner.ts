@@ -19,7 +19,9 @@ import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { rmSync } from "node:fs";
+
+import { lockFile, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
   type BackgroundCancelWhy,
@@ -114,6 +116,8 @@ export interface BackgroundOwnersOptions {
   readonly timers?: Scheduler;
   /** Where the owner's warnings go: yian's `warn` by default. */
   readonly warn?: (message: string) => void;
+  /** Take the lease at a path (`leasePath`): `fileLease` by default. */
+  readonly lease?: (path: string) => Lease;
 }
 
 /** The parts of `BackgroundOwnersOptions` each `LogOwner` shares, with the defaults filled in, and whether a log's notes are held. */
@@ -122,7 +126,40 @@ interface OwnerPorts {
   readonly newOwnerId: () => string;
   readonly timers: Scheduler;
   readonly warn: (message: string) => void;
+  readonly lease: (path: string) => Lease;
   readonly held: (key: string) => boolean;
+}
+
+/** An owner's lease, held while it runs calls of a run; `release` gives it up. */
+export interface Lease {
+  release(): void;
+}
+
+/**
+ * The lease of owner `owner` of the run whose log's real path is `key`: a lock file beside the log,
+ * which only that owner's process locks, so a process sees from it alone whether the owner lives.
+ */
+export function leasePath(key: string, owner: string): string {
+  return `${key}.bg-${owner}.lock`;
+}
+
+/**
+ * Take the lock file at `path` (`lockFile`), made if missing; its release removes the file, then
+ * lets go of the lock, so a clean exit leaves none behind.
+ *
+ * @throws FileLockError when another holder has it, and `lockFile`'s other errors.
+ */
+export function fileLease(path: string): Lease {
+  const lock = lockFile(path);
+  return {
+    release: () => {
+      try {
+        rmSync(path, { force: true });
+      } finally {
+        lock.release();
+      }
+    },
+  };
 }
 
 /** A hold of a log's notes (`BackgroundOwners.hold`). */
@@ -144,8 +181,8 @@ export class BackgroundOwners {
   readonly #holds = new Map<string, number>();
 
   constructor(options: BackgroundOwnersOptions) {
-    const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn } = options;
-    this.#ports = { deliver, newOwnerId, timers, warn, held: (key) => this.#holds.has(key) };
+    const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn, lease = fileLease } = options;
+    this.#ports = { deliver, newOwnerId, timers, warn, lease, held: (key) => this.#holds.has(key) };
     this.timers = timers;
   }
 
@@ -238,7 +275,9 @@ export class LogOwner {
   readonly #ports: OwnerPorts;
   #segment: OwnerSegment;
   #onNote: NoteListener | null = null;
+  /** The id of this taking of the lease, and the lease; both `null` between takings. */
   #id: string | null = null;
+  #lease: Lease | null = null;
   /**
    * The calls this owner still runs or still sends the end of, by handle, in adoption order, each
    * with the notes it numbered and whether its function returned.
@@ -284,10 +323,37 @@ export class LogOwner {
     this.#onNote = onNote;
   }
 
-  /** This process's owner id in the run: made at the first call, then kept for the log. */
+  /**
+   * This process's owner id in the run. The first call of a taking makes a fresh id and takes its
+   * lease (`leasePath`), held until no call or label claim of this owner is live: then the next
+   * call starts a new taking.
+   *
+   * @throws FileLockError, and `lockFile`'s other errors, when the lease can't be taken.
+   */
   owner(): string {
-    this.#id ??= this.#ports.newOwnerId();
+    if (this.#id === null) {
+      const id = this.#ports.newOwnerId();
+      this.#lease = this.#ports.lease(leasePath(this.key, id));
+      this.#id = id;
+    }
     return this.#id;
+  }
+
+  /**
+   * Give the lease back once this taking has nothing live: every call it adopted has sent or dropped
+   * its end, or was cancelled, and no label claim stands. A lease that won't go is warned of.
+   */
+  #letGo(): void {
+    if (this.#lease === null || this.#claims.size > 0) return;
+    for (const handle of this.#live.keys()) if (!this.#cancelled.has(handle)) return;
+    const lease = this.#lease;
+    this.#lease = null;
+    this.#id = null;
+    try {
+      lease.release();
+    } catch (error) {
+      this.#warn("a background calls' lease wasn't given back", error);
+    }
   }
 
   /**
@@ -308,6 +374,7 @@ export class LogOwner {
       this.#live.delete(call.handle);
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
+      this.#letGo();
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
@@ -352,8 +419,9 @@ export class LogOwner {
    * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
    * being the tool's own label, which the run checked at its start; `k` is the first number above
    * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
-   * why it named no label. A fallback warns once, in the caller's context. The claim holds until
-   * `committed()` or `drop()`; a dropped number is free again.
+   * why it named no label. A fallback warns once, in the caller's context. The claim takes this
+   * owner's lease (`owner()`), and holds until `committed()` or `drop()`; a dropped number is free
+   * again, and a drop that leaves nothing live gives the lease back.
    *
    * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
@@ -391,9 +459,15 @@ export class LogOwner {
       yianWarn(failed === null ? `${why}, so it is signed \`${fallback}\`` : `${failed}, so its call is signed \`${fallback}\``);
       claimed = fallback;
     }
+    this.owner();
     this.#claims.add(claimed);
     const release = () => void this.#claims.delete(claimed);
-    return { label: claimed, committed: release, drop: release };
+    return {
+      label: claimed,
+      // The call is adopted right after its yield, unless the yield cancelled it.
+      committed: () => (release(), queueMicrotask(() => this.#letGo())),
+      drop: () => (release(), this.#letGo()),
+    };
   }
 
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */
@@ -450,6 +524,7 @@ export class LogOwner {
     // A claim whose end came already keeps it.
     for (const claimed of live?.claimed ?? []) claimed.resolve({ outcome: "cancelled", text: `${call.label} (handle \`${call.handle}\`) was cancelled.` });
     this.#notes.forgetCall(call.handle);
+    this.#letGo();
   }
 
   /** Stop `live`, still running at its time limit of `seconds`: abort it, and end it as timed out. */
@@ -536,6 +611,8 @@ export class LogOwner {
     }
     this.#notes.forget();
     await this.settledAll();
+    this.#claims.clear();
+    this.#letGo();
   }
 
   /** Resolve once every adopted call's end has been sent or dropped. */
