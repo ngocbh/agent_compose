@@ -10,9 +10,9 @@ import { COMMANDS, GROUPS } from "../../src/cli/index.ts";
 import { type CommandSpec, type ParsedArgs, parseCommand } from "../../src/cli/utils.ts";
 
 /** How a YAML block is checked; `loads` when the block names none. */
-export type Check = "loads" | "runnable" | "fails" | "fragment";
+export type Check = "loads" | "runnable" | "fails" | "fragment" | "template";
 
-const CHECKS: readonly Check[] = ["loads", "runnable", "fails", "fragment"];
+const CHECKS: readonly Check[] = ["loads", "runnable", "fails", "fragment", "template"];
 
 /** One fenced code block of a page. */
 export interface Block {

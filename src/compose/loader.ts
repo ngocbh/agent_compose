@@ -107,6 +107,7 @@ import {
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
+import { templateError } from "./template.ts";
 
 /**
  * Resolves a `uses:` ref to its flow: `path` is the ref's flow path and `version` its
@@ -816,7 +817,8 @@ export function makeFileResolver(
         }
         const own = dirname(real);
         const text = flowText(file.text);
-        const document = await parseIncluding(text, basename(real), diskIncludes(own, ctx, file), ctx.memoryTools.keys());
+        const read = diskIncludes(own, ctx, file);
+        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys(), { imported: true });
         return loadFlowFile(document, null, [own], ctx, own, file);
       });
     }
@@ -1021,16 +1023,20 @@ function tooLarge(file: string, limit: number): string {
  * file's typedefs and the memory types named `memoryTypes`), else the value the text holds as YAML
  * (`readIncludedValue`). Each distinct path is read once, in document order.
  *
- * @throws LoadError at the first `!include` with an empty path, a path holding a NUL, a file
- *   `read` refuses, or a file `readIncludedValue` refuses.
+ * @throws LoadError with `compose.flow_template` when the text is a flow template, before any
+ *   `!include` is read (`imported` adds the fix an import needs); else at the first `!include`
+ *   with an empty path, a path holding a NUL, a file `read` refuses, or a file
+ *   `readIncludedValue` refuses.
  */
 async function parseIncluding(
   text: string,
   label: string,
   read: IncludeReader,
   memoryTypes: Iterable<string>,
+  options: { imported?: boolean } = {},
 ): Promise<SourceDocument> {
   const document = parseSourceDocument(text, label);
+  if (document.holes.length > 0) throw templateError(document, options);
   if (document.includes.length === 0) return document;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const textual = readsText(document, memoryTypes);

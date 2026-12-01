@@ -129,6 +129,7 @@ const ENTRIES: Record<string, string> = {
 const NAMES: Record<string, string[]> = {
   ".": [
     "loadFlow",
+    "FLOW_TEMPLATE",
     "runFlow",
     "inputSchema",
     "checkInputs",

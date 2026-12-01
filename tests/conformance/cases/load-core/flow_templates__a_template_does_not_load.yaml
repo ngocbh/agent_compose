@@ -1,0 +1,25 @@
+# A flow file with a `{{name}}` hole is a flow template: it doesn't load, and the error names every open hole.
+kind: load
+flow: |
+  id: triage
+  name: Triage
+  input:
+    issue: !str
+  nodes:
+    triage:
+      kind: agent
+      llm_config: {{llm}}
+      input:
+        issue: ${input.issue}
+      tools: {{tools}}
+      prompt: "Triage ${issue} for {{company}}."
+      output: !str
+  output: ${triage.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.flow_template
+      message: flow.yaml is a flow template; fill company, llm, tools
+      frames:
+      - label: flow.yaml
+        range: [8, 17, 8, 24]

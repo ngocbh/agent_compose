@@ -31,6 +31,7 @@ import { yamlReadAs } from "../helpers/yaml_words.ts";
 import { notTextError, rejectInfinityName, valueTypeError } from "../nodes/base.ts";
 import { KINDS, removedKindFix } from "../nodes/index.ts";
 import {
+  HoleError,
   type IncludedValues,
   SourceAccessError,
   SourceCursor,
@@ -592,10 +593,9 @@ export function parseSourceDocument(
     document = SourceDocument.parse(text, label, included, typed);
   } catch (error) {
     if (!(error instanceof SourceSyntaxError)) throw error;
-    throw new LoadDiagnostics(label, text).error(`invalid YAML: ${error.message}`, {
-      range: error.range,
-      cause: error,
-    });
+    // A hole's error is the flow template's, not YAML's.
+    const message = error instanceof HoleError ? error.message : `invalid YAML: ${error.message}`;
+    throw new LoadDiagnostics(label, text).error(message, { range: error.range, cause: error });
   }
   const problem = keyProblem(document);
   if (problem !== null) throw new LoadDiagnostics(label, text).error(problem.message, { range: problem.range });

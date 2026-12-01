@@ -19,6 +19,7 @@ import { parseKv } from "../../src/cli/run.ts";
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
+import { FLOW_TEMPLATE } from "../../src/compose/template.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { runFlow } from "../../src/run.ts";
 import { type Value, writeAsText } from "../../src/typesys/values.ts";
@@ -116,6 +117,13 @@ test.each(YAML_BLOCKS.map((block) => [where(block), block] as const))("%s", asyn
   const load = () => loadFlow(block.text, { sourceLabel: label, searchPaths });
   if (check === "fails") {
     await expectShownError(block, load);
+    return;
+  }
+  if (check === "template") {
+    // Compared by code: the message starts with the block's location, which moves with every edit above it.
+    const error = await load().catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(LoadError);
+    expect((error as LoadError).diagnostic.code).toBe(FLOW_TEMPLATE);
     return;
   }
   const flow = await load();

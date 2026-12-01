@@ -21,14 +21,16 @@
  * reads the value as that text, marked so a type position can refuse it; a path it wasn't given
  * is listed for the loader to read. An `!include(T)` reads the text exactly for `T` `str`, else
  * the value a plain YAML document holds (`SourceDocument.parseData`), tagged `T`, its strings
- * marked as never templates.
+ * marked as never templates. A flow file's `{{name}}` holes are listed (`SourceDocument.holes`),
+ * and a hole where none may stand, or a `{{` that is neither a hole nor the escape `{{"{{"}}`, is
+ * refused with a `HoleError`.
  *
  * Knows about: yaml, defaults, diagnostics, typesys.
  */
 
 export { SourceCatalog } from "./catalog.ts";
 export type { OccurrencePath, ScalarSource, TaggedNode, TypedInclude } from "./common.ts";
-export { SourceAccessError, SourceSyntaxError } from "./common.ts";
+export { HoleError, SourceAccessError, SourceSyntaxError } from "./common.ts";
 export { SourceCursor } from "./cursor.ts";
 export type { IncludedValues, NonTextKey, RepeatedKey } from "./document.ts";
 export { includeExample, includeTag, parseYamlLiteral, SourceDocument } from "./document.ts";

@@ -291,6 +291,62 @@ defs:
 - `yian check billing.yaml` loads every def. `yian run billing.yaml` fails before anything runs.
 - A file with neither `nodes:` nor `defs:` doesn't load.
 
+## Flow templates
+
+A **flow template** is a flow file with `{{name}}` holes. It is refused until every hole is
+filled; fillings come later.
+
+```yaml title="shared/sops/triage.yaml" check=template
+id: triage
+name: Triage
+version: "1"
+input:
+  issue: !str
+  notes: !FileMemory
+nodes:
+  triage:
+    kind: agent
+    llm_config: {{llm}}
+    input:
+      issue: ${input.issue}
+      notes: ${input.notes}
+    tools: {{tools}}
+    prompt: "Triage ${issue} for {{company}}."
+    output: !str
+output: ${triage.output}
+```
+
+- A hole is `{{name}}`: ASCII letters, digits and `_`, not starting with a digit. Spaces may pad
+  the name. `{{llm}}` and `"{{llm}}"` are the same hole.
+- Loading a flow template fails with `compose.flow_template`, naming every open hole.
+- Text an `!include` or `!include(T)` reads is never read for holes.
+
+Quote text that starts with a hole or sits inside `[...]` or `{...}`: `"{{company}} triage"`.
+YAML refuses the unquoted forms, and yian's error says to quote.
+
+A hole goes anywhere a value goes, except:
+
+| Not here | Why |
+|---|---|
+| A mapping key | A flow template's keys (node ids, input names) are fixed |
+| `id:`, `name:`, `version:` at the top | They are the flow's identity |
+| The whole `nodes:`, `input:`, `uses:`, `defs:` or `typedefs:`; a node's whole `input:` or `variables:`; a whole node or `defs:` entry | They are mappings of names |
+| `system:` | It decides where the file's `uses:` refs resolve |
+| An `input:` or `variables:` entry's whole value, untagged | Put it after a tag: `tone: !str {{tone}}` |
+| A node's `output:`, unless the node holds an inline body (`nodes:`) | It is a type; name a typedef there and put the hole in the typedef: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}` |
+| A `<<:` merge source; a compact flow | They change the flow's shape |
+| With an anchor | Repeat the hole instead |
+| With a core tag (`!!str`) | Use a local tag: `!str {{x}}` |
+
+A `defs:` entry without `nodes:` counts as a node: its `output:` is a type, and its `input:` and
+`variables:` entries take a hole after a tag.
+
+Any `{{` in a flow file is a hole or an error. Write a literal `{{` as `{{"{{"}}`, or as
+`{{\"{{\"}}` inside a double-quoted string. GitHub Actions' `${{ secrets.TOKEN }}` is
+`$${{"{{"}} secrets.TOKEN }}` in a text template (a prompt, a binding, the flow's `output:`,
+`llm_config`), where `$$` reads as `$`, and `${{"{{"}} secrets.TOKEN }}` elsewhere (`code:`,
+`description:`, a default, `env`). Or put such text in a file you `!include`.
+
 ## Dependencies and ordering
 
 yian works out the order from the data. A node that reads `${total.output}` runs after `total`,

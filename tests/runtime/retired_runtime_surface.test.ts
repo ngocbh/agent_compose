@@ -11,6 +11,7 @@ import { FlowValidationError } from "../../src/compile/validation.ts";
 import { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
+import { FLOW_TEMPLATE } from "../../src/compose/template.ts";
 import { Diagnostic, Failure } from "../../src/diagnostics.ts";
 import * as events from "../../src/events.ts";
 import { registerTemplateFn } from "../../src/expr/builtins.ts";
@@ -160,6 +161,7 @@ test("only the final log-only runtime and run API remain", () => {
 test("the package root exports exactly its documented root list plus ToolAttemptsFailed, pending, the message names, InboxRef, the host calls, nodeView, the input checks, the memory names and the author label", () => {
   const expected: Record<string, unknown> = {
     loadFlow,
+    FLOW_TEMPLATE,
     runFlow: run.runFlow,
     inputSchema,
     checkInputs,

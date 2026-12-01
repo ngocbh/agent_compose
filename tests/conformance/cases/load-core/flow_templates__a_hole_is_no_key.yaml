@@ -1,0 +1,16 @@
+# A hole can't be a mapping key: a flow template's node ids, input names and other keys are fixed.
+kind: load
+flow: |
+  id: f
+  name: f
+  nodes:
+    {{node}}: !str x
+  output: x
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "a hole can't be a mapping key: a flow template's keys are fixed; write the key and fill its value"
+      frames:
+      - label: flow.yaml
+        range: [4, 3, 4, 4]
