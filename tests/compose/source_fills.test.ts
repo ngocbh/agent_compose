@@ -178,3 +178,61 @@ describe("text holes", () => {
     expect((error as LoadError).diagnostic.frames.map((frame) => frame.label)).toEqual(["t.yaml"]);
   });
 });
+
+/** The refusal of a verbatim fill at `{{c}}` inside `${...}`. */
+const IN_EXPRESSION =
+  "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{c}} sits inside `${...}` or right after a lone `$`; fill it from a filling file or --fill-file";
+
+/** Probe p2 (`plan-review-2/p2_authored_dollar.ts`): a text hole `{{cur}}` right before a text hole `{{amt}}`. */
+const PAY = 'p: "Pay {{cur}}{{amt}} now"\n';
+
+/** Fills for `PAY`: `cur` authored (a filling file's) and `amt` verbatim (a host's), each a YAML value as written. */
+const payFills = (cur: string, amt: string) => new Map([...fillsOf(`  cur: ${cur}\n`), ...fillsOf(`  amt: ${amt}\n`, { verbatim: true })]);
+
+/** The refusal of the verbatim fill at `{{amt}}`. */
+const AMT_IN_EXPRESSION = IN_EXPRESSION.replace("{{c}}", "{{amt}}");
+
+describe("verbatim text holes", () => {
+  test("a verbatim fill keeps its text and records where it went", () => {
+    const p = filled('p: "Triage ${issue} for {{c}}."\n', fillsOf("  c: 'A $5 ${x}'\n", { verbatim: true })).root.child("p");
+    expect(p.value).toBe("Triage ${issue} for A $5 ${x}.");
+    expect(p.verbatimParts).toEqual([[20, 29]]);
+    expect(p.verbatim).toBe(false);
+  });
+
+  test("an !include(str) fill at a text hole is verbatim too", () => {
+    const layer = SourceDocument.parseFilling("fill:\n  c: !include(str) c.md\n", "f.yaml", new Map([["c.md", "$$x"]]));
+    expect(filled('p: "a {{c}}"\n', layer.fills("fill")).root.child("p").verbatimParts).toEqual([[2, 5]]);
+  });
+
+  test("a verbatim fill can't splice into an expression", () => {
+    expect(() => filled("p: \"${input.c == '{{c}}'}\"\n", fillsOf("  c: x\n", { verbatim: true }))).toThrow(IN_EXPRESSION);
+  });
+
+  test("an authored fill splices into an expression as typed", () => {
+    expect(filled("p: \"${input.c == '{{c}}'}\"\n", fillsOf("  c: x\n")).root.child("p").value).toBe("${input.c == 'x'}");
+  });
+
+  test("an authored fill ending in a lone $ right before a verbatim fill is refused (probe p2)", () => {
+    expect(() => filled(PAY, payFills("'US$'", "'{input.secret}'"))).toThrow(AMT_IN_EXPRESSION);
+  });
+
+  test("an authored fill that leaves a ${ open before a verbatim fill is refused (probe p2)", () => {
+    expect(() => filled(PAY, payFills(`"\${input.a + '"`, `"' + input.secret}"`))).toThrow(AMT_IN_EXPRESSION);
+  });
+
+  test("an authored $$ is a literal $, so a verbatim fill after it stays text", () => {
+    const p = filled(PAY, payFills("'US$$'", "'{x}'")).root.child("p");
+    expect([p.value, p.verbatimParts]).toEqual(["Pay US$${x} now", [[8, 11]]]);
+  });
+
+  test("a verbatim $ before a verbatim {x} stays text: a reader doubles every $ in a verbatim part", () => {
+    const fills = new Map([...fillsOf("  cur: '$'\n", { verbatim: true }), ...fillsOf("  amt: '{x}'\n", { verbatim: true })]);
+    const p = filled(PAY, fills).root.child("p");
+    expect([p.value, p.verbatimParts]).toEqual(["Pay ${x} now", [[4, 5], [5, 8]]]);
+  });
+
+  test("an open hole inside a ${ beside a verbatim fill still refuses it", () => {
+    expect(() => filled('p: "${ {{a}} {{c}}"\n', fillsOf("  c: x\n", { verbatim: true }))).toThrow(IN_EXPRESSION);
+  });
+});

@@ -8,7 +8,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseSourceDocument } from "../../src/compose/parse/file.ts";
 import { HoleError, SourceSyntaxError } from "../../src/compose/source/common.ts";
 import { parseYamlLiteral, SourceDocument } from "../../src/compose/source/document.ts";
-import { HOLE_ESCAPE, holePlaceError, type HoleSite, readHoles } from "../../src/compose/source/holes.ts";
+import {
+  HOLE_ESCAPE,
+  holePlaceError,
+  type HoleSite,
+  readHoles,
+  SCAN_MARK,
+  verbatimSyntax,
+} from "../../src/compose/source/holes.ts";
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 import { loadError } from "../helpers/declarations.ts";
@@ -465,5 +472,42 @@ describe("pass 1, messages", () => {
     const error = loadError(() => parseSourceDocument("id: t\nname: t\nnodes: {{n}}\n", "t.yaml"));
     expect(error.message).toStartWith("a hole can't be the whole `nodes:`");
     expect(error.diagnostic.frames[0]!.label).toBe("t.yaml");
+  });
+});
+
+/**
+ * Return `text` as `spliceFills` scans it for a verbatim fill at `{{c}}` while every other hole is
+ * open: each hole one `SCAN_MARK`, with the offset of `{{c}}`'s.
+ */
+function scanOf(text: string): [scan: string, at: number] {
+  const read = readHoles(text, "holes");
+  let scan = "";
+  let from = 0;
+  let at = -1;
+  for (const hole of read.holes) {
+    scan += read.text.slice(from, hole.start);
+    if (hole.name === "c") at = scan.length;
+    scan += SCAN_MARK;
+    from = hole.end;
+  }
+  return [scan + read.text.slice(from), at];
+}
+
+describe("verbatimSyntax", () => {
+  /** What a verbatim value at `{{c}}` in `text` would be read as: part of an expression, or text (null). */
+  const readAs = (text: string) => verbatimSyntax(...scanOf(text));
+  test.each(["${input.c == '{{c}}'}", "a ${{c}}", "a $$${{c}}", "${x} ${'}' + '{{c}}'}", "a ${unclosed {{c}}", "{{x}}${ {{c}}"])(
+    "%j joins an expression",
+    (text) => {
+      expect(readAs(text)).toBe("expression");
+    },
+  );
+  test.each(["$${q} {{c}}", "a ${q} {{c}}", "a $ {{c}}", "a $${{c}}", "{{c}}${q}"])("%j stays text", (text) => {
+    expect(readAs(text)).toBeNull();
+  });
+  test("the scan reads an authored fill as written: a lone $ it ends in, or a ${ it leaves open, joins", () => {
+    expect(verbatimSyntax(`Pay US$${SCAN_MARK} now`, 7)).toBe("expression");
+    expect(verbatimSyntax(`Pay \${input.a + '${SCAN_MARK} now`, 17)).toBe("expression");
+    expect(verbatimSyntax(`Pay US$$${SCAN_MARK} now`, 8)).toBeNull();
   });
 });

@@ -53,7 +53,10 @@ import {
   QUOTED_ESCAPE_HINT,
   type ReadHoles,
   readHoles,
+  SCAN_MARK,
   type TextHole,
+  verbatimSyntax,
+  verbatimSyntaxError,
 } from "./holes.ts";
 import {
   collectionTagError,
@@ -657,6 +660,8 @@ interface Spliced {
   readonly text: string;
   /** The holes still open, at their offsets in `text`. */
   readonly open: readonly TextHole[];
+  /** The ranges in `text` verbatim fills took. */
+  readonly parts: readonly (readonly [number, number])[];
   /** Where each spliced fill came from. */
   readonly from: readonly FillPart[];
 }
@@ -1409,30 +1414,57 @@ function build(
   };
   /**
    * Splice into `read`'s text the fill of each of its holes `holeFills` holds: text as it is, a
-   * number as its filling writes it. A hole with no fill stays as written.
+   * number as its filling writes it. A hole with no fill stays as written. A verbatim fill (a
+   * host's, or an `!include(str)` text) is recorded in `parts`, and may not stand where the loader
+   * would read it as syntax (`verbatimSyntax`).
    *
-   * @throws HoleError at `range`, with a frame at the fill, for a fill that isn't text or a number.
+   * @throws HoleError at `range`, with a frame at the fill, for a fill that isn't text or a number,
+   *   or a verbatim fill that would be read as syntax.
    */
   const spliceFills = (read: ReadHoles, range: SourceRange): Spliced => {
     let text = "";
+    // What `verbatimSyntax` scans: the flow template's text and each authored fill as written,
+    // since an authored fill is typed in; each verbatim fill and open hole one `SCAN_MARK`.
+    let scan = "";
     let from = 0;
     const open: TextHole[] = [];
+    const parts: (readonly [number, number])[] = [];
     const sources: FillPart[] = [];
+    const verbatimHoles: [at: number, name: string, part: FillPart][] = [];
     for (const hole of read.holes) {
-      text += read.text.slice(from, hole.start);
+      const between = read.text.slice(from, hole.start);
+      text += between;
+      scan += between;
       from = hole.end;
       const fill = holeFills.get(hole.name);
       if (fill === undefined) {
         open.push({ name: hole.name, start: text.length, end: text.length + hole.end - hole.start });
         text += read.text.slice(hole.start, hole.end);
+        scan += SCAN_MARK;
         continue;
       }
       const definition = fill.layer._definitions[fill.definition]!;
       const part = fillPart(hole.name, fill, definition.range);
-      text += spliceText(hole.name, definition, new FillRange(range, [part]));
+      const piece = spliceText(hole.name, definition, new FillRange(range, [part]));
+      // A host's value, or an `!include(str)` text read exactly: data, never a template.
+      if (fill.verbatim || (definition.kind === "scalar" && definition.verbatim)) {
+        parts.push(Object.freeze([text.length, text.length + piece.length] as const));
+        verbatimHoles.push([scan.length, hole.name, part]);
+        scan += SCAN_MARK;
+      } else {
+        scan += piece;
+      }
+      text += piece;
       sources.push(part);
     }
-    return { text: text + read.text.slice(from), open, from: sources };
+    const tail = read.text.slice(from);
+    text += tail;
+    scan += tail;
+    for (const [at, name, part] of verbatimHoles) {
+      const why = verbatimSyntax(scan, at);
+      if (why !== null) throw new HoleError(verbatimSyntaxError(name, why), new FillRange(range, [part]));
+    }
+    return { text, open, parts, from: sources };
   };
   /**
    * Read `text`, the value at `range`, for `{{`; a refusal is located at `range`, and spells the
@@ -1514,6 +1546,7 @@ function build(
       let held: HoleDef | null = null;
       // A scalar a text fill was spliced into sits where it is written, naming the fills.
       let located: SourceRange = range;
+      let verbatimParts: ScalarDef["verbatimParts"] = null;
       if (typeof value === "string") {
         const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE);
         // An escape read as `{{` changes the text, so its lines no longer align with the source.
@@ -1534,6 +1567,7 @@ function build(
               // The splice changed the text, so its lines no longer align with the source.
               lineRanges = null;
               located = new FillRange(range, spliced.from);
+              if (spliced.parts.length > 0) verbatimParts = Object.freeze(spliced.parts);
             }
             held = spliced.open.length > 0 ? { holes: spliced.open, whole: false, path: false } : null;
           }
@@ -1550,7 +1584,7 @@ function build(
         tag,
         included: false,
         verbatim: false,
-        verbatimParts: null,
+        verbatimParts,
       });
       if (held !== null) holeDefs.set(id, held);
       return id;
