@@ -1195,6 +1195,78 @@ test("a call cancelled after its end reached its claimer, before show(), shows n
   expect([backgroundKeys(log), warnings]).toEqual([[], []]);
 });
 
+test("under a host's hold a shown end is shown, and an unshown one settles held and goes once at the release", async () => {
+  for (const show of [true, false]) {
+    const build = slowTool({ wait: 0 });
+    const read = reader(async (claim) => {
+      build.finish("exit 0");
+      await claim.ended;
+      if (show) claim.show();
+      return "read";
+    });
+    const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("ok")]);
+    const hold = await holdNotes(log);
+    await advance(drive);
+    const h1 = handleOf(log, "c1");
+    await until(() => settled(log, h1));
+    await hold.release();
+    await settleTicks();
+    expect(callOf(log, h1)!.delivered).toBe(show ? "shown" : "held");
+    expect(backgroundKeys(log)).toHaveLength(show ? 0 : 1);
+  }
+});
+
+test("a cut right after the claimer's result that shows an end: the resume replays it, and no note goes", async () => {
+  const build = slowTool({ wait: 0 });
+  const read = reader(async (claim) => {
+    build.finish("exit 0");
+    const { text } = await claim.ended;
+    claim.show();
+    return `read: ${text}`;
+  });
+  const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"])]);
+  const shown = () => readRunLog(log).some(({ record }) => record instanceof NodeStepRecord && Object.hasOwn(record.step, "shows"));
+  // The first append after the shows step is refused.
+  const cut = () => {
+    if (shown()) throw new Error("cut");
+  };
+  await withAppendHook(cut, () => expect(advance(drive)).rejects.toThrow("cut"));
+  await advance({ ...drive, models: serving(new ScriptedModel([textReply("ok")], CONFIG)) });
+  await settleTicks();
+  const h1 = handleOf(log, "c1");
+  expect([callOf(log, h1)!.delivered, backgroundKeys(log)]).toEqual(["shown", []]);
+  const records = readRunLog(log);
+  const flow = await loadFlow(chatLoop({ times: 2, tools: ["build", "read"] }));
+  expect(replayLog(log, flow).background.calls.get(h1)).toEqual(backgroundOfLog(log).find((call) => call.handle === h1));
+  expect(records.at(-1)!.seq).toBeGreaterThan(0);
+});
+
+test("a host stop while a claimer holds a claim settles the call once, whether its end came or not", async () => {
+  for (const ended of [true, false]) {
+    const build = slowTool({ wait: 0 });
+    const waiting = Promise.withResolvers<void>();
+    const read = reader(async (claim, ctx) => {
+      if (ended) {
+        build.finish("exit 0");
+        await claim.ended;
+      }
+      waiting.resolve();
+      return await new Promise((_resolve, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason)));
+    });
+    const stop = new AbortController();
+    const { log, drive } = await waitingChat({ build: build.tool, read }, [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"])]);
+    const running = advance({ ...drive, signal: stop.signal });
+    await waiting.promise;
+    stop.abort(new Error("stop"));
+    await expect(running).rejects.toThrow("stop");
+    if (!ended) build.finish("late");
+    await settleTicks();
+    const h1 = handleOf(log, "c1");
+    expect(callOf(log, h1)!.state).toBe("settled");
+    expect(backgroundKeys(log).length).toBeLessThanOrEqual(1);
+  }
+});
+
 test("list() reads a claimed call whose end came here as here, until its claimer settles", async () => {
   const build = slowTool({ wait: 0 }, {}, { onStart: (ctx) => ctx.background?.progress("90%") });
   let listed: unknown = null;
