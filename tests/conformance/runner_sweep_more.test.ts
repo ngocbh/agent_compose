@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { CaseFailure, checkCase, crashSweep, KINDS as RUNNERS, openBackgroundCuts, prepare, readCase, setUp, sweepable } from "./runner.ts";
 import type { Case, CaseContext } from "./runner.ts";
 import { openSqlite } from "../../src/platform.ts";
-import { NodeStepRecord, PoolCommitRecord, readRunLog, type RunRecord, SCHEMA_VERSION } from "../../src/runtime/log.ts";
+import { BackgroundSettledRecord, NodeStepRecord, PoolCommitRecord, readRunLog, type RunRecord, SCHEMA_VERSION } from "../../src/runtime/log.ts";
 
 const CASES = fileURLToPath(new URL("./cases/", import.meta.url));
 // A crash sweep runs its case about once per record: under 1 s alone on a fast host, several
@@ -322,6 +322,26 @@ describe("the crash sweep and background calls", () => {
       const n = seqOf((record) => record instanceof PoolCommitRecord && record.background !== null);
       expect([y, n]).toEqual([22, 38]);
       expect([...openBackgroundCuts(records)]).toEqual(Array.from({ length: n - y }, (_, k) => y + k));
+    } finally {
+      rmSync(ctx.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("it skips the cuts whose prefix holds an owed note too: from a held settle to the note sent again", async () => {
+    const id = "run-agent/background__a_held_note_is_owed_and_sent_at_release";
+    const here = dirname(fileURLToPath(import.meta.url));
+    const case_ = prepare(checkCase(readCase(readFileSync(join(here, "cases", `${id}.yaml`), "utf8"))));
+    const ctx = setUp(case_, join(tmpdir(), "none"));
+    try {
+      await RUNNERS.run!(case_, ctx);
+      const records = readRunLog(join(ctx.dir, "run.jsonl"));
+      const seqOf = (found: (record: RunRecord) => boolean) => records.find(({ record }) => found(record))!.seq;
+      const y = seqOf((record) => record instanceof NodeStepRecord && Object.hasOwn(record.step, "background"));
+      const held = seqOf((record) => record instanceof BackgroundSettledRecord);
+      const again = seqOf((record) => record instanceof PoolCommitRecord && record.background !== null && "again" in record.background);
+      expect([y, held, again]).toEqual([22, 38, 39]);
+      // Open from the yield to the settle, then owed until the note goes again.
+      expect([...openBackgroundCuts(records)]).toEqual(Array.from({ length: again - y }, (_, k) => y + k));
     } finally {
       rmSync(ctx.dir, { recursive: true, force: true });
     }

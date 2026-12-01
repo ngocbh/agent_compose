@@ -808,7 +808,7 @@ test("a send's background round-trips in each form, and only a send holds it", (
   const WIRE = { kind: "str", value: "done" } as const;
   const sent = (background: unknown) =>
     new PoolCommitRecord("__start__", "__start__.m", WIRE, { sendKey: `background:${H}:end`, background: background as never });
-  for (const background of [{ handle: H, outcome: "failed", result: "" }, { handle: H, note: 2 }, { handle: H, lost: true }]) {
+  for (const background of [{ handle: H, outcome: "failed", result: "" }, { handle: H, note: 2 }, { handle: H, again: 9 }, { handle: H, lost: true }]) {
     const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 4, sent(background));
     expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
     expect((decodeRecord(encodeRecord(envelope)).record as PoolCommitRecord).background).toEqual(background as never);
@@ -820,18 +820,21 @@ test("a send's background round-trips in each form, and only a send holds it", (
   );
   const refused: [unknown, string][] = [
     [{ handle: H, outcome: "later", result: "ok" }, "background outcome must be one of done, failed, timed_out"],
-    [{ handle: H, outcome: "done" }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+    [{ handle: H, outcome: "done" }, "background must be {handle, outcome, result}, {handle, note}, {handle, again} or {handle, lost: true}"],
     [{ handle: H, outcome: "done", result: 1 }, "background result must be a string"],
     [{ handle: H, outcome: "done", result: "a\ud800" }, "background result must be well-formed text, with no lone surrogate"],
     [{ handle: "", note: 1 }, "background handle must be a non-empty string"],
     [{ handle: H, note: 0 }, "background note must be a positive int"],
-    [{ handle: H, lost: false }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
-    [{ handle: H, note: 1, lost: true }, "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
-    ["done", "background must be {handle, outcome, result}, {handle, note} or {handle, lost: true}"],
+    [{ handle: H, again: 1.5 }, "background again must be a positive int"],
+    [{ handle: H, lost: false }, "background must be {handle, outcome, result}, {handle, note}, {handle, again} or {handle, lost: true}"],
+    [{ handle: H, note: 1, lost: true }, "background must be {handle, outcome, result}, {handle, note}, {handle, again} or {handle, lost: true}"],
+    ["done", "background must be {handle, outcome, result}, {handle, note}, {handle, again} or {handle, lost: true}"],
   ];
   for (const [background, message] of refused) expect(() => sent(background)).toThrow(message);
   const line = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 4, sent({ handle: H, note: 1 })));
   expect(() => decodeRecord(line.replace('"note":1', '"note":1.5'))).toThrow("pool_commit payload background note must be an integer");
+  const again = encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 4, sent({ handle: H, again: 3 })));
+  expect(() => decodeRecord(again.replace('"again":3', '"again":"3"'))).toThrow("pool_commit payload background again must be an integer");
   expect(() => decodeRecord(line.replace('"note":1', '"note":1,"extra":true'))).toThrow("background must be {handle, outcome, result}");
 });
 

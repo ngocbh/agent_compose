@@ -286,8 +286,8 @@ A case can't hold code, so its host is declared under `host`.
   log, and ends then, with that return or raise; a call that never moved, or whose signal aborts,
   ends with the abort. Such an entry may add `notes: [{text, quiet?}, ...]`, on a stub with no
   `on_yield`: right after the call moves, it sends each with `ctx.background.note(text, {quiet})`,
-  in order, and its end waits for them. The runner waits for the call's end, its end note or the
-  settle of one the run refused, not for these. The classes are `PermanentToolError`,
+  in order, and its end waits for them. The runner waits for the call's end, its end note or a
+  settle that held it or that the run refused, not for these. The classes are `PermanentToolError`,
   `TransientToolError`, `ReportedToolError`, `ToolCheckError`, `TimeoutError` and
   `ConnectionError`; any other name raises a plain error with that class name.
   A call after the last entry fails the case before any result is compared, since it is the
@@ -318,6 +318,8 @@ A case can't hold code, so its host is declared under `host`.
   `advance` after it, so the next item lands on the same waiting run. Any item may say who makes
   it, `by: {kind, name, run?, node?}`, which the runner passes as the call's `by`. A run still
   waiting when the items run out fails the case. More forms of a send item:
+  - `{hold_notes: true}` calls `holdNotes(log)` and keeps the hold; `{release_notes: true}`
+    releases the last hold kept, so its owed notes are sent. Both are sent while the run waits.
   - `{withdraw: <name>, sends: [<n>, ...]}` calls `withdraw(log, inbox, {events})` with the seqs
     of the run's sends at those places: the sends to any inbox, in log order, `0` the first (a
     place past them fails the case). So a crash sweep's resume, which moves the seqs, withdraws
@@ -735,8 +737,9 @@ result read as the closer (`content` the closer text, `is_error: true`). A fille
 uncut run's log or in a resumed log fails the sweep too, as does a memory's folder.
 
 A cut whose prefix of the uncut log holds an open background call (a yield not yet settled, by the
-run scan's fold) is skipped: until a cut can let go of a call that moved, a restart there would
-leave it to the next process. A cut that cuts off a call whose first result in the uncut run is a
+run scan's fold), or an owed note (one a hold withheld, not yet sent again), is skipped: until a cut
+can let go of a call that moved, a restart there would leave it to the next process, and a hold
+doesn't outlive a cut. A cut that cuts off a call whose first result in the uncut run is a
 yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
 Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
 for a closed call the uncut run waited on, the course changes. Still, the cut agents' model entries

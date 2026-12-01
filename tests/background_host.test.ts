@@ -15,9 +15,10 @@ import { ScriptedModel } from "../src/llm/testing.ts";
 import { toolLimitText } from "../src/nodes/agent/results.ts";
 import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
-import { advance, cancel, close, interrupt, type NoteEvent, pendingCalls, release, runFlow, send } from "../src/run.ts";
-import { BackgroundSettledRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
+import { advance, cancel, close, holdNotes, interrupt, type NoteEvent, pendingCalls, release, runFlow, send, withdraw } from "../src/run.ts";
+import { BackgroundSettledRecord, InboxWithdrawnRecord, NodeStepRecord, readRunLog, type RunLog } from "../src/runtime/log.ts";
 import { pending, type ToolContext } from "../src/tools/context.ts";
+import { tool } from "../src/tools/function_tools.ts";
 import type { GatedCall } from "../src/tools/gate.ts";
 import {
   type BackgroundCancelled,
@@ -34,6 +35,7 @@ import {
   chatLoop,
   freshLog,
   handleOf,
+  replayLog,
   resultOf,
   sendsOf,
   settled,
@@ -601,12 +603,12 @@ test("a quiet note a skipped turn read is kept, and the next turn's request hold
  * A chat whose `build` call moved at once and still runs, while the run waits at its take; `notes`
  * hears each note's `onNote`, and the model answers each later turn.
  */
-async function movedCallWithNotes() {
+async function movedCallWithNotes(times = 3) {
   const build = slowTool({ wait: 0 });
   const notes: NoteEvent[] = [];
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("heard"), textReply("heard")], CONFIG);
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...Array.from({ length: times }, () => textReply("heard"))], CONFIG);
   const options = { tools: { build: build.tool }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
-  const { log, env, drive } = await chat(chatLoop({ times: 3 }), options, "go");
+  const { log, env, drive } = await chat(chatLoop({ times }), options, "go");
   const ctx = build.calls[0]!.ctx;
   return { log, env, drive, build, notes, model, ctx, H: ctx.background!.handle };
 }
@@ -645,4 +647,172 @@ test("an end note refused key_reused settles refused, so the handle never stays 
   });
   expect(callOf(log, H)).toMatchObject({ state: "settled", delivered: "refused" });
   expect(warned).toEqual([expect.stringContaining("was refused (key_reused), so it settles refused")]);
+});
+
+test("while notes are held, an end settles held with its result, and no note goes out", async () => {
+  const { log, build, notes, H } = await movedCallWithNotes();
+  const hold = await holdNotes(log);
+  build.finish("done");
+  await until(() => settled(log, H));
+  expect(callOf(log, H)).toMatchObject({ outcome: "done", delivered: "held" });
+  expect(resultOf(log, H)).toBe("done");
+  expect(sendsOf(log).filter((send) => send.key === `background:${H}:end`)).toEqual([]);
+  await until(() => notes.length > 0);
+  expect(notes).toEqual([{ log, handle: H, kind: "held", quiet: false, seq: readRunLog(log).at(-1)!.seq, outcome: "done" }]);
+  await hold.release();
+});
+
+test("a hold withholds each unread note by its seq and its own by, and one that lands while held; the call owes them", async () => {
+  const { log, drive, ctx, H } = await movedCallWithNotes();
+  await ctx.background!.note("40%");
+  await advance(drive); // the next turn reads it
+  await ctx.background!.note("50%"); // sent, unread: the run waits at its take
+  const noteSeq = sendsOf(log).at(-1)!.seq;
+  const hold = await holdNotes(log);
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ inbox: "m", events: [noteSeq], by: { kind: "tool", name: "build", node: "loop#0/chat" } });
+  expect(callOf(log, H)).toMatchObject({ state: "open", owed: [noteSeq] });
+  expect(await ctx.background!.note("60%")).toEqual({ sent: true });
+  const later = sendsOf(log).at(-1)!.seq;
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ events: [later] });
+  expect(callOf(log, H)!.owed).toEqual([noteSeq, later]);
+  await hold.release();
+});
+
+test("the last release sends each owed note again, once; a held end goes as its end note", async () => {
+  const { log, ctx, build, notes, H } = await movedCallWithNotes();
+  await ctx.background!.note("50%");
+  const noteSeq = sendsOf(log).at(-1)!.seq;
+  const [outer, inner] = [await holdNotes(log), await holdNotes(log)];
+  build.finish("done");
+  await until(() => settled(log, H));
+  const endSeq = readRunLog(log).at(-1)!.seq; // background_settled{held}
+  await inner.release(); // the outer hold still stands
+  expect(sendsOf(log).at(-1)!.seq).toBe(noteSeq);
+  await outer.release();
+  const again = sendsOf(log).slice(-2);
+  expect(again.map((send) => [send.key, send.background])).toEqual([
+    [`background:${H}:end:again:${noteSeq}`, { handle: H, again: noteSeq }],
+    [`background:${H}:end:again:${endSeq}`, { handle: H, again: endSeq }],
+  ]);
+  expect(again[0]!.value).toMatchObject({ parts: [{ text: `build 1 (handle \`${H}\`) is still running.\n\n50%` }] });
+  expect(again[1]!.value).toMatchObject({ parts: [{ text: expect.stringContaining(`build 1 (handle \`${H}\`) ended after`) }] });
+  expect(callOf(log, H)!.owed).toEqual([]);
+  expect(notes.map((note) => [note.kind, note.seq])).toEqual([["note", noteSeq], ["held", endSeq], ["note", again[0]!.seq], ["end", again[1]!.seq]]);
+  const count = sendsOf(log).length;
+  await outer.release();
+  expect(sendsOf(log)).toHaveLength(count);
+});
+
+test("a host withdraw that takes a call's end note leaves it withdrawn, and yian never sends it again", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  build.finish("done");
+  await until(() => settled(log, H) && notes.length === 1);
+  const endSeq = callOf(log, H)!.settledAt!;
+  const taken = await withdraw(log, "m", { env }); // no by: every unread send
+  expect(taken.map((event) => [event.seq, event.by])).toEqual([[endSeq, { kind: "tool", name: "build", run: expect.any(String), node: "loop#0/chat" }]]);
+  expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", owed: [] });
+  expect(notes.at(-1)).toEqual({ log, handle: H, kind: "taken", quiet: false, seq: endSeq, outcome: "done" });
+  // A hold has nothing left to withhold, and its release nothing to send.
+  const records = readRunLog(log).length;
+  await (await holdNotes(log)).release();
+  expect(readRunLog(log)).toHaveLength(records);
+});
+
+test("a host withdraw through the engine moving the run takes a note too, and the host hears of it", async () => {
+  const build = slowTool({ wait: 0 });
+  const notes: NoteEvent[] = [];
+  let log = "";
+  let runEnv = env;
+  // Runs after `build` moved: its end note lands while the agent runs, and the host takes it back.
+  const lookup = tool({
+    name: "lookup",
+    description: "Look.",
+    parameters: { type: "object" },
+    execute: async () => {
+      const handle = build.calls[0]!.ctx.background!.handle;
+      build.finish("done");
+      await until(() => notes.length === 1);
+      await withdraw(log, "m", { env: runEnv, events: [callOf(log, handle)!.settledAt!] });
+      return "found";
+    },
+  });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["lookup", {}, "c2"]), textReply("started")], CONFIG);
+  const flow = await loadFlow(chatLoop({ times: 2, tools: ["build", "lookup"] }));
+  log = freshLog();
+  runEnv = hostEnv(dirname(log));
+  const drive = { env: runEnv, log, tools: { build: build.tool, lookup }, models: serving(model), background: { onNote: (note: NoteEvent) => void notes.push(note) } };
+  await runFlow(flow, {}, drive);
+  await send(log, "m", userText("go"), { env: runEnv });
+  expect((await advance(drive)).status).toBe("waiting");
+  const handle = handleOf(log, "c1");
+  expect(notes.map((note) => note.kind)).toEqual(["end", "taken"]);
+  expect(callOf(log, handle)).toMatchObject({ delivered: "withdrawn" });
+  // The agent never read it.
+  expect(model.requests[1]!.messages.some((message) => message.text().includes("ended after"))).toBe(false);
+});
+
+test("onNote runs in the owner's process for each note; an advance that omits it keeps it, null clears it, and one that throws is warned of", async () => {
+  const { drive, ctx, notes } = await movedCallWithNotes(10);
+  expect(await ctx.background!.note("first")).toEqual({ sent: true });
+  await advance({ ...drive, background: {} }); // a turn reads it
+  expect(await ctx.background!.note("still here")).toEqual({ sent: true });
+  expect(notes.map((note) => [note.kind, note.quiet, note.outcome])).toEqual([["note", false, null], ["note", false, null]]);
+  await advance({ ...drive, background: { onNote: null } });
+  expect(await ctx.background!.note("unheard")).toEqual({ sent: true });
+  expect(notes).toHaveLength(2);
+  const throwing = () => {
+    throw new Error("host bug");
+  };
+  const warned = await processWarnings(async (seen) => {
+    await advance({ ...drive, background: { onNote: throwing } });
+    expect(await ctx.background!.note("warned")).toEqual({ sent: true }); // never fatal
+    await until(() => seen.length > 0);
+  });
+  expect(warned).toEqual(["a host's onNote for background call build 1 threw: host bug"]);
+});
+
+test("a note withheld while the host lets the notes go is sent again, and the agent reads it once", async () => {
+  const { log, drive, ctx, build, H, model } = await movedCallWithNotes();
+  const hold = await holdNotes(log);
+  // The host releases as the withhold's withdraw is about to land.
+  const sent = await withAppendHook(
+    (_log, record) => void (record instanceof InboxWithdrawnRecord && hold.release()),
+    () => ctx.background!.note("50%"),
+  );
+  expect(sent).toEqual({ sent: true });
+  await until(() => sendsOf(log).some((send) => send.key?.startsWith(`background:${H}:end:again:`) === true));
+  expect(callOf(log, H)!.owed).toEqual([]);
+  build.finish("done");
+  await until(() => settled(log, H));
+  await advance(drive);
+  const reads = model.requests.filter((request) => JSON.stringify(request).includes("50%"));
+  expect(reads.length).toBeGreaterThan(0);
+  expect(sendsOf(log).filter((send) => JSON.stringify(send.value).includes("50%"))).toHaveLength(2); // the note and its resend
+});
+
+test("an end withheld twice, whose second resend a host takes, reads withdrawn", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  build.finish("done");
+  await until(() => settled(log, H) && notes.length === 1);
+  await (await holdNotes(log)).release();
+  const first = sendsOf(log).at(-1)!;
+  await (await holdNotes(log)).release();
+  const second = sendsOf(log).at(-1)!;
+  expect(second.key).toBe(`background:${H}:end:again:${first.seq}`);
+  const taken = await withdraw(log, "m", { env });
+  expect(taken.map((event) => event.seq)).toEqual([second.seq]);
+  expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", endSent: second.seq });
+  // The run's own fold, on replay, reads the same.
+  expect(replayLog(log, await loadFlow(chatLoop({ times: 3 }))).background.calls.get(H)).toEqual(callOf(log, H));
+  expect(notes.at(-1)).toMatchObject({ kind: "taken", seq: second.seq });
+});
+
+test("a withdraw by the call's own by outside a hold owes the note, and it goes again at once", async () => {
+  const { log, env, ctx, H } = await movedCallWithNotes();
+  await ctx.background!.note("50%");
+  const note = sendsOf(log).at(-1)!;
+  const taken = await withdraw(log, "m", { env, by: note.by });
+  expect(taken.map((event) => event.seq)).toEqual([note.seq]);
+  await until(() => sendsOf(log).at(-1)!.key === `background:${H}:end:again:${note.seq}`);
+  expect(callOf(log, H)!.owed).toEqual([]);
 });

@@ -21,8 +21,16 @@ import {
   type OwnerSegment,
 } from "../../src/runtime/background_owner.ts";
 import type { DeliveryOp } from "../../src/runtime/engine.ts";
-import { canonicalTyped } from "../../src/runtime/log.ts";
+import {
+  canonicalTyped,
+  InboxWithdrawnRecord,
+  NodeWaitingRecord,
+  PoolCommitRecord,
+  RunCancelledRecord,
+  type RunRecord,
+} from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
+import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
 import { eventBytes } from "../../src/typesys/json.ts";
 import { builtinType } from "../../src/typesys/types.ts";
 import { fromHost } from "../../src/typesys/values.ts";
@@ -298,7 +306,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
     const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
-    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0 });
+    map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, notes: 0, sent: [], owed: [], endSent: null });
   });
   return map;
 }
@@ -406,10 +414,10 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   const reasons: unknown[] = [];
   log.adopt({ ...buildCall(ended.promise), abort: (reason) => void reasons.push(reason) });
   const map = mapWith(["build 1"]);
-  log.sawState(map); // still open: nothing is aborted
+  log.sawState(map, new WaitsState()); // still open: nothing is aborted
   map.calls.get(H)!.state = "settled";
   map.calls.get(H)!.outcome = "cancelled";
-  log.sawState(map);
+  log.sawState(map, new WaitsState());
   expect(reasons).toEqual([new BackgroundCancelled("run_end")]);
   // A note from its abort's cleanup: the run would refuse it as ended.
   expect(await log.note(H, "cleaning up", false)).toEqual({ sent: false, reason: "the call has ended" });
@@ -429,4 +437,143 @@ test("an onNote that rejects is warned of, never an unhandled rejection", async 
   await log.settledAll();
   await new Promise((settle) => setTimeout(settle, 10));
   expect([sent.length, warned]).toEqual([1, ["a host's onNote for background call build 1 threw: the run is busy"]]);
+});
+
+// --- holding notes ----------------------------------------------------------- //
+
+/**
+ * Owners over a small run: each send lands at the next seq from 20 and stays unread, a withdraw
+ * takes every named send still unread, and a send or withdraw `gate` names waits for its opening.
+ * `ops` lists each landed op as `<kind> <key or events>`; `texts` each send's text, in order.
+ */
+function holding() {
+  let seq = 20;
+  const unread = new Set<number>();
+  const ops: string[] = [];
+  const texts: string[] = [];
+  const gates: { when: (op: DeliveryOp) => boolean; open: Promise<void> }[] = [];
+  let refusal: DeliveryRefusal | null = null;
+  const deliver: BackgroundDeliver = async (_log, op) => {
+    const gate = gates.find(({ when }) => when(op));
+    if (gate !== undefined) {
+      gates.splice(gates.indexOf(gate), 1);
+      await gate.open;
+    }
+    if (refusal !== null) throw new DeliveryRefused(refusal, `refused: ${refusal}`);
+    const at = ++seq;
+    if (op.kind === "withdraw") {
+      const taken = op.events!.filter((each) => unread.has(each));
+      for (const each of taken) unread.delete(each);
+      ops.push(`withdraw [${taken.join(", ")}]`);
+      return { seq: at, record: taken.length === 0 ? null : new InboxWithdrawnRecord(op.inbox, taken, { by: op.by, chosen: true }) };
+    }
+    if (op.kind === "send") {
+      unread.add(at);
+      ops.push(`send ${op.key!.replace(H, "H")}`);
+      const part = (op.event as { parts: { text?: string; summary?: string }[] }).parts[0]!;
+      texts.push((part.text ?? part.summary!).replace(/^[^\n]*\n\n/, ""));
+    } else ops.push(op.kind);
+    return { seq: at, record: null };
+  };
+  const owners = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) });
+  const log = owners.forLog(LOG, SEGMENT);
+  const ended = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(ended.promise));
+  return {
+    owners,
+    log,
+    ended,
+    ops,
+    texts,
+    unread,
+    /** Hold the next op `when` matches until the returned function is called. */
+    gate(when: (op: DeliveryOp) => boolean): () => void {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      gates.push({ when, open: promise });
+      return () => resolve();
+    },
+    /** Refuse every later op for `reason`. */
+    refuse: (reason: DeliveryRefusal) => void (refusal = reason),
+  };
+}
+
+/** Let pending microtasks and a timer turn run. */
+const turn = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((settle) => setTimeout(settle, 5));
+};
+
+test("a note withheld while the last hold is released is sent again once its withdraw lands", async () => {
+  const { owners, log, ended, ops, gate } = holding();
+  const hold = await owners.hold(LOG);
+  const open = gate((op) => op.kind === "withdraw");
+  const noting = log.note(H, "50%", false); // lands, then its withhold waits at the gate
+  await turn();
+  await hold.release(); // nothing is owed yet
+  open();
+  expect(await noting).toEqual({ sent: true });
+  await turn();
+  expect(ops).toEqual(["send background:H:1", "withdraw [21]", "send background:H:end:again:21"]);
+  ended.resolve(END);
+  await log.settledAll();
+});
+
+test("owed notes go again in the order they were first owed, a note withheld twice keeping its place", async () => {
+  const { owners, log, ended, texts, gate } = holding();
+  const first = await owners.hold(LOG);
+  await log.note(H, "n1", false); // withheld at once
+  await log.note(H, "n2", false);
+  const open = gate((op) => op.kind === "send" && op.key!.includes(":again:"));
+  const releasing = first.release(); // n1 goes again, held at the gate
+  await turn();
+  const second = await owners.hold(LOG); // nothing unread yet: n1's resend hasn't landed
+  open(); // it lands, and is withheld again, under a later seq than n2's
+  await releasing;
+  await second.release();
+  await turn();
+  expect(texts).toEqual(["n1", "n2", "n1", "n1", "n2"]);
+  ended.resolve(END);
+  await log.settledAll();
+});
+
+/** The waits of a run whose take `a` on `m` waits, with the send at seq 21 assigned to it, not yet read. */
+function assignedToAWaitingTake(): WaitsState {
+  const w = new WaitsState();
+  const records: [number, RunRecord][] = [
+    [0, new PoolCommitRecord("__start__", "system.run_id", canonicalTyped("r", null)[0])],
+    [1, new PoolCommitRecord("__start__", "__start__", canonicalTyped({}, null)[0])],
+    [2, new NodeWaitingRecord("a", ["r/a"], { waits: [{ callId: "r/a", tool: "take", inbox: "m", mode: "one", deadline: null }] })],
+    [21, new PoolCommitRecord("__start__", "__start__.m", canonicalTyped("50%", null)[0])],
+  ];
+  for (const [seq, record] of records) applyWaitsRecord(w, { seq, record });
+  return w;
+}
+
+test("a note a waiting take holds but hasn't read is still withheld by a later hold", async () => {
+  const { owners, log, ended, ops } = holding();
+  await log.note(H, "50%", false); // seq 21
+  log.sawState(new BackgroundState(), assignedToAWaitingTake());
+  await (await owners.hold(LOG)).release();
+  expect(ops.slice(0, 3)).toEqual(["send background:H:1", "withdraw [21]", "send background:H:end:again:21"]);
+  ended.resolve(END);
+  await log.settledAll();
+});
+
+test("the run's end forgets what the owner owes and may withhold, and a refused ended send stops the rest", async () => {
+  const cancelled = holding();
+  const hold = await cancelled.owners.hold(LOG);
+  await cancelled.log.note(H, "n1", false); // owed
+  cancelled.log.sawRecord(new RunCancelledRecord());
+  await hold.release();
+  await (await cancelled.owners.hold(LOG)).release();
+  expect(cancelled.ops).toEqual(["send background:H:1", "withdraw [21]"]);
+  // Elsewhere: the first owed send is refused `ended`, so the second isn't tried.
+  const ended = holding();
+  const second = await ended.owners.hold(LOG);
+  await ended.log.note(H, "n1", false);
+  await ended.log.note(H, "n2", false);
+  ended.refuse("ended");
+  await second.release();
+  await (await ended.owners.hold(LOG)).release();
+  expect(ended.ops).toEqual(["send background:H:1", "withdraw [21]", "send background:H:2", "withdraw [23]"]);
 });

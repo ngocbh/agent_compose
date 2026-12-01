@@ -13,7 +13,15 @@ import { BACKGROUND_MOVES, type BackgroundMove } from "../nodes/base.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
-import { type BackgroundSend, BackgroundSettledRecord, NodeStepRecord, PoolCommitRecord, type RunRecord, recordTimeMs } from "./log.ts";
+import {
+  type BackgroundSend,
+  BackgroundSettledRecord,
+  InboxWithdrawnRecord,
+  NodeStepRecord,
+  PoolCommitRecord,
+  type RunRecord,
+  recordTimeMs,
+} from "./log.ts";
 import { intOrNull } from "./waits.ts";
 
 /** How a background call ended. */
@@ -24,7 +32,11 @@ export type BackgroundDelivery = "note" | "shown" | "held" | "refused" | "withdr
 const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "timed_out", "lost"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
-/** One background call, opened by its yield. Its last four fields change once, when it settles. */
+/**
+ * One background call, opened by its yield. `state`, `outcome`, `delivered` and `settledAt` change
+ * when it settles (and `delivered` again when a host takes its end); `notes`, `sent`, `owed` and
+ * `endSent` as its notes go.
+ */
 export interface BackgroundCall {
   /** The call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
@@ -52,12 +64,21 @@ export interface BackgroundCall {
   settledAt: number | null;
   /** The number of the last note it sent while it ran (`background:<handle>:<n>`); 0 for none. */
   notes: number;
+  /** The seqs of the sends that carried its notes, its end note and owed notes sent again included. */
+  sent: number[];
+  /**
+   * The seqs its notes are owed under, ascending: each of its sends a hold withdrew by the call's own
+   * `by`, and the settle of an end the hold held; each is sent again, then dropped.
+   */
+  owed: number[];
+  /** The seq of the send that took its end to its agent: its end note, or an owed end sent again; `null` while none did. */
+  endSent: number | null;
 }
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
 const CALL_KEYS = [
   "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
-  "settledAt", "notes",
+  "settledAt", "notes", "sent", "owed", "endSent",
 ] as const;
 
 /** The background calls a run's records build, by handle, in yield order. */
@@ -102,10 +123,14 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
   const startedAt = intOrNull(json["startedAt"]);
   const yieldSeq = intOrNull(json["yieldSeq"]);
   const settledAt = intOrNull(json["settledAt"]);
+  const endSent = intOrNull(json["endSent"]);
   const notes = intOrNull(json["notes"]);
-  if (startedAt === null || yieldSeq === null || notes === null || (settledAt === null && json["settledAt"] !== null)) {
-    throw bad("startedAt, yieldSeq, settledAt and notes must be ints");
+  const [sent, owed] = [json["sent"], json["owed"]].map((seqs) => (Array.isArray(seqs) ? seqs.map(intOrNull) : [null]));
+  const nullable = (value: number | null, key: string) => value === null && json[key] !== null;
+  if (startedAt === null || yieldSeq === null || notes === null || nullable(settledAt, "settledAt") || nullable(endSent, "endSent")) {
+    throw bad("startedAt, yieldSeq, settledAt, notes and endSent must be ints");
   }
+  if ([...sent!, ...owed!].includes(null)) throw bad("sent and owed must be lists of ints");
   const { moved, state, outcome, delivered } = json;
   if (!BACKGROUND_MOVES.includes(moved as BackgroundMove)) throw bad(`moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   if (state === "open") {
@@ -131,6 +156,9 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     delivered: delivered as BackgroundDelivery | null,
     settledAt,
     notes,
+    sent: sent as number[],
+    owed: owed as number[],
+    endSent,
   };
 }
 
@@ -218,6 +246,9 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     delivered: settled ? "none" : null,
     settledAt: settled ? seq : null,
     notes: 0,
+    sent: [],
+    owed: [],
+    endSent: null,
   };
 }
 
@@ -225,7 +256,9 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * Fold the record `envelope` holds into `b`: a yield opens its handle, or opens and settles it
  * `cancelled` when it was cancelled as it moved; an end note's send settles its open call `note`
  * (its result stays in the send, at `settledAt`), as a `background_settled` settles it as that
- * says (its result stays there), and a note it sends while it runs counts. A
+ * says (its result stays there), and a note it sends while it runs counts. A withdraw by a call's
+ * own `by` makes the note it takes owed, as a held end's settle is; any other that takes the send
+ * of its end leaves it `withdrawn`. A
  * handle already in the map is never opened again, and a send the run would refuse
  * (`backgroundSendRefusal`) changes nothing.
  */
@@ -236,14 +269,33 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     // A send's key is `<START>.<inbox>`, and the START writes it.
     if (backgroundSendRefusal(b, record.key.slice(record.nodeId.length + 1), send) !== null) return;
     const call = b.calls.get(send.handle)!;
-    if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq });
+    call.sent.push(seq);
+    if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq, endSent: seq });
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
+    else if ("again" in send) {
+      call.owed = call.owed.filter((owed) => owed !== send.again);
+      // The end goes again under the seq of the send that last carried it, or, never sent (held),
+      // of the record that settled the call.
+      if (send.again === (call.endSent ?? call.settledAt)) call.endSent = seq;
+    }
     return;
   }
   if (record instanceof BackgroundSettledRecord) {
     const call = b.calls.get(record.handle);
     // The run refuses one for a call that isn't open.
-    if (call?.state === "open") Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
+    if (call?.state !== "open") return;
+    Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
+    if (record.delivered === "held") call.owed.push(seq);
+    return;
+  }
+  if (record instanceof InboxWithdrawnRecord) {
+    // A withdraw by a call's own `by` is a hold's, so the note is owed; any other takes it for good.
+    for (const event of record.events) {
+      const call = [...b.calls.values()].find((each) => each.sent.includes(event));
+      if (call === undefined) continue;
+      if (record.by?.kind === "tool") call.owed = [...call.owed, event].sort((x, y) => x - y);
+      else if (event === call.endSent) call.delivered = "withdrawn";
+    }
     return;
   }
   const call = openedBy(seq, record);
@@ -253,7 +305,7 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
 /**
  * Return why the run refuses a send to `inbox` that speaks for the background call `send` names,
  * or `null`: no call of the inbox has its handle (`unknown_call`), or the call already settled
- * (`settled`).
+ * (`settled`); a note sent again, settled or not, unless the call owes it (`settled`).
  */
 export function backgroundSendRefusal(
   b: BackgroundState,
@@ -264,6 +316,7 @@ export function backgroundSendRefusal(
   const handle = reprText(send.handle);
   if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
   if (call.inbox !== inbox) return { reason: "unknown_call", message: `background call ${handle} isn't a call of inbox ${reprText(inbox)}` };
+  if ("again" in send) return call.owed.includes(send.again) ? null : { reason: "settled", message: `background call ${handle} owes no note ${send.again}` };
   if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
   return null;
 }

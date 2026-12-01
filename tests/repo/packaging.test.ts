@@ -81,6 +81,7 @@ import type {
   Message,
   MessagePart,
   NoteEvent,
+  NoteHold,
   RecordedMemoryTool as RunRecordedMemoryTool,
   BeforeToolCall as RunBeforeToolCall,
   FlowCallScope as RunFlowCallScope,
@@ -187,6 +188,7 @@ const NAMES: Record<string, string[]> = {
     "close",
     "interrupt",
     "cancel",
+    "holdNotes",
     "pendingCalls",
     "RunBusyError",
     "DeliveryRefused",
@@ -478,6 +480,7 @@ describe("entry points", () => {
       YieldInfo?,
       BackgroundCallInfo?,
       NoteEvent?,
+      NoteHold?,
     ];
     expect(names).toEqual([]);
   });

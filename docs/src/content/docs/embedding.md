@@ -12,7 +12,7 @@ runs on disk, move messages and answers into them, and watch what they do. Insta
 | Import | What it's for |
 |---|---|
 | `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`; `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
-| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
+| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, the host calls and their errors, `holdNotes` and its `NoteHold`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
 | `@ngocbh/yian/tools` | Tools without the run API: `registerTool`, `registeredTools`, `invokeTool`, `mcpServer` and the `Mcp*` errors, `pending`, `isPending`, the ask handler types `AskHandler` and `AskRequest`, and the `beforeToolCall` types |
 | `@ngocbh/yian/skills` | `loadSkills`, `loadSkillDir`, `defaultSkillRoots`, `Skill`, `SkillError` |
 | `@ngocbh/yian/platform` | yian's file lock and SQLite wrapper, for hosts that lock files the same way: `lockFile`, `waitForLock`, `isLocked`, `FileLockError`, `openSqlite`, `sqliteErrorCode`; and `syncFolder`, which makes a folder's new entries durable |
@@ -143,7 +143,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
-| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process as `{log, handle, kind, quiet, seq, outcome}` once a call's end note lands (`end`), a note it sent while it ran lands (`note`, with `quiet` and no `outcome`), or the run refused its end note and settled it (`refused`, the seq of its `background_settled`), so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
+| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process as `{log, handle, kind, quiet, seq, outcome}` once a call's end note lands (`end`), a note it sent while it ran lands (`note`, with `quiet` and no `outcome`), it ended while you [held notes](#hold-background-notes) (`held`), the run refused its end note (`refused`; for both, the seq of the `background_settled` that settled it), or your `withdraw` took one of its notes (`taken`), so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -357,6 +357,26 @@ await send(log, "notes", {
 - For a [child flow](#child-flows)'s tools, `owner.press` does all this.
 - A [background call](/agents/#background-calls)'s quiet note is an action too, of the tool
   `background`, signed by the call's label.
+
+### Hold background notes
+
+`holdNotes(log)` holds the notes of this process's [background calls](/agents/#background-calls)
+of the run, for a policy of your own such as a cost cap, and returns `{release()}`:
+
+- A call that ends while held sends no end note: `background_settled` settles it `held`, with its
+  result, and `onNote` hears `held`.
+- Each of its notes still unread when the hold starts, or landing while it stands, is withdrawn by
+  its seq and the call's own `by`, and is owed.
+- Once the last hold is released (holds nest), each owed note goes again, in the order it was
+  first owed, keyed `background:<handle>:end:again:<seq>`. A second `release()` does nothing.
+  `holdNotes()` and `release()` wait while another process holds the log.
+- A `withdraw` of yours that takes a note, with no `by` or a person's, takes it for good: yian never
+  sends it again, `onNote` hears `taken`, and a call whose end note it took reads `delivered:
+  withdrawn`. Take back people's messages by their `by` or `events`, which never touch a note. A
+  withdraw with a tool's `by` reads as a hold's: the note is owed, and goes again at once unless a
+  hold stands.
+- `onNote` hears `taken` when this process sees the withdraw: one made here, or through the run's
+  engine here. The `inbox_withdrawn` record, not `onNote`, is the source of truth.
 
 ### Pending host calls
 

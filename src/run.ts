@@ -146,6 +146,7 @@ import {
   type DeliverResult,
   type LogOwner,
   type NoteEvent,
+  type NoteHold,
   type NoteListener,
 } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
@@ -334,7 +335,7 @@ export type { WaitInfo } from "./runtime/waits.ts";
 export type { MemoryDrift } from "./runtime/memories.ts";
 export type { CompleteResult } from "./nodes/base.ts";
 export type { DeliveryOp } from "./runtime/engine.ts";
-export type { NoteEvent } from "./runtime/background_owner.ts";
+export type { NoteEvent, NoteHold } from "./runtime/background_owner.ts";
 export type {
   BeforeToolCall,
   FlowCallScope,
@@ -580,11 +581,25 @@ const BACKGROUND = new BackgroundOwners({ deliver: deliverNote, warn: processWar
 /** Deliver a background call's note `op` with `delivery`, keeping the note's own `by`; a busy log reads as busy. */
 async function deliverNote(log: string, op: DeliveryOp, delivery: unknown): Promise<DeliverResult> {
   try {
-    return { seq: (await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null })).seq };
+    const { seq, record } = await deliverTo(log, op, { ...(delivery as DeliveryOptions), by: op.by ?? null });
+    return { seq, record };
   } catch (error) {
     if (error instanceof RunBusyError) return { busy: true };
     throw error;
   }
+}
+
+/**
+ * Hold the notes of this process's background calls of the run at `log` for the host's own
+ * policy, such as a cost cap, until the returned hold is released: a call that ends meanwhile
+ * settles `held`, with no note, and each unread note is withheld and owed. Holds nest; the last
+ * release sends what is owed. A call whose process is another isn't held. Both this and
+ * `release()` wait while another process holds the log.
+ *
+ * @throws Error (code `ENOENT`) when `log` doesn't exist.
+ */
+export async function holdNotes(log: string): Promise<NoteHold> {
+  return BACKGROUND.hold(realpathSync(resolve(log)));
 }
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
@@ -2423,7 +2438,10 @@ async function deliverTo(
       before(engine.state);
       return engine.deliver(op);
     });
-    if ("delivered" in found) return found.delivered;
+    if ("delivered" in found) {
+      if (found.delivered.record !== null) BACKGROUND.ownerOf(key)?.sawRecord(found.delivered.record);
+      return found.delivered;
+    }
     const runHold = found.hold;
     let authority: JsonlRunLog | null = null;
     let primary: { error: unknown } | null = null;
@@ -5205,7 +5223,7 @@ async function driveSegment(
     events.push(...(await running));
   } finally {
     // The run's end, made in this segment, stops the calls it cancelled.
-    parts.background?.owner.sawState(state.background);
+    parts.background?.owner.sawState(state.background, state.waits);
   }
   return events;
 }

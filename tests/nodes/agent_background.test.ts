@@ -301,7 +301,7 @@ test("a steer's move runs in the window's own context, never inside the sender's
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
   const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } });
   const map = new BackgroundState();
-  map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4, notes: 0 });
+  map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4, notes: 0, sent: [], owed: [], endSent: null });
   const labels = { people: ["the user"], reserved: {} };
   const background = { ...fakeBackground(), claimLabel: (label: string, tool: string, stem: string) => log.claimLabel(label, map, tool, stem, labels) };
   const scheduler = virtualScheduler(0);

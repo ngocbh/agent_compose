@@ -329,6 +329,22 @@ test("background_settled settles an open call as it says, keeps its result, and 
   expect((thrown(() => prepareDelivery(big.state, settleOp(H, "refused", "x".repeat(2 * 1024 * 1024)))) as DeliveryRefused).reason).toBe("too_large");
 });
 
+test("a held end is owed under its settle's seq; a note sent again is taken only for what the call owes, and pays it", () => {
+  const { log, state } = withOpenHandle();
+  const settle = prepareDelivery(state, settleOp(H, "held")) as PreparedTransition;
+  commitPrepared(log, state, settle);
+  const at = settle.expectedSequence;
+  expect(state.background.calls.get(H)!.owed).toEqual([at]);
+  const again = (seq: number) => prepareSend(state, "m", NOTE, `background:${H}:end:again:${seq}`, BY, { handle: H, again: seq });
+  const unowed = thrown(() => again(at + 1)) as DeliveryRefused;
+  expect([unowed.reason, unowed.message]).toEqual(["settled", `background call '${H}' owes no note ${at + 1}`]);
+  const sent = again(at) as PreparedTransition;
+  commitPrepared(log, state, sent);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", delivered: "held", owed: [], sent: [sent.expectedSequence] });
+  expect(again(at)).toEqual({ repeatOf: sent.expectedSequence });
+  expect(replayRecords(new RunState(state.flow), readRunLog(log.path), { growBuilder: buildGrow }).background).toEqual(state.background);
+});
+
 test("a send settles only an open call of its own inbox, within the run's limits, and the run's end still wins", () => {
   const { log, state } = withOpenHandle();
   const end: BackgroundSend = { handle: H, outcome: "done", result: "ok" };
