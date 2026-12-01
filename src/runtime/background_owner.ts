@@ -460,6 +460,17 @@ export class LogOwner {
     live.stopped.resolve(timedOutEnd(seconds));
   }
 
+  /** The call `handle` while this process runs it: adopted, its function not returned, not cancelled; else `null`. */
+  running(handle: string): AdoptedCall | null {
+    const live = this.#live.get(handle);
+    return live === undefined || live.over || this.#cancelled.has(handle) ? null : live.call;
+  }
+
+  /** Whether a host's hold keeps this log's notes. */
+  held(): boolean {
+    return this.#ports.held(this.key);
+  }
+
   /** The calls this owner still runs, or whose end it still sends, in adoption order. */
   live(): readonly AdoptedCall[] {
     return [...this.#live.values()].map(({ call }) => call);

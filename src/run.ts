@@ -629,7 +629,13 @@ function segmentBackground(
   const labels = backgroundLabels(options);
   const capability: NodeBackground = {
     owner: () => owner.owner(),
-    open: (inbox) => openOnInbox(state.background, inbox),
+    calls: (inbox) =>
+      [...state.background.calls.values()].filter((call) => call.inbox === inbox).map((call) => {
+        const { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered } = call;
+        const running = owner.running(handle);
+        const here = running !== null;
+        return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, here, progress: running?.progress() ?? null, held: here && owner.held() };
+      }),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
     holdsMessages: (inbox) => {

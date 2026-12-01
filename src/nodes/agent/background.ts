@@ -6,7 +6,7 @@
  * running when the window ends, or when a steer or an interrupt lands, moves to the background:
  * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
  * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
- * for the end note.
+ * for the end note. Any call of such an agent lists its background calls (`ctx.backgroundCalls`).
  *
  * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
  * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
@@ -24,7 +24,7 @@ import {
   waitSpec,
   type YieldInfo,
 } from "../../tools/background.ts";
-import { type BackgroundContext, isPending } from "../../tools/context.ts";
+import { type BackgroundCallsContext, type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
@@ -46,6 +46,16 @@ export function shownBackground(ctx: AgentRunContext, tool: FunctionTool): Recor
 export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonObject {
   const recorded = shownBackground(ctx, tool);
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
+}
+
+/**
+ * Return the agent's background calls as one of its calls reaches them (`ToolContext.backgroundCalls`),
+ * or `null` for an agent without `background_tools`, a `NodeBackground` or a steer inbox.
+ */
+export function backgroundCallsOf(ctx: AgentRunContext): BackgroundCallsContext | null {
+  const { background, steerInbox } = ctx;
+  if (ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
+  return { list: () => background.calls(steerInbox.inbox).filter((call) => call.state === "open") };
 }
 
 /** A call in background mode, as its check plans it. */
@@ -260,7 +270,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
       }
       try {
         const { node, startedAt } = call;
-        background.adopt({ ...fields, node, startedAt, timeLimitS: call.plan.timeLimitS, ended, abort: (reason) => own.abort(reason) });
+        const adopted = { ...fields, node, startedAt, timeLimitS: call.plan.timeLimitS, ended, progress: () => progress };
+        background.adopt({ ...adopted, abort: (reason) => own.abort(reason) });
       } catch (error) {
         own.abort(error);
         reject(error);

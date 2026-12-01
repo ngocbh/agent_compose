@@ -50,7 +50,7 @@ const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
 /** The call `build 1` of `chat`, which ends when `ended` settles. */
 function buildCall(ended: Promise<CallEnd>, startedAt = 0): AdoptedCall {
-  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, timeLimitS: null, ended, abort: () => {} };
+  return { handle: H, inbox: "m", tool: "build", label: "build 1", node: "chat", startedAt, timeLimitS: null, ended, progress: () => null, abort: () => {} };
 }
 
 /**

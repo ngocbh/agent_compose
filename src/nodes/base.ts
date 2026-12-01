@@ -41,6 +41,7 @@ import type { RecordedMemoryTool } from "../typesys/memory.ts";
 import type { Scheduler } from "../platform.ts";
 import type { Skill } from "../skills/catalog.ts";
 import type { BackgroundLabels } from "../tools/background.ts";
+import type { ListedBackgroundCall } from "../tools/context.ts";
 import { toolModuleCode } from "../tools/errors.ts";
 import type { MemoryGrant, NodeScope, ToolGrant } from "../tools/grants.ts";
 import type { ToolModuleRef } from "../tools/modules.ts";
@@ -670,6 +671,15 @@ export interface BackgroundCallView {
   readonly startedAt: number;
 }
 
+/** A background call of the run as the built-ins read it: its facts, how it stands, and what this process knows of it. */
+export interface BackgroundCallFacts extends BackgroundCallView, ListedBackgroundCall {
+  readonly state: "open" | "settled";
+  /** How it ended; `null` while open. */
+  readonly outcome: "done" | "failed" | "cancelled" | "timed_out" | "lost" | null;
+  /** How its end reached its agent, or why it didn't; `null` while open. */
+  readonly delivered: "note" | "shown" | "held" | "refused" | "withdrawn" | "none" | null;
+}
+
 /** How an adopted call ended, in the text the agent rendered for it, or its owner's when its time limit stopped it. */
 export interface CallEnd {
   readonly outcome: "done" | "failed" | "timed_out";
@@ -693,6 +703,8 @@ export interface AdoptedCall {
   readonly timeLimitS: number | null;
   /** Settles when the call ends; never rejects. */
   readonly ended: Promise<CallEnd>;
+  /** Its latest progress (`BackgroundContext.progress`), or `null` for none. */
+  progress(): string | null;
   /** Abort the call, with one of the background abort reasons. */
   abort(reason: Error): void;
 }
@@ -713,8 +725,8 @@ export interface LabelClaim {
 export interface NodeBackground {
   /** This process's owner id in the run. */
   owner(): string;
-  /** The run's open background calls on `inbox`, from the records. */
-  open(inbox: string): readonly BackgroundCallView[];
+  /** The run's background calls on `inbox`, open and settled, in yield order, from the records and this process. */
+  calls(inbox: string): readonly BackgroundCallFacts[];
   /** The run's background calls on `inbox` that were open just before the record at `seq`. */
   openAt(inbox: string, seq: number): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */

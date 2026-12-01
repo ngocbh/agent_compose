@@ -115,6 +115,7 @@ import {
   sentCredentials,
 } from "./context.ts";
 import {
+  backgroundCallsOf,
   capRefusal,
   link,
   Moved,
@@ -1399,8 +1400,9 @@ async function planCall(
     const never = new AbortController().signal;
     signals = { interrupted: never, steered: never };
   }
+  const backgroundCalls = backgroundCallsOf(ctx);
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
-    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background });
+    toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background, backgroundCalls });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
   // which waits for a person already. The tool the name resolves to decides, not the name: a
   // node's own tool comes first, under any name.

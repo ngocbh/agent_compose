@@ -69,6 +69,33 @@ export interface BackgroundContext {
   note(text: string, options?: { quiet?: boolean }): Promise<{ sent: boolean; reason?: string }>;
 }
 
+/** One of an agent's background calls still running, as `BackgroundCallsContext.list` gives it. */
+export interface ListedBackgroundCall {
+  /** Its handle: its call id. */
+  readonly handle: string;
+  /** Its tool's name, as the model sees it. */
+  readonly tool: string;
+  /** The label its messages are signed with, such as `build 1`. */
+  readonly label: string;
+  /** When it started, by the run's clock (epoch milliseconds). */
+  readonly startedAt: number;
+  /** Whether this process runs it; else another process does. */
+  readonly here: boolean;
+  /** Its latest progress (`BackgroundContext.progress`), when this process runs it; else `null`. */
+  readonly progress: string | null;
+  /** Whether a host's hold keeps its note, when this process runs it. */
+  readonly held: boolean;
+}
+
+/**
+ * The background calls of the agent making a call, the calls of its run and steer inbox, as a call
+ * of an agent with `background_tools: true` reaches them.
+ */
+export interface BackgroundCallsContext {
+  /** The calls still running, in the order they moved. */
+  list(): readonly ListedBackgroundCall[];
+}
+
 /**
  * Who is calling a tool, the host's app object, the call's abort signal, its interrupt signal, its
  * steer signal, and what a call in background mode gets.
@@ -143,10 +170,12 @@ export class ToolContext<T = unknown> {
   readonly steered: AbortSignal;
   /** What a call in background mode gets; `null` for every other call. */
   readonly background: BackgroundContext | null;
+  /** The agent's background calls, for any call of an agent with `background_tools: true`; else `null`. */
+  readonly backgroundCalls: BackgroundCallsContext | null;
 
   /**
    * Build a frozen context from its fields; without `interrupted` or `steered`, a signal that never
-   * aborts, and without `background`, `null`.
+   * aborts, and without `background` or `backgroundCalls`, `null`.
    */
   constructor(fields: {
     callId: string;
@@ -159,6 +188,7 @@ export class ToolContext<T = unknown> {
     interrupted?: AbortSignal;
     steered?: AbortSignal;
     background?: BackgroundContext | null;
+    backgroundCalls?: BackgroundCallsContext | null;
   }) {
     this.callId = fields.callId;
     this.attempt = fields.attempt;
@@ -170,6 +200,7 @@ export class ToolContext<T = unknown> {
     this.interrupted = fields.interrupted ?? new AbortController().signal;
     this.steered = fields.steered ?? new AbortController().signal;
     this.background = fields.background ?? null;
+    this.backgroundCalls = fields.backgroundCalls ?? null;
     Object.freeze(this);
   }
 }

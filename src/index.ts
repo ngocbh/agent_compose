@@ -14,7 +14,8 @@
  * - `evaluateWhen` and `ExpressionError` (`expr/expressions`), and `registerTemplateFn`
  *   (`expr/builtins`);
  * - tools: `ToolContext` and `pending` (`tools/context`), the marker a host tool returns when its
- *   answer comes later, and `BackgroundContext`, what a call in the background gets;
+ *   answer comes later, `BackgroundContext`, what a call in the background gets, and
+ *   `BackgroundCallsContext` and `ListedBackgroundCall`, an agent's calls there;
  *   `backgroundEnd`, `isBackgroundEnd`, the abort reasons `BackgroundCancelled`,
  *   `BackgroundTimedOut` and `BackgroundDetached` with their `is…` readers, and the types
  *   `BackgroundOptions`, `BackgroundEnd` and `YieldInfo` (`tools/background`); `FunctionTool` and
@@ -129,7 +130,13 @@ export {
   isBackgroundTimedOut,
   type YieldInfo,
 } from "./tools/background.ts";
-export { type BackgroundContext, pending, ToolContext } from "./tools/context.ts";
+export {
+  type BackgroundCallsContext,
+  type BackgroundContext,
+  type ListedBackgroundCall,
+  pending,
+  ToolContext,
+} from "./tools/context.ts";
 export { PermanentToolError, ReportedToolError, TransientToolError } from "./tools/errors.ts";
 export { FunctionTool, tool } from "./tools/function_tools.ts";
 export type {
