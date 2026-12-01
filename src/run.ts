@@ -2861,6 +2861,8 @@ export interface InterruptResult {
   readonly calls: readonly PendingCall[];
   /** The ids of the waiting agents' released calls it closed before they ran. */
   readonly released: readonly string[];
+  /** With `cancelBackground`, the handles of the background calls it cancelled, sorted; absent otherwise. */
+  readonly cancelled?: readonly string[];
 }
 
 /** The options of `interrupt`: `DeliveryOptions`, and whether its Stop stands. */
@@ -2871,6 +2873,12 @@ export interface InterruptOptions extends DeliveryOptions {
    * nothing is appended, so a later turn, and a message another sender queued for it, go on.
    */
   standing?: boolean;
+  /**
+   * Whether it also cancels the agents' background calls on the inbox (default `false`): those open
+   * settle `cancelled` in the same record, and those a reply of theirs was moving are cancelled at
+   * their yield.
+   */
+  cancelBackground?: boolean;
 }
 
 /**
@@ -2893,6 +2901,9 @@ export interface InterruptOptions extends DeliveryOptions {
  * events report it. With `options.standing` false no Stop is remembered: only the agents reading
  * `inbox` now are cut, and nothing is appended when none is. Delivered as `send` is; offline only
  * waiting agents are named, and under a standing Stop a crashed run's agents stop when they reopen.
+ * With `options.cancelBackground` it also cancels the inbox's background calls, in the same record
+ * (`cancel_background`). When it would append nothing, a `background_cancelled` cancels them
+ * instead, if one is open or an agent reading the inbox is still running; else nothing is appended.
  *
  * @param log The run's JSONL log.
  * @param inbox The name of one of the flow's `Inbox(T)` inputs.
@@ -2900,7 +2911,8 @@ export interface InterruptOptions extends DeliveryOptions {
  * @returns The record's seq, the agents it named, and the open host calls and released calls it
  *   closed.
  * @throws TypeError when `inbox` isn't a string, `options.by` isn't an author or `null`,
- *   `options.standing` isn't a boolean, or `options.flow` isn't a `ComposedFlow` or `null`.
+ *   `options.standing` or `options.cancelBackground` isn't a boolean, or `options.flow` isn't a
+ *   `ComposedFlow` or `null`.
  * @throws RangeError when a field of `options.by` is empty.
  * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
  *   result, `not_started`, or `unknown_inbox`.
@@ -2908,18 +2920,25 @@ export interface InterruptOptions extends DeliveryOptions {
  */
 export async function interrupt(log: string, inbox: string, options: InterruptOptions = {}): Promise<InterruptResult> {
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
-  const standing = options.standing ?? true;
+  const { standing = true, cancelBackground = false } = options;
   if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   let open: readonly PendingCall[] = [];
   let released: string[] = [];
-  const { seq, events, record } = await deliverTo(log, { kind: "interrupt", inbox, standing }, options, (state) => {
+  let inBackground: string[] = [];
+  const op: DeliveryOp = { kind: "interrupt", inbox, standing, cancelBackground };
+  const { seq, events, record } = await deliverTo(log, op, options, (state) => {
     open = openHostCalls(state.waits, (call) => stateArguments(state, call));
     released = [...state.waits.calls.values()].filter((call) => call.state === "released").map((call) => call.callId);
+    inBackground = openOnInbox(state.background, inbox).map((call) => call.handle);
   });
   const closed = new Set(events.flatMap((event) => (event instanceof CallClosed ? [event.callId] : [])));
   const nodes = record instanceof InterruptedRecord ? [...record.nodes] : [];
   const calls = open.filter((call) => closed.has(call.callId));
-  return { seq, nodes, calls, released: released.filter((id) => closed.has(id)) };
+  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)) };
+  if (!cancelBackground) return result;
+  if (record instanceof BackgroundCancelledRecord) return { ...result, cancelled: [...record.handles] };
+  return { ...result, cancelled: record === null ? [] : inBackground.sort(compareCodeUnits) };
 }
 
 /** One open host call of a run, as `pendingCalls` lists it. */

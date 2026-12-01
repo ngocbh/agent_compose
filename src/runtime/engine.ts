@@ -276,7 +276,8 @@ export function resumedAttemptEvents(state: RunState, record: RunResumedRecord):
  * makes it (`by`, recorded on its record).
  * An interrupt's `running` are the in-flight readers of its inbox, which only the engine knows;
  * absent offline: then any in-flight node counts as an open reader for the idle rule. Its
- * `standing` (default true) says whether its Stop stands for a reader that opens the inbox later.
+ * `standing` (default true) says whether its Stop stands for a reader that opens the inbox later,
+ * and its `cancelBackground` whether it also cancels the inbox's background calls.
  */
 export type DeliveryOp = (
   | {
@@ -291,7 +292,13 @@ export type DeliveryOp = (
   | { readonly kind: "complete"; readonly callId: string; readonly result: CompleteResult }
   | { readonly kind: "release"; readonly callId: string; readonly note?: string | null }
   | { readonly kind: "close"; readonly inbox: string }
-  | { readonly kind: "interrupt"; readonly inbox: string; readonly running?: readonly string[]; readonly standing?: boolean }
+  | {
+      readonly kind: "interrupt";
+      readonly inbox: string;
+      readonly running?: readonly string[];
+      readonly standing?: boolean;
+      readonly cancelBackground?: boolean;
+    }
   | { readonly kind: "cancel" }
   | ({ readonly kind: "background_settled" } & ConstructorParameters<typeof BackgroundSettledRecord>[0])
   | {
@@ -326,7 +333,7 @@ export function prepareDelivery(state: RunState, op: DeliveryOp): PreparedTransi
     case "close":
       return prepareInboxClosed(state, op.inbox, by);
     case "interrupt":
-      return prepareInterrupt(state, op.inbox, op.running ?? null, by, op.standing ?? true);
+      return prepareInterrupt(state, op.inbox, op.running ?? null, by, op.standing ?? true, op.cancelBackground ?? false);
     case "cancel":
       return prepareRunCancelled(state, by);
     case "background_settled": {

@@ -88,7 +88,7 @@ import {
   type ValueRecord,
   writeAsText,
 } from "../typesys/values.ts";
-import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, settleAtEnd, yieldFacts } from "./background.ts";
+import { applyBackgroundRecord, BackgroundState, backgroundSendRefusal, openOnInbox, settleAtEnd, yieldFacts } from "./background.ts";
 import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
@@ -1721,7 +1721,10 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
  * `standing` false the record leaves no Stop: it cuts only the readers it names, and with none to
  * name nothing is recorded. The record closes the named nodes' open calls, and a waiting node's
  * released calls (`interrupted`, `interruptedCalls`); a closed inbox can still be interrupted,
- * since a reply may still run on what it already read.
+ * since a reply may still run on what it already read. With `cancelBackground` it also cancels
+ * the inbox's background calls; when it would record nothing, a `background_cancelled` by the
+ * interrupt cancels them instead, if any is open or a reader is in flight, whose replies may
+ * still be moving calls.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1732,11 +1735,13 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
  * @param by Who makes the Stop, recorded with it, and copied by the record the run applies for
  *   it; `null` for none.
  * @param standing Whether the Stop stands for a reader that opens the inbox later.
+ * @param cancelBackground Whether it also cancels the inbox's background calls.
  * @returns The canonical `InterruptedRecord`, its plan and a `CallClosed {reason: "interrupted"}`
  *   per open host call of the named nodes; `null` when the run waits for the inbox's next message
  *   (a take of it waits with nothing unread and no reader is open), when it is already stopping
  *   (a Stop on the inbox stands, or every current reader holds or has honored an interrupt), or,
- *   with `standing` false, when it would name no reader.
+ *   with `standing` false, when it would name no reader. With `cancelBackground`, a
+ *   `background_cancelled` in place of `null`, as above.
  * @throws TypeError when an argument has the wrong type.
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
  *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no
@@ -1749,6 +1754,7 @@ export function prepareInterrupt(
   running: readonly string[] | null = null,
   by: Author | null = null,
   standing = true,
+  cancelBackground = false,
 ): PreparedTransition | null {
   if (!isExactly(state, RunState)) throw new YianTypeError("prepareInterrupt expects a RunState");
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
@@ -1756,8 +1762,29 @@ export function prepareInterrupt(
     throw new YianTypeError("running must be null or an array of node ids");
   }
   if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
+  const named = interruptNames(state, inbox, running, standing);
+  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing, cancelBackground }));
+  if (!cancelBackground) return null;
+  const open = openOnInbox(state.background, inbox).map((call) => call.handle).sort(compareCodeUnits);
+  // A reader still in flight may be moving calls of a reply an earlier interrupt cut: the record cancels them at their yield.
+  if (open.length === 0 && runningReaders(state, running).length === 0) return null;
+  return prepareRecord(state, new BackgroundCancelledRecord({ inbox, handles: open, by, why: "interrupt" }));
+}
+
+/** The in-flight readers of a steer inbox: `running` live, else every in-flight node that reads one. */
+function runningReaders(state: RunState, running: readonly string[] | null): readonly string[] {
+  return running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
+}
+
+/**
+ * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), or `null` when it records
+ * nothing: the run waits for the inbox's next message, is already stopping, or, with `standing`
+ * false, it would name no reader.
+ */
+function interruptNames(state: RunState, inbox: string, running: readonly string[] | null, standing: boolean): readonly string[] | null {
   const w = state.waits;
   // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
   const readersOpen = running === null ? state.inFlight.size > 0 : running.length > 0;
@@ -1768,17 +1795,17 @@ export function prepareInterrupt(
   // as a current reader, but none is named. Only an interrupt of this inbox makes one stopping
   // (a crashed reader of it still holding its interrupt); one of another inbox leaves it a
   // possible reader of this one.
-  const runningReaders = running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
+  const reading = runningReaders(state, running);
   const stopping = (nodeId: string): boolean =>
     w._interruptInboxes.get(nodeId) === inbox &&
-    (w.interrupts.has(nodeId) || (runningReaders.includes(nodeId) && w._honored.has(nodeId)));
+    (w.interrupts.has(nodeId) || (reading.includes(nodeId) && w._honored.has(nodeId)));
   const waiting = waitingReaders(state, inbox);
-  const readers = [...runningReaders, ...waiting];
+  const readers = [...reading, ...waiting];
   if (readers.length > 0 && readers.every(stopping)) return null;
   const named = (running === null ? waiting : readers).filter((nodeId) => !stopping(nodeId));
   // Without a standing Stop an interrupt naming no one would change nothing.
   if (!standing && named.length === 0) return null;
-  return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing }));
+  return named;
 }
 
 /**

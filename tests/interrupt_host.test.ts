@@ -25,10 +25,12 @@ import {
   runFlow,
   send,
 } from "../src/run.ts";
-import { decodeRecord, InterruptedRecord, JsonlRunLog, NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
+import { BackgroundCancelledRecord, decodeRecord, InterruptedRecord, JsonlRunLog, NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
 import { applyWaitsRecord, WaitsState } from "../src/runtime/waits.ts";
 import { pending } from "../src/tools/context.ts";
+import type { BackgroundCancelled } from "../src/tools/background.ts";
 import { tool } from "../src/tools/function_tools.ts";
+import { chatLoop, handleOf, slowTool, until } from "./helpers/background_flows.ts";
 import { hostEnv } from "./helpers/mcp_helpers.ts";
 import { callReply, crashAfter, rejected, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 import { outputTag } from "./helpers/output_tags.ts";
@@ -942,4 +944,42 @@ test("standing must be a boolean", async () => {
   const refused = await rejected(interrupt(log, "m", { env, standing: "no" as never }));
   expect([refused instanceof TypeError, (refused as Error).message]).toEqual([true, "standing must be a boolean"]);
   expect(kinds(log).at(-1)).not.toBe("interrupted");
+});
+
+// --- an interrupt that also cancels background calls -------------------------- //
+
+/** The chat loop with `build` (moves at once) and `stall` (in the foreground, until it is interrupted), its first reply calling `build`. */
+async function withOpenCall(...replies: ReturnType<typeof callReply>[]) {
+  const build = slowTool({ wait: 0 });
+  const stall = slowTool(null, {}, { endsOnInterrupt: true, name: "stall" });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), ...replies, textReply("started")], CONFIG);
+  const flow = await loadFlow(chatLoop({ tools: ["build", "stall"], times: 2 }));
+  const log = freshLog();
+  const drive = { env, log, tools: { build: build.tool, stall: stall.tool }, models: serving(model) };
+  await runFlow(flow, {}, drive);
+  await send(log, "m", { role: "user", author: "the user", parts: [{ type: "text", text: "go" }] }, { env });
+  return { log, drive, build, stall, running: advance(drive) };
+}
+
+test("an interrupt that cancels background calls is one record, or background_cancelled when the agent is idle", async () => {
+  // Mid-turn: the agent runs `stall` while `build` runs in the background.
+  const live = await withOpenCall(callReply(["stall", {}, "s1"]));
+  await until(() => live.stall.calls.length === 1);
+  const h1 = handleOf(live.log, "c1");
+  const cut = await interrupt(live.log, "m", { env, cancelBackground: true });
+  expect(readRunLog(live.log).find((e) => e.seq === cut.seq)!.record).toMatchObject({ inbox: "m", nodes: ["loop#0/chat"], cancelBackground: true });
+  expect(cut.cancelled).toEqual([h1]);
+  expect((live.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
+  expect((await live.running).status).toBe("waiting");
+  // Idle at its take, a call open: the one record is background_cancelled.
+  const idle = await withOpenCall();
+  await idle.running;
+  const h2 = handleOf(idle.log, "c1");
+  const quiet = await interrupt(idle.log, "m", { env, cancelBackground: true });
+  expect(readRunLog(idle.log).at(-1)!.record).toEqual(new BackgroundCancelledRecord({ inbox: "m", handles: [h2], why: "interrupt" }));
+  expect([quiet.seq, quiet.nodes, quiet.cancelled]).toEqual([readRunLog(idle.log).at(-1)!.seq, [], [h2]]);
+  // Nothing to stop and nothing open: nothing is appended. A plain interrupt says nothing of cancels.
+  expect(await interrupt(idle.log, "m", { env, cancelBackground: true })).toEqual({ seq: null, nodes: [], calls: [], released: [], cancelled: [] });
+  expect(await interrupt(idle.log, "m", { env })).toEqual({ seq: null, nodes: [], calls: [], released: [] });
+  await expect(interrupt(idle.log, "m", { env, cancelBackground: "yes" as never })).rejects.toThrow("cancelBackground must be a boolean");
 });
