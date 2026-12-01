@@ -73,6 +73,15 @@ templates](https://yian.readthedocs.io/flows/#flow-templates)).
   or variable's whole value (`tone: !str {{tone}}`).
 - Quote text that starts with a hole or sits in `[...]` or `{...}`: `"{{company}} triage"`.
 - Any other `{{` is an error: write a literal `{{` as `{{"{{"}}` (`{{\"{{\"}}` in double quotes).
+- A hole that is a whole value takes its fill as a value; a hole in text takes text or a number.
+- A filling fills holes and nothing else: `id`, optional `name` and `version`, `template:` (a
+  `uses:`-style ref from the filling's folder; `@version` checks the named file's `version:`) and
+  `fill: {hole: value}`. `!include` in a fill reads from the filling's folder; every other path
+  in a fill, and `${...}`, reads as if typed into the flow template.
+- A filling that leaves a hole open is a flow template that another filling completes. Each hole
+  is filled once, and each filling fills at least one.
+- The filled flow runs as the outermost filling's `id`, the nearest `name`, and the outermost
+  filling's own `version`: `yian run kai.yaml` runs it.
 - A flow template can't run until every hole is filled: loading one fails with
   `compose.flow_template`, naming its open holes.
 

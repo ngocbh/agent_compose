@@ -293,8 +293,8 @@ defs:
 
 ## Flow templates
 
-A **flow template** is a flow file with `{{name}}` holes. It is refused until every hole is
-filled; fillings come later.
+A **flow template** is a flow file with `{{name}}` holes. It can't run until every hole is
+filled: a [filling](#fillings) fills it.
 
 ```yaml title="shared/sops/triage.yaml" check=template
 id: triage
@@ -318,6 +318,9 @@ output: ${triage.output}
 
 - A hole is `{{name}}`: ASCII letters, digits and `_`, not starting with a digit. Spaces may pad
   the name. `{{llm}}` and `"{{llm}}"` are the same hole.
+- A hole that is a whole value takes its fill as a value: text, a number, a mapping, a list or
+  null. A hole inside text takes its fill spliced in, which must be text or a number.
+- Every place a hole appears takes the same fill.
 - Loading a flow template fails with `compose.flow_template`, naming every open hole.
 - Text an `!include` or `!include(T)` reads is never read for holes.
 
@@ -329,7 +332,7 @@ A hole goes anywhere a value goes, except:
 | Not here | Why |
 |---|---|
 | A mapping key | A flow template's keys (node ids, input names) are fixed |
-| `id:`, `name:`, `version:` at the top | They are the flow's identity |
+| `id:`, `name:`, `version:` at the top | They are the flow's identity; a filling sets its own |
 | The whole `nodes:`, `input:`, `uses:`, `defs:` or `typedefs:`; a node's whole `input:` or `variables:`; a whole node or `defs:` entry | They are mappings of names |
 | `system:` | It decides where the file's `uses:` refs resolve |
 | An `input:` or `variables:` entry's whole value, untagged | Put it after a tag: `tone: !str {{tone}}` |
@@ -346,6 +349,94 @@ Any `{{` in a flow file is a hole or an error. Write a literal `{{` as `{{"{{"}}
 `$${{"{{"}} secrets.TOKEN }}` in a text template (a prompt, a binding, the flow's `output:`,
 `llm_config`), where `$$` reads as `$`, and `${{"{{"}} secrets.TOKEN }}` elsewhere (`code:`,
 `description:`, a default, `env`). Or put such text in a file you `!include`.
+
+### Fillings
+
+A **filling** names a flow template and fills its holes. The company's filling fills two holes
+and leaves `tools` open, so it is a flow template too. The person's filling fills the last hole,
+so it runs:
+
+```yaml title="acme/sops/triage.yaml" check=template
+id: acme_triage
+name: Acme triage
+version: "1"
+template: ../../shared/sops/triage@1
+fill:
+  llm: {provider: openai, model: gpt-5}
+  company: Acme
+```
+
+```yaml title="acme/people/kai/sops/triage.yaml"
+id: kai_triage
+template: ../../../sops/triage@1
+fill:
+  tools: [{notes: [read, append]}]
+```
+
+- A filling holds `id` (required), `name`, `version`, `template` and `fill`, each once, and
+  nothing else: it changes nothing beyond the holes.
+- `template:` is written as a `uses:` ref, from the filling's folder. Its `@version` checks the
+  `version:` the named file declares.
+- `fill:` maps hole names to values, at least one. Values are plain YAML; `!include` and
+  `!include(str)` read a file from the filling's folder.
+- A fill counts as typed into the flow template at the hole: a `${...}` in it is read where it
+  lands, and a path in it (a `uses:` ref, a `./file.ts:fn` reference) resolves from the flow
+  template's folder, as the flow template's own refs do.
+- A `{{` in a fill is written `{{"{{"}}`.
+
+### Layers
+
+A filling that leaves a hole open is a flow template, and another filling fills the rest. Each
+hole is filled once: filling it again is an error naming the file and line that filled it first.
+Each filling fills at least one hole, so `template:` names a flow template with a hole open. A
+chain holds at most `YIAN_MAX_CALL_NESTING` fillings.
+
+| The filled flow's | Comes from |
+|---|---|
+| `id` | the outermost filling |
+| `name` | the nearest `name:`, from the outermost filling down to the flow template |
+| `version` | the outermost filling's own `version:`, or none |
+| everything else | the flow template |
+
+So `kai_triage` runs as `kai_triage`, named `Acme triage`, with no version, and `yian run` keeps
+[memories](/memory/#bind-a-memory) for it apart from the flow template's.
+
+### Long prompts
+
+Text an `!include` reads is never read for holes, so a hole feeds a variable the included prompt
+reads:
+
+```yaml title="shared/sops/brief.yaml" check=template
+id: brief
+name: Brief
+input:
+  topic: !str
+nodes:
+  writer:
+    kind: agent
+    llm_config: {{llm}}
+    input:
+      topic: ${input.topic}
+    variables:
+      company: !str {{company}}
+    prompt: !include prompts/brief.md
+    output: !str
+output: ${writer.output}
+```
+
+```md title="shared/sops/prompts/brief.md"
+Write a one-page brief on ${topic} for ${company}.
+```
+
+### Running a filling
+
+A filling that fills every hole runs like any flow:
+
+```sh
+yian run acme/people/kai/sops/triage.yaml
+```
+
+The run records every file of the chain, so a resume reads the files the run started with.
 
 ## Dependencies and ordering
 

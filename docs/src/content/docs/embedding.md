@@ -88,6 +88,13 @@ absolute path, so you can show it to the flow's author. A run records the flow's
 every later call on its log holds the CODE and included files to it
 ([Keep runs on disk](#keep-runs-on-disk)).
 
+`childResolver(path, version, from)` replaces the search path: it returns the flow a `uses:` ref
+names, resolving `path` against `from`, the real folder of the file that wrote the ref (for a
+filled flow, its flow template's). `loadFlow` reads a [filling](/flows/#fillings)'s `template:`
+files itself, as it reads an `!include`, and under a `childResolver` refuses a flow template's
+`system.paths`. A root filling's `template:` resolves from `baseDir`, else the first search path;
+with neither, the load refuses it.
+
 A [library](/flows/#library-files) loads as a `ComposedFlow` whose `library` holds its defs by
 name, each a `ComposedFlow`; `library` is `null` for a flow. `runFlow` rejects a library.
 
