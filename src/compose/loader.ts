@@ -11,9 +11,9 @@
  *
  * A `call:` resolves a compiler-owned inline body, then an in-file `defs:` callable (built by the
  * same `assemble`), then a `uses:` alias resolved through the injected `childResolver`
- * (`(path, version, from) -> ComposedFlow`, sync or async). Every alias resolves, in source order, before
- * any def or the root assembles, so assembly itself stays synchronous and reads each import from
- * the scope's memo. A recursive or mutually recursive def is refused. The loader derives the
+ * (`(path, version, from) -> ComposedFlow`, sync or async). Every alias resolves, in source order,
+ * before any def or the root assembles, so assembly itself stays synchronous and reads each import
+ * from the scope's memo. A recursive or mutually recursive def is refused. The loader derives the
  * callable's signature and bakes its compiled flow onto the built `CallNode` so `run` drives the
  * embedded child. A `uses:` ref to a `.ts`, `.js` or `.mjs` file is a tool module instead, read
  * before any scheme and checked on disk as a CODE reference is, never imported.
@@ -960,15 +960,14 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const includes = diskIncludes(ownDir, ctx, rootFile);
   const key = join(ownDir, rootName(sourceLabel));
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
-  let reader = diskChain(ctx, ownDir);
-  if (baseDir === null && (searchPaths === null || searchPaths.length === 0)) {
-    // `ownDir` is then the working folder, which never holds a root's flow template; a deeper
-    // filling's `template:` resolves from that filling's own folder.
-    const disk = reader;
-    reader = {
-      template: (from, ref, fail) => (from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail)),
-    };
-  }
+  const disk = diskChain(ctx, ownDir);
+  // With neither option, `ownDir` is the working folder, which never holds a root's flow template;
+  // a deeper filling's `template:` resolves from that filling's own folder.
+  const noFolder = baseDir === null && (searchPaths === null || searchPaths.length === 0);
+  const reader: ChainReader = {
+    template: (from, ref, fail) =>
+      noFolder && from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail),
+  };
   const { document, base, chain } = await parseFlowText(root, reader, ctx.memoryTools.keys());
   // A resolver replaces the search path, so the flow template's own `system.paths` would be ignored.
   const top = document.root._valueView();
@@ -1048,7 +1047,8 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
     for (const [key, file] of Object.entries(files)) {
       for (const [ref, target] of Object.entries(file.refs)) {
         const include = ref.startsWith(INCLUDE_REF);
-        if (!(include || ref.startsWith(TEMPLATE_REF)) || !leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
+        if (!include && !ref.startsWith(TEMPLATE_REF)) continue;
+        if (!leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
         const named = include
           ? includeFile(ref.slice(INCLUDE_REF.length))
           : templateFile(parseUsesRef(ref.slice(TEMPLATE_REF.length)).path);
@@ -1074,7 +1074,7 @@ function tooLarge(file: string, limit: number): string {
   return `${file} is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES); shorten it or raise the cap`;
 }
 
-/** A flow text parsed for loading: its document, and the layer it loads from (a filling's base, else the text itself). */
+/** A flow text parsed for loading: its document, and the layer it loads from (a filling's base, else itself). */
 interface ParsedFlow {
   readonly document: SourceDocument;
   readonly base: Layer;
@@ -1292,29 +1292,35 @@ export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
 }
 
 /**
- * Return the reader of the files `!include` paths in `source`'s file `from` name, through its
- * `refs`, never from disk. As when it was read from disk, a file's key must be inside
- * `source.codeRoot` when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`.
+ * Return the key of the file `source`'s file `from` records under `ref` (`include:<path>` or
+ * `template:<ref>`), never read from disk; `named` is how messages name it. As when it was read
+ * from disk, its key must be inside `source.codeRoot` when it has one, and its text at most
+ * `YIAN_MAX_INCLUDE_BYTES`.
  */
+function recordedFile(
+  source: FlowSource,
+  from: string,
+  ref: string,
+  fail: (message: string) => LoadError,
+  named: string,
+): string {
+  const refs = source.files[from]!.refs;
+  // A host may build a source by hand, its ref naming no file.
+  if (!Object.hasOwn(refs, ref) || !Object.hasOwn(source.files, refs[ref]!)) {
+    throw fail(`${named} is not among the recorded files; record it under the including file's \`${ref}\` ref`);
+  }
+  const key = refs[ref]!;
+  if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
+    throw fail(outsideRoot(named));
+  }
+  const limit = current().maxIncludeBytes;
+  if (new TextEncoder().encode(source.files[key]!.text).length > limit) throw fail(tooLarge(named, limit));
+  return key;
+}
+
+/** Return the reader of the files `!include` paths in `source`'s file `from` name (`recordedFile`). */
 function sourceIncludes(source: FlowSource, from: string): IncludeReader {
-  return async (path, fail, named) => {
-    const refs = source.files[from]!.refs;
-    const ref = INCLUDE_REF + path;
-    // A host may build a source by hand, its ref naming no file.
-    if (!Object.hasOwn(refs, ref) || !Object.hasOwn(source.files, refs[ref]!)) {
-      throw fail(
-        `${named} is not among the recorded files; record it under the including file's ` + `\`${ref}\` ref`,
-      );
-    }
-    const key = refs[ref]!;
-    if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
-      throw fail(outsideRoot(named));
-    }
-    const text = source.files[key]!.text;
-    const limit = current().maxIncludeBytes;
-    if (new TextEncoder().encode(text).length > limit) throw fail(tooLarge(named, limit));
-    return text;
-  };
+  return async (path, fail, named) => source.files[recordedFile(source, from, INCLUDE_REF + path, fail, named)]!.text;
 }
 
 /**
@@ -1361,33 +1367,19 @@ async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Pr
 
 /** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
 function sourceLayer(source: FlowSource, key: string, label: string): Layer {
+  const text = flowText(source.files[key]!.text);
   const dir = resolvePath(source.dir, dirname(key));
-  return { key, label, text: flowText(source.files[key]!.text), dir, includes: sourceIncludes(source, key), file: null };
+  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null };
 }
 
 /**
- * Return the reader of `template:` refs in `source`: through the filling's `refs`, never from
- * disk, each file's key inside `source.codeRoot` when it has one and its text at most
- * `YIAN_MAX_INCLUDE_BYTES`, as when it was read from disk. A file is labelled by its key, its path
- * from the root's folder, as the live load labelled it.
+ * Return the reader of `template:` refs in `source`, through the filling's `refs` (`recordedFile`).
+ * A file is labelled by its key, its path from the root's folder, as the live load labelled it.
  */
 function sourceChain(source: FlowSource): ChainReader {
   return {
     async template(from, ref, fail) {
-      const refs = source.files[from.key]!.refs;
-      const name = TEMPLATE_REF + ref.written;
-      // A host may build a source by hand, its ref naming no file.
-      if (!Object.hasOwn(refs, name) || !Object.hasOwn(source.files, refs[name]!)) {
-        const record = `record it under the filling's \`${name}\` ref`;
-        throw fail(`\`template:\` ${reprText(ref.written)} is not among the recorded files; ${record}`);
-      }
-      const key = refs[name]!;
-      const named = templateFile(ref.path);
-      if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
-        throw fail(outsideRoot(named));
-      }
-      const limit = current().maxIncludeBytes;
-      if (new TextEncoder().encode(source.files[key]!.text).length > limit) throw fail(tooLarge(named, limit));
+      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, templateFile(ref.path));
       return sourceLayer(source, key, key);
     },
   };

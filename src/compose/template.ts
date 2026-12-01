@@ -250,7 +250,9 @@ export async function readChain(root: Layer, reader: ChainReader): Promise<Chain
     // Checked before the next read, so a long chain is never read past the cap.
     if (fillings.length > limit) throw fail(`the chain of fillings is longer than ${limit} (YIAN_MAX_CALL_NESTING)`);
     const next = await reader.template(layer, filling.ref, fail);
-    if (fillings.some((entry) => entry.layer.key === next.key)) throw fail(`\`template:\` comes back to ${next.label}: a cycle`);
+    if (fillings.some((entry) => entry.layer.key === next.key)) {
+      throw fail(`\`template:\` comes back to ${next.label}: a cycle`);
+    }
     const named = parseSourceDocument(next.text, next.label);
     const top = named.root._valueView();
     const declared = isRecord(top) && typeof top["version"] === "string" ? top["version"] : null;
@@ -290,7 +292,8 @@ export function gatherFills(chain: Chain): Map<string, Fill> {
       const first = filled.get(name);
       if (first !== undefined) {
         const at = `${first.by.label}:${first.fill.at?.startLine ?? 1}`;
-        throw diagnostics.error(`{{${name}}} is filled already, at ${at}; each hole is filled once`, { range: fill.at });
+        const message = `{{${name}}} is filled already, at ${at}; each hole is filled once`;
+        throw diagnostics.error(message, { range: fill.at });
       }
       filled.set(name, { fill, by: layer });
     }
