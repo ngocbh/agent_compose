@@ -158,6 +158,13 @@ describe("readChain", () => {
     expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["acme/people/kai/sops/triage.yaml", 2]);
   });
 
+  test("a pin against a version that isn't text is refused at that version, in its file", async () => {
+    write({ ...EXAMPLE, "acme/sops/triage.yaml": ACME.replace('version: "1"', "version: 1.0") });
+    const error = await loadErrorAsync(chainOf("acme/people/kai/sops/triage.yaml"));
+    expect(error.message).toBe("`version:` must be text, but YAML read it as a float; put it in quotes");
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["../../../sops/triage.yaml", 3]);
+  });
+
   test("a chain that comes back is a cycle, shown", async () => {
     write({ "a.yaml": "id: a\ntemplate: ./b\nfill: {x: 1}\n", "b.yaml": "id: b\ntemplate: ./a\nfill: {y: 1}\n" });
     expect((await loadErrorAsync(chainOf("a.yaml"))).message).toBe("`template:` comes back to a.yaml: a cycle (chain: a.yaml -> b.yaml)");

@@ -255,8 +255,13 @@ export async function readChain(root: Layer, reader: ChainReader): Promise<Chain
     }
     const named = parseSourceDocument(next.text, next.label);
     const top = named.root._valueView();
-    const declared = isRecord(top) && typeof top["version"] === "string" ? top["version"] : null;
+    const declared = isRecord(top) && Object.hasOwn(top, "version") ? top["version"]! : null;
     if (filling.ref.version !== null && declared !== filling.ref.version) {
+      // A version YAML read as no text is the named file's error, as its own reader would give it.
+      if (declared !== null && typeof declared !== "string") {
+        const range = named.root.rangeOf("version");
+        throw LoadDiagnostics.fromDocument(named).error(notTextError("version", declared), { range });
+      }
       const shownVersion = declared === null ? "null" : reprText(declared);
       throw fail(`\`template:\` pins ${filling.ref.written} but ${next.label} declares version: ${shownVersion}`);
     }
