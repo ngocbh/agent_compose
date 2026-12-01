@@ -746,6 +746,15 @@ export interface NodeBackground {
   adopt(call: AdoptedCall): void;
   /** Send `text` to the agent as a note of the adopted call `handle`, quiet or loud; say whether it was sent. */
   note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }>;
+  /**
+   * Claim for call `claimer` the end of call `handle` of `inbox`, which this process runs: while
+   * the claim stands its end note isn't sent. Resolves with its end, its text the end note's, uncut.
+   *
+   * @throws RangeError when this process doesn't run the call, or another claim holds it.
+   */
+  claim(inbox: string, handle: string, claimer: string): Promise<CallEnd>;
+  /** Call `claimer` settled, its result showing the ends of `shown`: its other claims lapse, and their ends go as notes. */
+  lapse(claimer: string, shown: readonly string[]): void;
 }
 
 /**

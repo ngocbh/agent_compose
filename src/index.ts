@@ -15,7 +15,7 @@
  *   (`expr/builtins`);
  * - tools: `ToolContext` and `pending` (`tools/context`), the marker a host tool returns when its
  *   answer comes later, `BackgroundContext`, what a call in the background gets, and
- *   `BackgroundCallsContext` and `ListedBackgroundCall`, an agent's calls there;
+ *   `BackgroundCallsContext`, `ListedBackgroundCall` and `BackgroundClaim`, an agent's calls there;
  *   `backgroundEnd`, `isBackgroundEnd`, the abort reasons `BackgroundCancelled`,
  *   `BackgroundTimedOut` and `BackgroundDetached` with their `is…` readers, and the types
  *   `BackgroundOptions`, `BackgroundEnd` and `YieldInfo` (`tools/background`); `FunctionTool` and
@@ -132,6 +132,7 @@ export {
 } from "./tools/background.ts";
 export {
   type BackgroundCallsContext,
+  type BackgroundClaim,
   type BackgroundContext,
   type ListedBackgroundCall,
   pending,

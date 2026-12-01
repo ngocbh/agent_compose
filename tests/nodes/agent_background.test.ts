@@ -678,3 +678,30 @@ test("a tool's call lists the agent's open calls, with how long they ran, their 
   await runAgentWith(agentContext({ model: oneCall("lookup"), tools: { lookup: lookup.tool }, background, backgroundTools: false }));
   expect(lookup.calls[1]!.ctx.backgroundCalls).toBeNull();
 });
+
+test("a tool claims one of the agent's background calls under its own call id, and show() comes only after the end", async () => {
+  const background = fakeBackground({ open: ["build 1"], here: { "build 1": null } });
+  const H1 = "r/earlier/0/0";
+  const shown: unknown[] = [];
+  const read = tool({
+    name: "read",
+    description: "Read a build's end.",
+    parameters: { type: "object" },
+    execute: async (_args, ctx) => {
+      const claim = ctx.backgroundCalls!.claim(H1);
+      try {
+        claim.show();
+      } catch (error) {
+        shown.push((error as Error).message);
+      }
+      background.end(H1, { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok", result: "ok" });
+      shown.push(await claim.ended);
+      claim.show();
+      expect(() => ctx.backgroundCalls!.claim("r/elsewhere/0/0")).toThrow("'r/elsewhere/0/0' is not a call this process runs on inbox 'm'");
+      return "read it";
+    },
+  });
+  await runAgentWith(agentContext({ model: oneCall("read"), tools: { read }, background }));
+  expect(shown).toEqual(["show() comes after the call has ended", { outcome: "done", text: "build 1 (handle …) ended after 3 s: done.\n\nok" }]);
+  expect(background.claimed).toEqual([["r/chat/1/0", H1]]);
+});

@@ -87,6 +87,18 @@ export interface ListedBackgroundCall {
   readonly held: boolean;
 }
 
+/** A claim on the end of one of an agent's background calls (`BackgroundCallsContext.claim`). */
+export interface BackgroundClaim {
+  /** Resolves once the call ends: how it ended, and its end note's text, uncut. */
+  readonly ended: Promise<{ readonly outcome: "done" | "failed" | "timed_out"; readonly text: string }>;
+  /**
+   * Show the end in this call's result, which settles the call: no note of it goes.
+   *
+   * @throws RangeError before `ended` resolved.
+   */
+  show(): void;
+}
+
 /**
  * The background calls of the agent making a call, the calls of its run and steer inbox, as a call
  * of an agent with `background_tools: true` reaches them.
@@ -94,6 +106,14 @@ export interface ListedBackgroundCall {
 export interface BackgroundCallsContext {
   /** The calls still running, in the order they moved. */
   list(): readonly ListedBackgroundCall[];
+  /**
+   * Claim the end of call `handle`, which this process runs: while the claim stands no note of it
+   * goes. Without `show()`, the claim lapses when this call settles, and the end goes as a note.
+   *
+   * @throws RangeError when this process doesn't run the call, another claim holds it, or this
+   *   call has settled.
+   */
+  claim(handle: string): BackgroundClaim;
 }
 
 /**

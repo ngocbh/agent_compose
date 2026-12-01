@@ -517,6 +517,8 @@ test("the engine gives its background capability to steer-inbox readers only", a
     claimLabel: (stem) => ({ label: `${stem} 1`, committed: () => {}, drop: () => {} }),
     adopt: () => {},
     note: async () => ({ sent: true }),
+    claim: () => new Promise(() => {}),
+    lapse: () => {},
   };
   const seen = await capsSeenByNodes({ background });
   expect(seen.get("chat")!.background!.owner()).toBe("o1");

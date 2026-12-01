@@ -648,6 +648,8 @@ function segmentBackground(
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
+    claim: (inbox, handle, claimer) => owner.claim(inbox, handle, claimer),
+    lapse: (claimer, shown) => owner.lapse(claimer, shown),
   };
   return { capability, owner };
 }

@@ -601,3 +601,36 @@ test("the run's end forgets what the owner owes and may withhold, and a refused 
   await (await ended.owners.hold(LOG)).release();
   expect(ended.ops).toEqual(["send background:H:1", "withdraw [21]", "send background:H:2", "withdraw [23]"]);
 });
+
+test("a claim holds back a call's end note, gives the claimer the whole end, and lapses to a note unless shown", async () => {
+  const { owners: background, sent } = owners();
+  const log = background.forLog(LOG, { ...SEGMENT, limits: { ...LIMITS, noteChars: 4 } });
+  const first = Promise.withResolvers<CallEnd>();
+  log.adopt(buildCall(first.promise));
+  expect(() => log.claim("n", H, "r/chat/2/0")).toThrow(`'${H}' is not a call this process runs on inbox 'n'`);
+  expect(() => log.claim("m", "r/chat/1/9", "r/chat/2/0")).toThrow("'r/chat/1/9' is not a call this process runs on inbox 'm'");
+  const ended = log.claim("m", H, "r/chat/2/0");
+  expect(() => log.claim("m", H, "r/chat/3/0")).toThrow(`background call '${H}' is already claimed`);
+  first.resolve(END);
+  // Its text is the end note's, uncut: the claimer reads all of it.
+  expect(await ended).toEqual({ ...END, text: `build 1 (handle \`${H}\`) ended after 0 s: done.\n\nexit 0` });
+  await settleTicks();
+  expect(sent).toEqual([]); // no note while the claim stands
+  log.lapse("r/chat/2/0", [H]); // its claimer's result showed it
+  await log.settledAll();
+  expect([sent, log.live()]).toEqual([[], []]);
+
+  // A claim that lapses unshown, before or after the end, lets the end note go once.
+  for (const lapseFirst of [true, false]) {
+    const second = Promise.withResolvers<CallEnd>();
+    log.adopt(buildCall(second.promise));
+    void log.claim("m", H, "r/chat/4/0");
+    if (lapseFirst) log.lapse("r/chat/4/0", []);
+    second.resolve(END);
+    await settleTicks();
+    if (!lapseFirst) log.lapse("r/chat/4/0", []);
+    await log.settledAll();
+    expect(sent.map((op) => (op as { key?: string }).key)).toEqual([`background:${H}:end`]);
+    sent.length = 0;
+  }
+});

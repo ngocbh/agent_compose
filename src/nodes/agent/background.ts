@@ -6,7 +6,8 @@
  * running when the window ends, or when a steer or an interrupt lands, moves to the background:
  * its yield, a `tool_result` the model reads as "still running", is recorded under a label its
  * tool's `onYield` hook may name, and the process adopts it, with its end as the agent renders it
- * for the end note. Any call of such an agent lists its background calls (`ctx.backgroundCalls`).
+ * for the end note. Any call of such an agent lists its background calls and claims their ends
+ * (`ctx.backgroundCalls`).
  *
  * Knows about: defaults, platform (`Scheduler`, `warn`), tools (background, context, function
  * tools), typesys, nodes/base, and the peer AGENT modules context, flow_tools, live and results.
@@ -26,6 +27,7 @@ import {
 } from "../../tools/background.ts";
 import { type BackgroundCallsContext, type BackgroundContext, isPending } from "../../tools/context.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
+import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
 import { isRecord } from "../../typesys/values.ts";
 import type { BackgroundMove, CallEnd, LabelClaim, NodeBackground } from "../base.ts";
@@ -48,14 +50,51 @@ export function shownParameters(ctx: AgentRunContext, tool: FunctionTool): JsonO
   return recorded === null ? tool.parametersJsonSchema : waitSpec(tool.parametersJsonSchema, recorded);
 }
 
+/** A background call's end a call's result shows. */
+export interface ShownEnd {
+  readonly handle: string;
+  readonly outcome: CallEnd["outcome"];
+}
+
+/** The agent's background calls as one of its calls reaches them, and the ends that call showed. */
+export interface CallClaims extends BackgroundCallsContext {
+  /** The ends this call showed, for its result's `shows`. */
+  shows(): readonly ShownEnd[];
+  /** This call settled, its result showing `shown`: its other claims lapse, and it claims no more. */
+  settle(shown: readonly ShownEnd[]): void;
+}
+
 /**
- * Return the agent's background calls as one of its calls reaches them (`ToolContext.backgroundCalls`),
+ * Return the agent's background calls as its call `claimer` reaches them (`ToolContext.backgroundCalls`),
  * or `null` for an agent without `background_tools`, a `NodeBackground` or a steer inbox.
  */
-export function backgroundCallsOf(ctx: AgentRunContext): BackgroundCallsContext | null {
+export function backgroundCallsOf(ctx: AgentRunContext, claimer: string): CallClaims | null {
   const { background, steerInbox } = ctx;
   if (ctx.backgroundTools !== true || background === undefined || steerInbox === undefined) return null;
-  return { list: () => background.calls(steerInbox.inbox).filter((call) => call.state === "open") };
+  const { inbox } = steerInbox;
+  const shown: ShownEnd[] = [];
+  let settled = false;
+  return {
+    list: () => background.calls(inbox).filter((call) => call.state === "open"),
+    claim: (handle) => {
+      if (settled) throw new YianRangeError("a call claims background calls only while it runs");
+      let end: CallEnd | null = null;
+      const ended = background.claim(inbox, handle, claimer).then((given) => {
+        end = given;
+        return { outcome: given.outcome, text: given.text };
+      });
+      const show = () => {
+        if (end === null) throw new YianRangeError("show() comes after the call has ended");
+        if (!shown.some((each) => each.handle === handle)) shown.push({ handle, outcome: end.outcome });
+      };
+      return { ended, show };
+    },
+    shows: () => [...shown],
+    settle: (written) => {
+      settled = true;
+      background.lapse(claimer, written.map((each) => each.handle));
+    },
+  };
 }
 
 /** A call in background mode, as its check plans it. */

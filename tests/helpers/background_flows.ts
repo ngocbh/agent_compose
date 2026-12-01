@@ -14,7 +14,7 @@ import { ScriptedModel } from "../../src/llm/testing.ts";
 import { type AgentRunContext, DEFAULT_SYSTEM } from "../../src/nodes/agent/context.ts";
 import { runAgent } from "../../src/nodes/agent/loop.ts";
 import { userMessage } from "../../src/nodes/agent/structured.ts";
-import { type AdoptedCall, CapabilityFault, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
+import { type AdoptedCall, type CallEnd, CapabilityFault, type NodeBackground, type SteerInbox } from "../../src/nodes/base.ts";
 import { NodeSteps } from "../../src/nodes/contracts.ts";
 import { type Scheduler, virtualScheduler } from "../../src/platform.ts";
 import { advance, type RunFlowOptions, type RunResult, runFlow, send } from "../../src/run.ts";
@@ -294,6 +294,11 @@ export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
   /** The labels claimed and neither committed nor dropped. */
   claims(): readonly string[];
+  /** Each claim of a call's end made, as `[claimer, handle]`, and each lapse, as `[claimer, shown]`. */
+  readonly claimed: [string, string][];
+  readonly lapsed: [string, readonly string[]][];
+  /** End the claimed call `handle` as `end`, its text the note's, as its owner would. */
+  end(handle: string, end: CallEnd): void;
 }
 
 /**
@@ -333,6 +338,9 @@ export function fakeBackground(
   for (const label of options.used ?? []) sign(label, false);
   for (const label of options.open ?? []) sign(label, true);
   const claimed = new Set<string>();
+  const ends = new Map<string, PromiseWithResolvers<CallEnd>>();
+  const claimedEnds: [string, string][] = [];
+  const lapsed: [string, readonly string[]][] = [];
   /** The progress of a call that runs here, by handle. */
   const here = new Map<string, () => string | null>();
   for (const call of run.calls.values()) {
@@ -341,6 +349,16 @@ export function fakeBackground(
   return {
     adopted,
     claims: () => [...claimed],
+    claimed: claimedEnds,
+    lapsed,
+    end: (handle, end) => ends.get(handle)!.resolve(end),
+    claim: (inbox, handle, claimer) => {
+      if (!here.has(handle) || run.calls.get(handle)?.inbox !== inbox) throw new RangeError(`'${handle}' is not a call this process runs on inbox '${inbox}'`);
+      claimedEnds.push([claimer, handle]);
+      ends.set(handle, Promise.withResolvers());
+      return ends.get(handle)!.promise;
+    },
+    lapse: (claimer, shown) => void lapsed.push([claimer, shown]),
     owner: () => options.owner ?? "o1",
     calls: (inbox) =>
       [...run.calls.values()].filter((call) => call.inbox === inbox).map((call) => {

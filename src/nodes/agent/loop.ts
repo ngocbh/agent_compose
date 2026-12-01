@@ -1400,7 +1400,7 @@ async function planCall(
     const never = new AbortController().signal;
     signals = { interrupted: never, steered: never };
   }
-  const backgroundCalls = backgroundCallsOf(ctx);
+  const backgroundCalls = backgroundCallsOf(ctx, callId ?? `${ctx.nodeId}/${turn.n}/${index}`);
   const invoke = (signal: AbortSignal, background: BackgroundContext | null = null) =>
     toolset.invoke(checked, { node: ctx.nodeId, callId, attempt, signal, ...signals, background, backgroundCalls });
   // Under the hook, every call is asked about but an `ask_user` call of the run's ask handler,
