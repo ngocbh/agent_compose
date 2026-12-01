@@ -457,6 +457,21 @@ test("a host stop aborts this process's calls; a crash before its record leaves 
   expect(crashed.build.calls[0]!.ctx.signal.aborted).toBe(false); // left to the restart rule
 });
 
+test("a note owed under a hold isn't sent after its call is cancelled", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log, env } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const handle = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  expect(await build.calls[0]!.ctx.background!.note("50%")).toEqual({ sent: true }); // withheld at once, so owed
+  expect(callOf(log, handle)!.owed).toHaveLength(1);
+  const { seq } = await cancelBackground(log, "m", { env });
+  expect(callOf(log, handle)).toMatchObject({ outcome: "cancelled", owed: [] });
+  await hold.release();
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.seq > seq!)).toEqual([]);
+});
+
 test("a call that moves in a run's first segment sends its note with the run's id and recorded limits", async () => {
   // The agent runs in `runFlow`'s own segment, then the run waits at a take.
   const flow = await loadFlow(`

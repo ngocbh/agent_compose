@@ -436,12 +436,18 @@ export class LogOwner {
     this.#owed.clear();
   }
 
-  /** Abort `call`, which a record cancelled as `why` says, once, and wait no longer for its end. */
+  /**
+   * Abort `call`, which a record cancelled as `why` says, once, and wait no longer for its end; forget
+   * the notes of it this owner owes or may withhold, since none follows a cancel.
+   */
   #cancel(call: AdoptedCall, why: BackgroundCancelWhy): void {
     if (this.#cancelled.has(call.handle)) return;
     this.#cancelled.add(call.handle);
     call.abort(new BackgroundCancelled(why));
     this.#live.get(call.handle)?.stopped.resolve(null);
+    for (const notes of [this.#owed, this.#unread]) {
+      for (const [seq, sent] of notes) if (sent.call.handle === call.handle) notes.delete(seq);
+    }
   }
 
   /** Stop `live`, still running at its time limit of `seconds`: abort it, and end it as timed out. */

@@ -567,6 +567,21 @@ test("a note a waiting take holds but hasn't read is still withheld by a later h
   await log.settledAll();
 });
 
+test("a cancel forgets what the owner owes or may withhold for that call alone", async () => {
+  const { owners, log, ops } = holding();
+  const other = Promise.withResolvers<CallEnd>();
+  log.adopt({ ...buildCall(other.promise), handle: "r/chat/1/1", label: "build 2" });
+  const hold = await owners.hold(LOG);
+  await log.note(H, "n1", false); // owed
+  await log.note("r/chat/1/1", "m1", false); // owed
+  const map = mapWith(["build 1", "build 2"]);
+  log.sawRecord(new BackgroundCancelledRecord({ inbox: "m", handles: [H], why: "host" }), settledIn(map, H, "cancelled"));
+  await hold.release();
+  expect(ops).toEqual(["send background:H:1", "withdraw [21]", "send background:r/chat/1/1:1", "withdraw [23]", "send background:r/chat/1/1:end:again:23"]);
+  other.resolve(END);
+  await log.settledAll();
+});
+
 test("the run's end forgets what the owner owes and may withhold, and a refused ended send stops the rest", async () => {
   const cancelled = holding();
   const hold = await cancelled.owners.hold(LOG);

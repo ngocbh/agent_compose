@@ -412,6 +412,27 @@ test("a cancel delivery names open calls of its inbox, leaves settled ones out, 
   expect(scan.background).toEqual(state.background);
 });
 
+test("a cancelled call owes no note: its cancel clears what it owed, its tool's withdraw owes nothing more, and a send again is refused", () => {
+  const { log, state } = withOpenHandle();
+  const note = (n: number) => prepareSend(state, "m", NOTE, `background:${H}:${n}`, BY, { handle: H, note: n }) as PreparedTransition;
+  const commit = (prepared: PreparedTransition | null) => (commitPrepared(log, state, prepared!), prepared!.expectedSequence);
+  const withdrawn = (seq: number) => commit(prepareDelivery(state, { kind: "withdraw", inbox: "m", events: [seq], by: BY }) as PreparedTransition);
+  const first = commit(note(1));
+  withdrawn(first);
+  expect(state.background.calls.get(H)!.owed).toEqual([first]);
+  const second = commit(note(2));
+  commit(prepareDelivery(state, { kind: "background_cancel", inbox: "m", why: "host" }) as PreparedTransition);
+  expect(state.background.calls.get(H)).toMatchObject({ outcome: "cancelled", owed: [] });
+  withdrawn(second);
+  expect(state.background.calls.get(H)!.owed).toEqual([]);
+  for (const seq of [first, second]) {
+    const again = thrown(() => prepareSend(state, "m", NOTE, `background:${H}:end:again:${seq}`, BY, { handle: H, again: seq })) as DeliveryRefused;
+    expect([again.reason, again.message]).toEqual(["settled", `background call '${H}' was cancelled`]);
+  }
+  const replayed = replayRecords(new RunState(state.flow), readRunLog(log.path), { growBuilder: buildGrow });
+  expect(replayed.background).toEqual(state.background);
+});
+
 test("a held end is owed under its settle's seq; a note sent again is taken only for what the call owes, and pays it", () => {
   const { log, state } = withOpenHandle();
   const settle = prepareDelivery(state, settleOp(H, "held")) as PreparedTransition;
