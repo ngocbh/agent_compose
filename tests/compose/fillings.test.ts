@@ -1,11 +1,31 @@
-/** Fillings: a filling parses and reads under its own rules. */
+/** Fillings: a filling parses and reads under its own rules, its chain is read, and it loads as its flow template filled. */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
+import { diskChain, LoadCtx } from "../../src/compose/loader.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
-import { isFilling, parseLayer, readFilling } from "../../src/compose/template.ts";
-import { loadError } from "../helpers/declarations.ts";
-import { ACME, TRIAGE } from "../helpers/fillings_example.ts";
+import { isFilling, type Layer, parseLayer, readFilling } from "../../src/compose/template.ts";
+import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
+import { ACME, EXAMPLE, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
+
+let tmp: string;
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "yian-fillings-")));
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+/** Write each of `files` under `tmp`. */
+const write = (files: Readonly<Record<string, string>>) => writeTree(tmp, files);
+
+/** The file at `path` under `tmp` as a chain's first layer, its refs recorded in `file`. */
+function rootLayer(path: string, file: { text: string; refs: Map<string, string> } | null = null): Layer {
+  const key = join(tmp, path);
+  const text = readFileSync(key, "utf8");
+  return { key, label: path, text, dir: dirname(key), includes: async () => "", file };
+}
 
 describe("readFilling", () => {
   const read = (text: string) => readFilling(parseLayer(text, "f.yaml"));
@@ -73,5 +93,30 @@ describe("parseLayer", () => {
       "'{{y}}' in a filling: a filling holds no hole",
     );
     expect(loadError(() => parseLayer("fill: [\n", "f.yaml")).message).toStartWith("invalid filling: ");
+  });
+});
+
+describe("diskChain", () => {
+  const fail = (message: string) => new Error(message) as never;
+
+  test("a template: ref resolves from the filling's folder and is recorded as template:<ref>", async () => {
+    write(EXAMPLE);
+    const file = { text: ACME, refs: new Map<string, string>() };
+    const ref = { written: "../../shared/sops/triage@1", path: "../../shared/sops/triage", version: "1", range: null };
+    const layer = await diskChain(new LoadCtx(), join(tmp, "acme/sops")).template(rootLayer("acme/sops/triage.yaml", file), ref, fail);
+    expect([layer.key, layer.label, layer.dir, layer.text]).toEqual([
+      join(tmp, "shared/sops/triage.yaml"),
+      "../../shared/sops/triage.yaml",
+      join(tmp, "shared/sops"),
+      TRIAGE,
+    ]);
+    expect([...file.refs]).toEqual([["template:../../shared/sops/triage@1", join(tmp, "shared/sops/triage.yaml")]]);
+  });
+
+  test("a template: file outside the code root is refused at the ref", async () => {
+    write(EXAMPLE);
+    const ref = { written: "../../shared/sops/triage", path: "../../shared/sops/triage", version: null, range: null };
+    const read = diskChain(new LoadCtx(join(tmp, "acme")), join(tmp, "acme/sops")).template(rootLayer("acme/sops/triage.yaml"), ref, fail);
+    await expect(read).rejects.toThrow("`template:` file '../../shared/sops/triage.yaml' is outside the code root");
   });
 });

@@ -107,7 +107,7 @@ import {
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
-import { templateError } from "./template.ts";
+import { type ChainReader, TEMPLATE_REF, templateError } from "./template.ts";
 
 /**
  * Resolves a `uses:` ref to its flow: `path` is the ref's flow path and `version` its
@@ -371,7 +371,7 @@ function rejectReservedCallableNames(
  * A file a load read from disk, a flow or a file one includes: its text, and the path each `uses:`
  * and `!include` path in it resolved to.
  */
-interface ReadFile {
+export interface ReadFile {
   readonly text: string;
   /**
    * Each `uses:` ref written in the file (`usesRef`) and each `!include` path as
@@ -1005,7 +1005,7 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
  * Reads the file an `!include` path names; `fail` makes the error, at the value, for one it can't,
  * and `file` is how its messages name the file (`includeFile`).
  */
-type IncludeReader = (path: string, fail: (message: string) => LoadError, file: string) => Promise<string>;
+export type IncludeReader = (path: string, fail: (message: string) => LoadError, file: string) => Promise<string>;
 
 /** The message for an included file, named as `includeFile` names it, outside the code root. */
 function outsideRoot(file: string): string {
@@ -1114,63 +1114,97 @@ function readIncludedValue(
 }
 
 /**
- * Return the reader of the files `!include` paths name, resolved against `dir`. A file must
+ * Read the file `path` names, resolved against `dir`, by the `!include` reader's rules: it must
  * resolve, symlinks followed, inside `ctx.codeRoot` when it has one, which is checked first and
  * named without an absolute path; be a regular file, read through one descriptor that doesn't
  * wait for a FIFO's writer; hold at most `YIAN_MAX_INCLUDE_BYTES`, of which at most one byte more
  * is read; and be UTF-8 text, kept as decoded. Under a code root, the path must then still resolve
- * inside it, to the file read. The file is kept in `ctx.read` by its real path, which `file.refs`
- * records under `include:<path>`.
+ * inside it, to the file read. The file is kept in `ctx.read` by its real path; `named` is how
+ * messages name it, and `fail` makes each error.
+ */
+async function readDiskFile(
+  dir: string,
+  path: string,
+  ctx: LoadCtx,
+  fail: (message: string) => LoadError,
+  named: string,
+): Promise<{ real: string; read: ReadFile }> {
+  const { codeRoot } = ctx;
+  const target = resolvePath(dir, path);
+  try {
+    let real: string;
+    try {
+      real = await fsp.realpath(target);
+    } catch (error) {
+      if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) throw fail(outsideRoot(named));
+      if (!isMissingPath(error)) throw error;
+      const where = codeRoot === null ? ` in ${reprText(dir)}` : "";
+      throw fail(`${named} does not exist${where}; its path is relative to the including file's folder`);
+    }
+    if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named));
+    const limit = current().maxIncludeBytes;
+    const opened = await readRegularFile(real, limit);
+    if (opened === null) throw fail(`${named} is not a regular file; include a text file`);
+    if (opened.bytes.length > limit) throw fail(tooLarge(named, limit));
+    if (codeRoot !== null) {
+      // A folder on the path swapped for a symlink after the check opens another file, so the
+      // path must still resolve inside the root, to the file that was read.
+      const again = await fsp.realpath(target);
+      if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named));
+      const now = await fsp.stat(again, { bigint: true });
+      if (now.dev !== opened.dev || now.ino !== opened.ino) {
+        throw fail(`${named} changed while it was read; load the flow again`);
+      }
+    }
+    let read = ctx.read.get(real);
+    if (read === undefined) {
+      let text: string;
+      try {
+        text = UTF8.decode(opened.bytes);
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        throw fail(`${named} is not UTF-8 text; save it as UTF-8`);
+      }
+      // Kept as decoded: `!include(str)` reads it exactly, and `!include` reads its line endings as LF.
+      read = { text, refs: new Map() };
+      ctx.read.set(real, read);
+    }
+    return { real, read };
+  } catch (error) {
+    // A system error's message holds absolute paths.
+    if (!isSystemError(error)) throw error;
+    throw fail(`${named} can't be read (${error.code}); include a text file you can read`);
+  }
+}
+
+/**
+ * Return the reader of the files `!include` paths name, resolved against `dir` and read by
+ * `readDiskFile`'s rules; `file.refs` records each under `include:<path>`.
  */
 function diskIncludes(dir: string, ctx: LoadCtx, file: ReadFile): IncludeReader {
   return async (path, fail, named) => {
-    const { codeRoot } = ctx;
-    const target = resolvePath(dir, path);
-    try {
-      let real: string;
-      try {
-        real = await fsp.realpath(target);
-      } catch (error) {
-        if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) throw fail(outsideRoot(named));
-        if (!isMissingPath(error)) throw error;
-        const where = codeRoot === null ? ` in ${reprText(dir)}` : "";
-        throw fail(`${named} does not exist${where}; its path is relative to the including file's folder`);
-      }
-      if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named));
-      const limit = current().maxIncludeBytes;
-      const opened = await readRegularFile(real, limit);
-      if (opened === null) throw fail(`${named} is not a regular file; include a text file`);
-      if (opened.bytes.length > limit) throw fail(tooLarge(named, limit));
-      if (codeRoot !== null) {
-        // A folder on the path swapped for a symlink after the check opens another file, so the
-        // path must still resolve inside the root, to the file that was read.
-        const again = await fsp.realpath(target);
-        if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named));
-        const now = await fsp.stat(again, { bigint: true });
-        if (now.dev !== opened.dev || now.ino !== opened.ino) {
-          throw fail(`${named} changed while it was read; load the flow again`);
-        }
-      }
-      let read = ctx.read.get(real);
-      if (read === undefined) {
-        let text: string;
-        try {
-          text = UTF8.decode(opened.bytes);
-        } catch (error) {
-          if (!(error instanceof TypeError)) throw error;
-          throw fail(`${named} is not UTF-8 text; save it as UTF-8`);
-        }
-        // Kept as decoded: `!include(str)` reads it exactly, and `!include` reads its line endings as LF.
-        read = { text, refs: new Map() };
-        ctx.read.set(real, read);
-      }
-      file.refs.set(INCLUDE_REF + path, real);
-      return read.text;
-    } catch (error) {
-      // A system error's message holds absolute paths.
-      if (!isSystemError(error)) throw error;
-      throw fail(`${named} can't be read (${error.code}); include a text file you can read`);
-    }
+    const { real, read } = await readDiskFile(dir, path, ctx, fail, named);
+    file.refs.set(INCLUDE_REF + path, real);
+    return read.text;
+  };
+}
+
+/**
+ * Exported for tests. Return the reader of `template:` refs from disk: each file resolves against
+ * the filling's folder and is read by `readDiskFile`'s rules, and the filling's file records it as
+ * `template:<ref>`. A file is labelled by its path from `rootDir`, the root file's folder, so every
+ * label of a chain reads from one place.
+ */
+export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
+  return {
+    async template(from, ref, fail) {
+      const named = `\`template:\` file ${reprText(`${ref.path}.yaml`)}`;
+      const { real, read } = await readDiskFile(from.dir, `${ref.path}.yaml`, ctx, fail, named);
+      from.file?.refs.set(TEMPLATE_REF + ref.written, real);
+      const dir = dirname(real);
+      const includes = diskIncludes(dir, ctx, read);
+      return { key: real, label: relative(rootDir, real), text: flowText(read.text), dir, includes, file: read };
+    },
   };
 }
 

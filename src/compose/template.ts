@@ -2,13 +2,15 @@
  * Flow templates: a flow file with `{{name}}` holes, which never loads as a flow, and the
  * fillings that fill them.
  *
- * Knows about: compose's source layer, parse, nodes and helpers, diagnostics, typesys.
+ * Knows about: compose's source layer, parse, nodes and helpers, the loader's file types,
+ * diagnostics, typesys.
  */
 
 import { compareCodeUnits, reprText, SourceRange } from "../diagnostics.ts";
 import { isRecord, type ValueRecord } from "../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
+import type { IncludeReader, ReadFile } from "./loader.ts";
 import { notTextError } from "./nodes/base.ts";
 import { keyProblem } from "./parse/file.ts";
 import { type Fill, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
@@ -28,6 +30,31 @@ export function templateError(document: SourceDocument, options: { imported?: bo
     `${document.label} is a flow template; fill ${names.join(", ")}${tail}`,
     { range: document.holes[0]!.range, code: FLOW_TEMPLATE },
   );
+}
+
+/** The `refs` key prefix of a filling's `template:` ref; a local `uses:` ref never has a scheme. */
+export const TEMPLATE_REF = "template:";
+
+/** One file of a chain: a filling, or the base template it ends at. */
+export interface Layer {
+  /** Its real path, or its key in a recorded source. */
+  readonly key: string;
+  /** How messages name it. */
+  readonly label: string;
+  /** Its text, line endings as LF. */
+  readonly text: string;
+  /** The folder its own paths resolve against: its `template:` ref and `!include`s, and (the base) its refs. */
+  readonly dir: string;
+  /** Reads the files its `!include` paths name. */
+  readonly includes: IncludeReader;
+  /** The record of where its refs went, on a live load; null on a replay. */
+  readonly file: ReadFile | null;
+}
+
+/** Reads the file a layer's `template:` ref names. */
+export interface ChainReader {
+  /** Read the file `ref` names, from layer `from`'s folder; `fail` makes an error at the ref. */
+  template(from: Layer, ref: TemplateRef, fail: (message: string) => LoadError): Promise<Layer>;
 }
 
 /** The keys a filling may hold. */
