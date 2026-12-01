@@ -13,8 +13,10 @@ import type { ComposedFlow } from "../src/compose/build/pipeline.ts";
 import { loadFlow } from "../src/compose/loader.ts";
 import { checkInputs, inputSchema } from "../src/flow_inputs.ts";
 import type { AgentNode } from "../src/nodes/agent/node.ts";
+import { VectorDBMemory } from "../src/memory/vectordb.ts";
 import { runFlow } from "../src/run.ts";
 import type { JsonObject } from "../src/typesys/json.ts";
+import { FileRef } from "../src/typesys/values.ts";
 import { FakeMemory } from "./helpers/memory_fakes.ts";
 import { NO_ENV } from "./helpers/run_state_fixtures.ts";
 
@@ -57,6 +59,8 @@ input:
   lessons: !FileMemory
   extra: !Optional(FileMemory)
   first: !Optional(Note)
+  found: !Optional(VectorDBMemory(Note))
+  loose: !Optional(VectorDBMemory)
 nodes:
   heard:
     kind: call
@@ -65,6 +69,19 @@ nodes:
       from: \${input.notes}
 output: \${heard.output.events}
 `;
+
+const FILES = `id: files
+name: files
+input:
+  doc: !file
+  maybe: !Optional(file)
+  docs: !list(file) []
+${BODY}`;
+
+/** A fake memory of the `VectorDBMemory` type, whose sessions a run would refuse: never open one. */
+class FakeVectors extends FakeMemory {
+  static override readonly contract = VectorDBMemory.contract;
+}
 
 /** A library of two defs, which a flow grants as tools. */
 writeFileSync(
@@ -124,18 +141,73 @@ test("inputSchema marks memory and inbox inputs, with an inbox's message type as
     type: "object",
   };
   expect(inputSchema(await loadFlow(BOUND))).toEqual({
-    $defs: { first: { ...note, title: "first" }, notes: { ...note, title: "notes" } },
+    $defs: {
+      first: { ...note, title: "first" },
+      found: { ...note, title: "found" },
+      notes: { ...note, title: "notes" },
+    },
     additionalProperties: false,
     properties: {
       q: { title: "Q", type: "string" },
       notes: { items: { $ref: "#/$defs/notes" }, "x-yian-kind": "inbox" },
-      lessons: { "x-yian-kind": "memory" },
-      extra: { "x-yian-kind": "memory" },
+      lessons: { "x-yian-kind": "memory", "x-yian-memory": "FileMemory" },
+      extra: { "x-yian-kind": "memory", "x-yian-memory": "FileMemory" },
       first: { anyOf: [{ $ref: "#/$defs/first" }, { type: "null" }] },
+      found: { items: { $ref: "#/$defs/found" }, "x-yian-kind": "memory", "x-yian-memory": "VectorDBMemory" },
+      loose: { "x-yian-kind": "memory", "x-yian-memory": "VectorDBMemory" },
     },
     required: ["q", "lessons"],
     type: "object",
   });
+  const scalar = await loadFlow(BOUND.replace("notes: !Inbox(Note)", "notes: !Inbox(str)"));
+  const notes = (inputSchema(scalar)["properties"] as JsonObject)["notes"];
+  expect(notes).toEqual({ items: { type: "string" }, "x-yian-kind": "inbox" });
+});
+
+test("inputSchema gives each file slot the file's JSON form, marked as a file", async () => {
+  const text = { anyOf: [{ type: "string" }, { type: "null" }] };
+  const file = {
+    additionalProperties: false,
+    properties: { uri: { type: "string" }, mime: text, name: text },
+    required: ["uri", "mime", "name"],
+    type: "object",
+    "x-yian-kind": "file",
+  };
+  expect(inputSchema(await loadFlow(FILES))).toEqual({
+    additionalProperties: false,
+    properties: {
+      doc: { ...file, title: "Doc" },
+      maybe: { anyOf: [file, { type: "null" }], title: "Maybe" },
+      docs: { default: [], items: file, title: "Docs", type: "array" },
+    },
+    required: ["doc"],
+    type: "object",
+  });
+});
+
+test("inputSchema's defaults are copies, and a default JSON can't write is left out", async () => {
+  const flow = await loadFlow(`id: d
+name: d
+typedefs:
+  Note: {text: str}
+input:
+  tags: !list(str) [a]
+  note: !Note {text: hi}
+  top: !float .inf
+  tops: !list(float) [1.5, -.inf]
+  n: !int 3
+${BODY}`);
+  const properties = inputSchema(flow)["properties"] as Record<string, JsonObject>;
+  (properties["tags"]!["default"] as string[]).push("b");
+  (properties["note"]!["default"] as Record<string, string>)["text"] = "changed";
+  expect(inputSchema(flow)["properties"]).toMatchObject({
+    tags: { default: ["a"] },
+    note: { default: { text: "hi" } },
+  });
+  expect(await checkInputs(flow, {})).toMatchObject({ ok: true, inputs: { tags: ["a"], note: { text: "hi" } } });
+  expect(properties["top"]).toEqual({ title: "Top", type: "number" });
+  expect(properties["tops"]).toEqual({ items: { type: "number" }, title: "Tops", type: "array" });
+  expect(properties["n"]).toEqual({ default: 3n, title: "N", type: "integer" });
 });
 
 test("inputSchema agrees with the schema a flow granted as a tool gives the model", async () => {
@@ -163,10 +235,10 @@ output: \${helper.output}
 });
 
 test("inputSchema refuses an input with no JSON Schema, a library and a value that isn't a flow", async () => {
-  const file = await loadFlow(`id: f\nname: f\ninput:\n  doc: !file\n  n: !int\n${BODY}`);
-  expect(() => inputSchema(file)).toThrow(RangeError);
-  expect(() => inputSchema(file)).toThrow(
-    "input 'doc' has no JSON Schema: type_to_schema: no structured mapping for segment type file",
+  const none = await loadFlow(`id: f\nname: f\ninput:\n  x: !None\n  n: !int\n${BODY}`);
+  expect(() => inputSchema(none)).toThrow(RangeError);
+  expect(() => inputSchema(none)).toThrow(
+    "input 'x' has no JSON Schema: type_to_schema: no structured mapping for segment type None",
   );
   const lib = await loadLib();
   expect(() => inputSchema(lib)).toThrow(RangeError);
@@ -224,6 +296,56 @@ test("checkInputs keeps a memory's instance as given and opens nothing; an inbox
   expect(await checkInputs(flow, { q: "hi" })).toEqual({
     ok: false,
     errors: [{ input: "lessons", message: "required input 'lessons' is unbound" }],
+  });
+});
+
+test("checkInputs reads a record's keys in the order the run does", async () => {
+  const flow = await loadFlow(`id: order
+name: order
+input:
+  obj: !object
+  n: !Optional(int)
+asserts:
+  - startswith(str(obj), '{"a"')
+${BODY}`);
+  const check = await checkInputs(flow, { obj: { b: 1, a: 2 } });
+  expect(check).toEqual({ ok: true, inputs: { obj: { a: 2n, b: 1n } } });
+  expect(check.ok && Object.keys(check.inputs["obj"] as object)).toEqual(["a", "b"]);
+  expect(await checkInputs(flow, { obj: { b: 1 }, n: { z: 1, a: 2 } })).toEqual({
+    ok: false,
+    errors: [{ input: "n", message: 'input \'n\': {"a":2,"z":1} does not match declared type int' }],
+  });
+});
+
+test("checkInputs checks a memory's instance as the run does before it opens it", async () => {
+  const flow = await loadFlow(BOUND);
+  expect(await checkInputs(flow, { q: "hi", lessons: new FakeVectors() })).toEqual({
+    ok: false,
+    errors: [{ input: "lessons", message: "`lessons` is `FileMemory`, but its instance is `VectorDBMemory`" }],
+  });
+  const vectors = new FakeVectors();
+  expect(await checkInputs(flow, { q: "hi", lessons: new FakeMemory(), found: vectors, loose: vectors })).toEqual({
+    ok: false,
+    errors: [
+      {
+        input: "loose",
+        message: "memory inputs `found` and `loose` share one instance but declare different item types",
+      },
+    ],
+  });
+  expect(vectors.opens).toBe(0);
+});
+
+test("checkInputs names an inbox or a memory given as a property that isn't enumerable", async () => {
+  const flow = await loadFlow(BOUND);
+  const inputs = { q: "hi", lessons: new FakeMemory() };
+  expect(await checkInputs(flow, Object.defineProperty({ ...inputs }, "notes", { value: [] }))).toEqual({
+    ok: false,
+    errors: [{ input: "notes", message: "inbox `notes` receives events through send(); it takes no run input" }],
+  });
+  expect(await checkInputs(flow, Object.defineProperty({ q: "hi" }, "lessons", { value: "notes.md" }))).toEqual({
+    ok: false,
+    errors: [{ input: "lessons", message: "memory `lessons` is bound to a MemoryBase instance, not a value" }],
   });
 });
 
@@ -312,6 +434,43 @@ const CASES: Case[] = [
       () => ({ q: 1, lessons: new FakeMemory() }),
       () => ({ q: "hi" }),
       () => ({ lessons: new FakeMemory() }),
+      () => ({ q: "hi", lessons: new FakeVectors() }),
+      () => {
+        const vectors = new FakeVectors();
+        return { q: "hi", lessons: new FakeMemory(), found: vectors, loose: vectors };
+      },
+      () => Object.defineProperty({ q: "hi", lessons: new FakeMemory() }, "notes", { value: [] }),
+      () => Object.defineProperty({ q: "hi" }, "lessons", { value: "notes.md" }),
+      () => Object.defineProperty({ q: "hi" }, "lessons", { value: new FakeMemory() }),
+    ],
+  },
+  {
+    flow: `id: order
+name: order
+input:
+  obj: !object
+  n: !Optional(int)
+asserts:
+  - startswith(str(obj), '{"b"')
+${BODY}`,
+    candidates: [
+      () => ({ obj: { b: 1, a: 2 } }),
+      () => ({ obj: { b: 1 } }),
+      () => ({ obj: { b: 1 }, n: { z: 1, a: 2 } }),
+    ],
+  },
+  {
+    flow: FILES,
+    candidates: [
+      () => ({ doc: { uri: "file:///a.txt", mime: null, name: null } }),
+      () => ({ doc: new FileRef({ uri: "file:///a.txt" }), maybe: null }),
+      () => ({
+        doc: { name: null, uri: "file:///a.txt", mime: "text/plain" },
+        docs: [{ uri: "u", mime: null, name: "n" }],
+      }),
+      () => ({ doc: { uri: "file:///a.txt", mime: null } }),
+      () => ({ doc: "file:///a.txt" }),
+      () => ({ maybe: null }),
     ],
   },
 ];

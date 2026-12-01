@@ -166,20 +166,35 @@ if (check.ok) await runFlow(flow, check.inputs, { tools: { quote } });
 else for (const { input, message } of check.errors) console.log(input ?? "asserts", message);
 ```
 
-`inputSchema(flow)` is a closed object with one property per input, in order. Each is the schema a
-model sees when an agent grants the flow as a tool, with the input's `default` when it has one;
-`required` lists the inputs that are neither Optional nor defaulted. A memory input is
-`{"x-yian-kind": "memory"}`, and an inbox input is `{"x-yian-kind": "inbox", "items": ...}` with
-its message type's schema. Your program binds both, so leave them out of a model's schema. An
-input whose type holds a `file` has no schema: `inputSchema` throws a `RangeError` naming it.
+`inputSchema(flow)` is a closed object with one property per input, in order:
+
+- Each is the schema a model sees when an agent grants the flow as a tool, with a copy of the
+  input's `default` when it has one (one holding an infinity is left out).
+- `required` lists the inputs that are neither Optional nor defaulted.
+- Each `file`, at any depth, is a file's JSON form, `{uri, mime, name}` with every key present,
+  marked `"x-yian-kind": "file"`.
+- A memory input is `{"x-yian-kind": "memory", "x-yian-memory": ...}` with its type, such as
+  `FileMemory`, and its item type's schema as `items` for a `VectorDBMemory(T)`.
+- An inbox input is `{"x-yian-kind": "inbox", "items": ...}` with its message type's schema, and is
+  never in `required`.
+
+Your program binds memories and inboxes, so drop them from a model's schema, from `properties` and
+`required` both. Ints in the schema are `bigint`s, so write it with `logJson` from
+`@ngocbh/yian/run`, not `JSON.stringify`.
 
 `checkInputs(flow, inputs, { env })` checks the object you would pass `runFlow`, memory instances
-included, as `runFlow` checks it, with no log and no run: unknown names, an inbox or a memory given
-a value, text that doesn't convert, required inputs, values and defaults that don't fit their
-types, and the flow's `asserts:` on its inputs. It resolves to `{ok: true, inputs}`, the inputs as
-the flow reads them (converted, with defaults filled), or to `{ok: false, errors}`, each
-`{input, message}` in the words `runFlow` refuses or fails with; `input` is `null` for an assert.
-It opens no memory: `runFlow` checks an instance when it opens it.
+included, as `runFlow` checks it, with no log and no run:
+
+- unknown names, and an inbox or a memory given a value;
+- text that doesn't convert;
+- each memory instance's type, and one item type for an instance bound to several inputs;
+- required inputs, and values and defaults that don't fit their types;
+- the flow's `asserts:` on its inputs.
+
+It resolves to `{ok: true, inputs}`, the inputs as the flow reads them (converted, with defaults
+filled), or to `{ok: false, errors}`. Each error is `{input, message}` in the words `runFlow`
+refuses or fails with; `input` is `null` for an assert. It opens nothing, so `runFlow` can still
+refuse two memory instances with one identity, and an `llm_config` value that reads an input.
 
 ## Keep runs on disk
 
