@@ -70,6 +70,7 @@ export {
   type AgentToolResult,
   type AskQuestion,
   type BackgroundCallInfo,
+  backgroundCalls,
   type BackgroundRunOptions,
   type BeforeToolCall,
   boundaryInputs,

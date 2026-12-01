@@ -3483,6 +3483,23 @@ export function inspectRun(
   };
 }
 
+/**
+ * List the background calls of the run at `log` a host must still mind, in yield order: those open,
+ * those that owe a note, and those whose end a hold held or a host took (`BackgroundCallInfo.state`
+ * `open`, `owed`, `held` or `withdrawn`), each `live` when a process holds its owner's lease. Reads
+ * the log without its lock and writes nothing. A call still open when the records end the run
+ * reads as its end cancelled it, and isn't listed; as `inspectRun` without a flow, a run whose END
+ * succeeded while a node was still ready reads as ended.
+ *
+ * @param options.maxLineBytes The most bytes a line may hold, as `iterRunRecords` takes it.
+ * @throws Error (code `ENOENT`) when `log` doesn't exist, and `iterRunRecords`' errors.
+ */
+export function backgroundCalls(log: string, options: { maxLineBytes?: number | null } = {}): readonly BackgroundCallInfo[] {
+  const scan = emptyRunScan();
+  for (const envelope of streamedEnvelopes(log, options.maxLineBytes ?? null)) foldRunScan(scan, envelope);
+  return callInfos(backgroundOf(scan), realpathSync(resolve(log))).filter((call) => call.state !== "settled");
+}
+
 /** The inboxes of `waits` that are closed, by name. */
 function closedInboxes(waits: WaitsState): string[] {
   return [...waits.inboxes].flatMap(([name, inbox]) => (inbox.closed ? [name] : [])).sort(compareCodeUnits);

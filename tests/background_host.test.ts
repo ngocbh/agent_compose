@@ -6,7 +6,7 @@
  */
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -19,6 +19,7 @@ import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
 import {
   advance,
+  backgroundCalls,
   cancel,
   cancelBackground,
   close,
@@ -1068,6 +1069,7 @@ test("a host withdraw that takes a call's end note leaves it withdrawn, and yian
   const taken = await withdraw(log, "m", { env }); // no by: every unread send
   expect(taken.map((event) => [event.seq, event.by])).toEqual([[endSeq, { kind: "tool", name: "build", run: expect.any(String), node: "loop#0/chat" }]]);
   expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", owed: [] });
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state])).toEqual([[H, "withdrawn"]]);
   expect(notes.at(-1)).toEqual({ log, handle: H, kind: "taken", quiet: false, seq: endSeq, outcome: "done" });
   // A hold has nothing left to withhold, and its release nothing to send.
   const records = readRunLog(log).length;
@@ -1592,4 +1594,20 @@ test("a cancelled run lists the background calls its end cancelled; a waiting ru
   await cancel(log, { env });
   const result = await advance(drive);
   expect([result.status, result.background.map((call) => [call.handle, call.outcome, call.live])]).toEqual(["cancelled", [[H, "cancelled", false]]]);
+});
+
+test("backgroundCalls lists open, owed, held and withdrawn calls, and whether each owner is alive", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const [H1, H2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  const hold = await holdNotes(log);
+  build.finish("built"); // the first call ends while held: it settles held, its end owed
+  await until(() => settled(log, H1));
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state, call.live])).toEqual([[H1, "owed", true], [H2, "open", true]]);
+  await hold.release();
+  await until(() => backgroundCalls(log)[0]!.state === "held"); // its held end went after all
+  await disposeBackground(log);
+  expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["held", false], ["open", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // nothing left behind
 });
