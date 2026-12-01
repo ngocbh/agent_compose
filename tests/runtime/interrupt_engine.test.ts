@@ -55,6 +55,11 @@ class InterruptProbe extends Node {
     this.#gate.resolve();
   }
 
+  /** Its wiring binds `inbox`, whether or not it opens it. */
+  override boundSteerInbox(): string {
+    return this.inbox;
+  }
+
   override async forward(_inputs: Record<string, unknown>, caps: NodeCaps): Promise<NodeResult> {
     if (this.open) this.opened = caps.openSteerInbox!(this.inbox);
     this.#started.resolve();
@@ -391,7 +396,7 @@ test("no append during a stop drain; the rerun gets the Stop", async () => {
   expect(state.pool.store.get("p")!.toObject()).toBe(true);
 });
 
-test("of two readers opening in one tick, the first uses the Stop up and the second runs (pooled)", async () => {
+test("of two readers opening in one tick, the first's applied record names both, so each is stopped (pooled)", async () => {
   const p = new GatedProbe("p");
   const q = new GatedProbe("q");
   const engine = inboxEngine(
@@ -411,9 +416,9 @@ test("of two readers opening in one tick, the first uses the Stop up and the sec
   await Promise.all([p.started, q.started]);
   expect(stopsOf(engine)).toEqual([
     ["m", []],
-    ["m", ["p"]],
+    ["m", ["p", "q"]],
   ]);
-  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, false]);
+  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
   p.release();
   q.release();
   await running;
@@ -489,6 +494,39 @@ test("a crash before the applied record: the resumed reader opens and gets it", 
   // The start the crash cut began after the Stop, so it could start nothing before taking it.
   expect(probe.opened!.interruptedSince()).toBe(hostStop(engine));
   probe.release();
+  await running;
+});
+
+test("two readers a crash left in flight, then an offline Stop: the first to reopen names both, and the other counts only its later start", async () => {
+  const [p, q] = [new InterruptProbe("p"), new InterruptProbe("q")];
+  const engine = inboxEngine(
+    inboxFlow(["m"], [p, q], [
+      [START_ID, "p"],
+      [START_ID, "q"],
+      ["p", END_ID],
+      ["q", END_ID],
+    ]),
+    { numWorkers: 2 },
+  );
+  const { log, state } = engine;
+  commitPrepared(log, state, prepareNodeStarted(state, START_ID));
+  succeed(log, state, START_ID, { m: new InboxRef("m") });
+  for (const node of ["p", "q"]) commitPrepared(log, state, prepareNodeStarted(state, node));
+  // Down: the host's Stop names neither, then the resume queues both to run again.
+  commitPrepared(log, state, prepareInterrupt(state, "m")!);
+  commitPrepared(log, state, prepareRunResumed(state, { numWorkers: 2 }));
+  const running = engine.run();
+  await Promise.all([p.started, q.started]);
+  expect(stopsOf(engine)).toEqual([
+    ["m", []],
+    ["m", ["p", "q"]],
+  ]);
+  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  // q's start before the crash never took the Stop; its start after the applied record did.
+  const applied = q.opened!.interruptedBy()!;
+  expect([p.opened!.interruptedSince(), q.opened!.interruptedSince()]).toEqual([hostStop(engine), applied]);
+  p.release();
+  q.release();
   await running;
 });
 

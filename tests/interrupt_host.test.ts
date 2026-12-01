@@ -1099,6 +1099,49 @@ test("seen still cuts the reply the person was watching when a take on another b
   expect(stepKinds(log, "replyA").at(-1)).toBe("interrupted");
 });
 
+/** Agents `p` and `q`, side by side, both reading steer inbox `m`, each calling `slow` first. */
+const TWO_READERS = `
+id: two_readers
+name: two_readers
+llm_config: {provider: openai, model: test-model}
+input:
+  m: !Inbox(str)
+nodes:
+  p:
+    kind: agent
+    prompt: p
+    tools: [slow]
+    steer_inbox: \${input.m}
+    output: !Optional(str)
+  q:
+    kind: agent
+    prompt: q
+    tools: [slow]
+    steer_inbox: \${input.m}
+    output: !Optional(str)
+output: '\${(p.output :- "-") + "/" + (q.output :- "-")}'
+`;
+
+test("an offline Stop of a crashed run stops both its readers in flight: the first to reopen names the other too", async () => {
+  const slow = tool({ name: "slow", description: "Slow.", parameters: { type: "object", properties: {} }, execute: () => "ok" });
+  const drive = (log: string, model: ScriptedModel) => ({ env, log, tools: { slow }, models: serving(model), runId: "r", numWorkers: 2 });
+  const script = () => new ScriptedModel([callReply(["slow", {}, "c1"]), callReply(["slow", {}, "c2"]), textReply("P"), textReply("Q")], CONFIG);
+  const flow = await loadFlow(TWO_READERS);
+  const whole = freshLog();
+  await runFlow(flow, {}, drive(whole, script()));
+  // Cut right after the second model call, each reader's first: both are in flight.
+  const calls = kinds(whole).flatMap((kind, index) => (kind === "model_call" ? [index] : []));
+  const log = freshLog();
+  await crashAfter(calls[1]! + 1, () => runFlow(flow, {}, drive(log, script())));
+  expect(stopsAt(log)).toEqual([]);
+  expect(await interrupt(log, "m", { env })).toMatchObject({ nodes: [] });
+  const model = new ScriptedModel([textReply("P2"), textReply("Q2")], CONFIG);
+  const done = await advance(drive(log, model));
+  expect([done.status, done.output], done.failure?.message).toEqual(["succeeded", "-/-"]);
+  expect(stopsAt(log).map((nodes) => [...nodes].sort())).toEqual([[], ["p", "q"]]);
+  expect(model.requests).toHaveLength(0);
+});
+
 test.each<[string, object, typeof TypeError | typeof RangeError, string]>([
   ["until", { until: "later" }, RangeError, 'until must be "turn" or "now"'],
   ["seen", { seen: "3" }, TypeError, "seen must be an integer"],

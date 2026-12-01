@@ -2960,9 +2960,10 @@ export interface InterruptOptions extends DeliveryOptions {
  * records `interrupted {inbox, nodes}`, and `nodes` may be empty: then the Stop is remembered
  * until a reader opens `inbox`, the next pickup from any inbox (a take waits, a waiting take is
  * answered or times out, an inline take commits, a withdraw reopens a take), or run end. The
- * first reader to open `inbox` meanwhile is stopped before its first model call, which uses the
- * Stop up, and only its own `interrupted` record (carrying the Stop's `options.by`) and
- * `CallClosed` events report it. With `options.until` `"now"` no Stop is remembered: only the
+ * first reader to open `inbox` meanwhile is stopped before its first model call, with every other
+ * agent then bound to `inbox` (in flight, or queued again by a resume), which uses the Stop up;
+ * only the run's own `interrupted` record (carrying the Stop's `options.by`) and `CallClosed`
+ * events report it. With `options.until` `"now"` no Stop is remembered: only the
  * agents reading `inbox` now are cut, and nothing is appended when none is. Delivered as `send`
  * is; offline only waiting agents are named, and under a remembered Stop a crashed run's agent
  * stops when it reopens. With `options.cancelBackground` it also cancels the inbox's background

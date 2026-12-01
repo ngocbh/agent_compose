@@ -360,8 +360,10 @@ function interruptedSince(state: RunState, nodeId: string): number | null {
   if (by === undefined || stop === undefined) return by ?? null;
   // The evaluation the Stop was applied in took it as it opened the inbox, before it could start a
   // call, so it counts as one that began with the interrupt even when it began before the Stop.
-  const began = [...(state.nodeStartSeqs.get(nodeId) ?? []), ...(state.nodeWakeSeqs.get(nodeId) ?? [])].filter((seq) => seq < by);
-  return Math.min(stop, Math.max(...began) - 1);
+  const began = Math.max(...[...(state.nodeStartSeqs.get(nodeId) ?? []), ...(state.nodeWakeSeqs.get(nodeId) ?? [])].filter((seq) => seq < by));
+  // An evaluation a resume ended before the record (a node it queued to run again) never took it.
+  if (state.resumeSequences.some((seq) => began < seq && seq < by)) return by;
+  return Math.min(stop, began - 1);
 }
 
 /** The node's calls as its evaluation sees them, each answer a copy the state doesn't hold. */

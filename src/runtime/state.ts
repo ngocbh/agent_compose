@@ -370,6 +370,8 @@ export class RunState {
   crashedAttempts = new Map<string, number>();
   /** The sequence of the last `RunStopped` since the last `RunResumed`, or `null` when none. */
   lastStopSequence: number | null = null;
+  /** The sequence of each `RunResumed`, in log order. */
+  readonly resumeSequences: number[] = [];
   /** The derived terminal result, or `null` while the run is live. */
   result: RunSucceeded | RunFailed | RunCancelled | null = null;
   /** The inbox and call fold: the waiting set, registered calls, inboxes and records-only status facts. */
@@ -1857,9 +1859,10 @@ function interruptNames(
 
 /**
  * Prepare the remembered Stop on `inbox` for `nodeId`, which has just opened it as its steer
- * inbox: an `interrupted` record naming it and each waiting reader without a pending interrupt,
- * carrying the Stop's `by`. The caller checks that a Stop stands and that the node holds and has
- * honored none.
+ * inbox: an `interrupted` record naming it, each waiting reader, then each other in-flight node
+ * whose wiring binds `inbox` as its steer inbox, opened yet or not, in start order, leaving out
+ * those that hold or have honored an interrupt; it carries the Stop's `by`. The caller checks that
+ * a Stop stands and that the node holds and has honored none.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1876,9 +1879,25 @@ export function prepareAppliedStop(state: RunState, inbox: string, nodeId: strin
   if (typeof nodeId !== "string") throw new YianTypeError("nodeId must be a string");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
-  const waiting = waitingReaders(state, inbox).filter((id) => id !== nodeId && !state.waits.interrupts.has(id));
-  const by = state.waits.stops.get(inbox)?.by ?? null;
-  return prepareRecord(state, new InterruptedRecord(inbox, [nodeId, ...waiting], { by }));
+  const w = state.waits;
+  const free = (id: string) => id !== nodeId && !w.interrupts.has(id) && !w._honored.has(id);
+  const waiting = waitingReaders(state, inbox).filter(free);
+  // The first cut is the turn's: it reaches the readers about to open the inbox too, whatever the timing.
+  const firstStart = (id: string) => state.nodeStartSeqs.get(id)?.[0] ?? Infinity;
+  const bound = [...state.inFlight, ...state.ready.filter((id) => retried(state, id))]
+    .filter((id) => free(id) && !w.waiting.has(id) && boundSteerInbox(state, id) === inbox)
+    .sort((a, b) => firstStart(a) - firstStart(b));
+  const by = w.stops.get(inbox)?.by ?? null;
+  return prepareRecord(state, new InterruptedRecord(inbox, [nodeId, ...waiting, ...bound], { by }));
+}
+
+/** The inbox `nodeId`'s wiring binds as its steer inbox in the pool now (`Node.boundSteerInbox`); `null` for none. */
+function boundSteerInbox(state: RunState, nodeId: string): string | null {
+  const node = state.flow.nodes.get(nodeId);
+  if (node?.readsSteerInbox !== true) return null;
+  const override = state.wiringOverrides.get(nodeId);
+  const wiring = override === undefined ? (state.flow.wiring.get(nodeId) ?? new Map<string, unknown>()) : new Map(Object.entries(override));
+  return node.boundSteerInbox(wiring, state.pool);
 }
 
 /** The waiting nodes whose `node_waiting` named `inbox` as their steer inbox, in waiting order. */
@@ -3737,6 +3756,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
       for (const nodeId of state.inFlight) state.touched.add(nodeId);
       addCrashedAttempts(state.crashedAttempts, state.acceptedStarts, state.lastStopSequence);
       state.lastStopSequence = null;
+      state.resumeSequences.push(prepared.expectedSequence);
       // Steps and start counts outlive the segment: a retried node reads them back. One `unshift`
       // per id, last first, puts the retries ahead in order without spreading a wide list.
       for (let index = delta.retryNodeIds.length - 1; index >= 0; index--) {
@@ -4135,6 +4155,7 @@ function hasReducerContainers(state: RunState): boolean {
     isExactly(state.touched, Set) &&
     isExactly(state.producers, Map) &&
     isExactly(state.crashedAttempts, Map) &&
+    Array.isArray(state.resumeSequences) &&
     isExactly(state.depth, Map) &&
     isExactly(state.growthOwner, Map) &&
     isExactly(state.deferredPrune, Set) &&
@@ -4586,10 +4607,12 @@ function validateInterrupted(state: RunState, record: InterruptedRecord): void {
       if (waiting.steerInbox !== inbox) {
         throw new YianRangeError(`Interrupted node ${reprText(nodeId)} waits without reading steer inbox ${reprText(inbox)}`);
       }
-    } else if (!state.inFlight.has(nodeId)) {
+    } else if (!state.inFlight.has(nodeId) && !retried(state, nodeId)) {
       throw new YianRangeError(`Interrupted node ${reprText(nodeId)} is neither in flight nor waiting`);
     } else if (!node.readsSteerInbox) {
       throw new YianRangeError(`Interrupted node ${reprText(nodeId)} reads no steer inbox`);
+    } else if (stop !== undefined && boundSteerInbox(state, nodeId) !== inbox) {
+      throw new YianRangeError(`Interrupted node ${reprText(nodeId)}, in flight while a Stop stands on ${reprText(inbox)}, isn't bound to read it`);
     }
     if (w.interrupts.has(nodeId)) throw new YianRangeError(`Interrupted node ${reprText(nodeId)} already holds a pending interrupt`);
   }
@@ -7206,6 +7229,7 @@ function requirePristine(state: RunState): void {
     state.inputsCommitted === false &&
     state.crashedAttempts.size === 0 &&
     state.lastStopSequence === null &&
+    state.resumeSequences.length === 0 &&
     state.gated === false &&
     state.result === null &&
     state.terminalUnreachableFailure === null &&

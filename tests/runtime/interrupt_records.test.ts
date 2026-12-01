@@ -394,6 +394,21 @@ test("prepareAppliedStop names the opener and each waiting reader without an int
   expect(state.waits.calls.get(agentCall("w", 1, 0))).toMatchObject({ state: "closed", closedReason: "interrupted" });
 });
 
+test("prepareAppliedStop also names each other reader in flight its wiring binds to the inbox, opened or not, in start order", () => {
+  const run = readersFlow();
+  interruptNow(run, []);
+  // a, w (both bound to msgs) and w2 (bound to other) start; none has opened its inbox.
+  startUpTo(run, "w2");
+  const prepared = prepareAppliedStop(run.state, "msgs", "w");
+  expect([...(prepared.record as InterruptedRecord).nodes]).toEqual(["w", "a"]);
+  // Replayed, an applied record may name only in-flight readers bound to its inbox.
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["w", "w2"]))).toThrow(
+    "Interrupted node 'w2', in flight while a Stop stands on 'msgs', isn't bound to read it",
+  );
+  commitPrepared(run.log, run.state, prepared);
+  expect([...run.state.waits.interrupts.keys()]).toEqual(["w", "a"]);
+});
+
 test("an applied Stop carries the standing Stop's by; a replayed one carrying another is refused", () => {
   const run = readersFlow();
   const { log, state } = run;

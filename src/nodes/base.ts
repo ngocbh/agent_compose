@@ -1609,6 +1609,15 @@ export abstract class Node {
   }
 
   /**
+   * Return the inbox this node opens as its steer inbox, as `nodeWiring` binds it in `pool`, whether
+   * or not it has opened it; `null` when it reads none, or the binding doesn't resolve to an inbox.
+   * The base reads none.
+   */
+  boundSteerInbox(nodeWiring: ReadonlyMap<string, unknown>, pool: VariablePool): string | null {
+    return null;
+  }
+
+  /**
    * Return the reserved author-wiring key names this node owns beyond its declared `params`: the
    * keys the wiring parity check allows. They are the static names of the keys `bindReserved`
    * resolves (WAIT: `until`; MAP: `over`), read at load time. The base reserves none.
