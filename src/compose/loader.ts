@@ -968,6 +968,16 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
     };
   }
   const { document, base, chain } = await parseFlowText(root, reader, ctx.memoryTools.keys());
+  // A resolver replaces the search path, so the flow template's own `system.paths` would be ignored.
+  const top = document.root._valueView();
+  const system = isRecord(top) && isRecord(top["system"]) ? top["system"] : null;
+  if (childResolver !== null && base !== root && system !== null && Object.hasOwn(system, "paths")) {
+    throw LoadDiagnostics.fromDocument(document).error(
+      "a flow template's `system.paths` isn't searched under a host's child resolver; " +
+        "write its uses: refs relative to the flow template",
+      { range: document.root.child("system").rangeOf("paths") },
+    );
+  }
   const hosted = new Map<string, unknown>();
   const resolver: ChildResolver | null =
     childResolver === null

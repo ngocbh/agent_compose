@@ -11,6 +11,7 @@ import { join, relative } from "node:path";
 
 import { flowFingerprint } from "../../src/compile/manifest.ts";
 import { type ChildResolver, loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
+import { loadErrorAsync } from "../helpers/declarations.ts";
 import { writeTree } from "../helpers/fillings_example.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 
@@ -66,4 +67,13 @@ test("a host child is recorded under the flow template that named it, and a resu
   // The resume has no resolver: it reads the child from the flow template's own refs.
   const again = await loadFlowSource(source, { env: NO_ENV });
   expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+});
+
+test("a flow template's system.paths is refused under a host resolver, at system.paths", async () => {
+  write({ "t/base.yaml": `system:\n  paths: [lib]\n${BASE}`, "f/.keep": "" });
+  const error = await loadErrorAsync(loadRun(async () => { throw new Error("unused"); }));
+  expect(error.message).toBe(
+    "a flow template's `system.paths` isn't searched under a host's child resolver; write its uses: refs relative to the flow template",
+  );
+  expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["../t/base.yaml", 2]);
 });
