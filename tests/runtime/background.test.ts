@@ -29,6 +29,7 @@ import {
   decodeRecord,
   encodeRecord,
   InterruptedRecord,
+  NodeRoutedRecord,
   NodeStepRecord,
   NodeSucceededRecord,
   PoolCommitRecord,
@@ -120,13 +121,16 @@ test("the map's JSON form is checked field by field", () => {
   applyBackgroundRecord(b, { seq: 9, record: yieldRecord("chat") });
   const json = JSON.parse(JSON.stringify(b)) as { calls: [string, Record<string, unknown>][] };
   const [[, call]] = json.calls as [[string, Record<string, unknown>]];
-  const damaged = (change: Record<string, unknown>, handle = H) => ({ calls: [[handle, { ...call, ...change }]], interruptCancels: [], nodeCancels: [] });
+  const damaged = (change: Record<string, unknown>, handle = H) => ({ calls: [[handle, { ...call, ...change }]], interruptCancels: [], nodeCancels: [], interrupted: [] });
   expect(() => BackgroundState.fromJSON(damaged({}, "other"))).toThrow("background JSON calls 'other' holds handle");
   expect(() => BackgroundState.fromJSON(damaged({ moved: "later" }))).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(damaged({ yieldSeq: 1.5 }))).toThrow(RangeError);
   expect(() => BackgroundState.fromJSON(damaged({ outcome: "done" }))).toThrow("an open call has no outcome");
-  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [], more: [] })).toThrow(RangeError);
-  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [] })).toThrow(RangeError);
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [], interrupted: [], more: [] })).toThrow(RangeError);
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [] })).toThrow(RangeError);
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [], interrupted: [["chat", 1]] })).toThrow(
+    "must be [node, inbox] pairs",
+  );
   expect(() => BackgroundState.fromJSON(null)).toThrow(RangeError);
 });
 
@@ -368,7 +372,7 @@ test("background_cancelled settles each call it names in one record; an interrup
   applyBackgroundRecord(b, { seq: 16, record: new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "interrupt" }) });
   expect([cancelledSince(b, "m", "chat", 15), cancelledSince(b, "m", "chat", 16), cancelledSince(b, "n", "chat", 0)]).toEqual([true, false, false]);
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
-  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [["m", "x"]], nodeCancels: [] })).toThrow("must be [inbox, seq] pairs");
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [["m", "x"]], nodeCancels: [], interrupted: [] })).toThrow("must be [inbox, seq] pairs");
 });
 
 test("an interrupt record can cancel its inbox's background calls, and a false one is written as before", () => {
@@ -390,9 +394,24 @@ test("an interrupt record can cancel its inbox's background calls, and a false o
   // Only the moves of the agents it names are cancelled at their yield, until each settles.
   expect([cancelledSince(b, "m", "chat", 19), cancelledSince(b, "m", "other", 0), cancelledSince(b, "n", "other", 0)]).toEqual([true, false, false]);
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
-  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [["chat", "x"]] })).toThrow("must be [node, seq] pairs");
+  expect(() => BackgroundState.fromJSON({ calls: [], interruptCancels: [], nodeCancels: [["chat", "x"]], interrupted: [] })).toThrow("must be [node, seq] pairs");
   applyBackgroundRecord(b, { seq: 21, record: new NodeSucceededRecord("chat", 1) });
   expect(cancelledSince(b, "m", "chat", 19)).toBe(false);
+  // It also reaches an agent an earlier interrupt of the inbox named, still stopping; a route or a
+  // failure of its flow call's scope settles one.
+  const later = mapWithOpen(H);
+  for (const [seq, record] of [
+    [10, new InterruptedRecord("m", ["a", "s/x"])],
+    [11, new InterruptedRecord("n", ["c"])],
+    [12, new NodeRoutedRecord("a", "next")],
+    [20, new InterruptedRecord("m", ["b"], { cancelBackground: true })],
+  ] as const) {
+    applyBackgroundRecord(later, { seq, record });
+  }
+  expect([["b", 19], ["s/x", 19], ["a", 9], ["c", 9]].map(([node, at]) => cancelledSince(later, "m", node as string, at as number))).toEqual([
+    true, true, false, false,
+  ]);
+  expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(later)))).toEqual(later);
   // Naming no agent, it reaches the moves of its inbox's readers.
   const empty = mapWithOpen(H);
   applyBackgroundRecord(empty, { seq: 20, record: new InterruptedRecord("m", [], { cancelBackground: true }) });
@@ -419,8 +438,8 @@ test("a cancelled call keeps why it was cancelled: by whom, an interrupt, or the
   const open = mapWithOpen(H);
   expect(open.calls.get(H)!.why).toBeNull();
   const [[, call]] = (JSON.parse(JSON.stringify(open)) as { calls: [string, Record<string, unknown>][] }).calls as [[string, Record<string, unknown>]];
-  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "host" }]], interruptCancels: [], nodeCancels: [] })).toThrow("only a cancelled call has a why");
-  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "later" }]], interruptCancels: [], nodeCancels: [] })).toThrow(RangeError);
+  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "host" }]], interruptCancels: [], nodeCancels: [], interrupted: [] })).toThrow("only a cancelled call has a why");
+  expect(() => BackgroundState.fromJSON({ calls: [[H, { ...call, why: "later" }]], interruptCancels: [], nodeCancels: [], interrupted: [] })).toThrow(RangeError);
 });
 
 test("a cancel delivery names open calls of its inbox, leaves settled ones out, and a replay refuses one that names a settled call", () => {

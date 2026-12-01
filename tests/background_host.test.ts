@@ -499,6 +499,50 @@ test("a press that cuts only the turn shown cancels at their yield the calls of 
   expect(yieldOf(stepsOf(log, "b"), "c2")).toMatchObject({ cancelled: false });
 });
 
+test("an unfenced press that cancels background calls cancels at its yield a call of the reader an earlier press cut too", async () => {
+  const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const buildA = slowTool({ wait: 0, onYield: () => holds[0]!.promise.then(() => ({})) }, {}, { name: "buildA" });
+  const buildB = slowTool({ wait: 0, onYield: () => holds[1]!.promise.then(() => ({})) }, {}, { name: "buildB" });
+  const model = new ScriptedModel([callReply(["buildA", {}, "c1"]), callReply(["buildB", {}, "c2"])], CONFIG);
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, log, tools: { buildA: buildA.tool, buildB: buildB.tool }, models: serving(model), numWorkers: 4 };
+  const running = runFlow(await loadFlow(OLD_AND_NEW), {}, opts);
+  await until(() => buildA.calls.length === 1); // a's call moves, its yield held
+  expect(await interrupt(log, "m", { env })).toMatchObject({ nodes: ["a"] });
+  await send(log, "q", userText("go"), { env });
+  await until(() => buildB.calls.length === 1);
+  const press = await interrupt(log, "m", { env, cancelBackground: true });
+  expect(readRunLog(log).find((e) => e.seq === press.seq)!.record).toMatchObject({ nodes: ["b"], cancelBackground: true });
+  for (const hold of holds) hold.resolve();
+  const done = await running;
+  expect([done.status, done.output]).toEqual(["succeeded", "-/-"]);
+  expect(yieldOf(stepsOf(log, "a"), "c1")).toMatchObject({ cancelled: true });
+  expect(yieldOf(stepsOf(log, "b"), "c2")).toMatchObject({ cancelled: true });
+});
+
+test("an offline press that cancels background calls of a crashed run cancels the call it resends at its yield", async () => {
+  const build = slowTool({ wait: 1 }, {}, { resumable: true });
+  const flow = await loadFlow(chatLoop({ times: 2 }));
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const opts = { env, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"])], CONFIG)) };
+  await runFlow(flow, {}, { ...opts, log });
+  await send(log, "m", userText("go"), { env });
+  // The process dies as the call would move: its yield never lands.
+  const cut = () => {
+    if (build.calls.length > 0) throw new Error("cut");
+  };
+  await withAppendHook(cut, () => expect(advance({ ...opts, log })).rejects.toThrow("cut"));
+  const press = await interrupt(log, "m", { env, cancelBackground: true });
+  expect(readRunLog(log).at(-1)!.record).toMatchObject({ nodes: ["loop#0/chat"], cancelBackground: true });
+  expect(press.cancelled).toEqual([]);
+  await advance({ ...opts, log, models: serving(new ScriptedModel([], CONFIG)) }); // the resume sends build again
+  expect(build.calls.at(-1)!.ctx.attempt).toBe(2);
+  expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ cancelled: true });
+  expect((build.calls.at(-1)!.ctx.signal.reason as BackgroundCancelled).why).toBe("interrupt");
+});
+
 /**
  * Advance the chat loop under a host stop: its reply moves `build` (wait 0), then the next one runs
  * `stall`, which ends only when its signal aborts; once `stall` has started, the stop aborts.
