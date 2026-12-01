@@ -47,6 +47,7 @@ import {
   holeName,
   holePlaceError,
   type HoleSite,
+  type ReadHoles,
   readHoles,
   type TextHole,
 } from "./holes.ts";
@@ -1058,6 +1059,27 @@ function build(
     return arcRopes.get(pairSequence)!;
   };
   /**
+   * Intern an `!include` or `!include(T)` value tagged `tag` whose path holds a hole: unread, and
+   * not listed in `includes`.
+   */
+  const internPathHole = (node: Scalar.Parsed, read: ReadHoles, tag: string, range: SourceRange): number => {
+    if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
+    const id = reserve(node, read.text);
+    definitions[id] = Object.freeze({
+      kind: "scalar",
+      value: read.text,
+      range,
+      raw: node.source,
+      constructedLineRanges: null,
+      style: STYLES[node.type!],
+      tag,
+      included: false,
+      verbatim: false,
+    });
+    holeDefs.set(id, { holes: read.holes, whole: read.whole, path: true });
+    return id;
+  };
+  /**
    * Intern an `!include` scalar: its path's text, or its path when `included` lacks it.
    *
    * @throws SourceSyntaxError at an `!include` on a list or mapping.
@@ -1071,7 +1093,9 @@ function build(
       );
     }
     // The path is the text as written: a plain `3` or `true` names a file too.
-    const path = node.source;
+    const read = readAt(node.source, range);
+    if (read.holes.length > 0) return internPathHole(node, read, INCLUDE_TAG, range);
+    const path = read.text;
     const text = included.get(path);
     if (text === undefined) includes.push(Object.freeze({ path, range, type: null }));
     // The text is a template, its line endings read as LF.
@@ -1106,7 +1130,9 @@ function build(
         at,
       );
     }
-    const path = node.source;
+    const read = readAt(node.source, range);
+    if (read.holes.length > 0) return internPathHole(node, read, `${INCLUDE_TAG}(${type})`, range);
+    const path = read.text;
     // Messages quote the `!include(T)` as written, never the file.
     const written = `!include(${type}) ${source.slice(node.range![0], node.range![1])}`;
     const textual = typed.textTypes.has(type);
@@ -1254,7 +1280,8 @@ function build(
     const known = ids.get(node);
     if (known !== undefined) return known;
     const shape = holeShape(source, node, mode);
-    if (shape !== null) return internHole(node, shape);
+    // An unquoted escape under `!include` is a mapping as written, which `!include` refuses below.
+    if (shape !== null && !(shape === "escape" && isIncludeTag(node.tag))) return internHole(node, shape);
     const span = spanOf(node);
     const range = toRange(starts, span.start, span.end);
     const at = pointRange(starts, span.start);

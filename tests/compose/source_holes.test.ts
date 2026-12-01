@@ -248,6 +248,7 @@ describe("pass 1, scalars", () => {
     ["a: &h {{x}}\n", "an anchor can't go on a hole"],
     ['a: !!str "{{x}}"\n', "a core tag (`!!str`) can't go on a hole"],
     ["a: !!str {{x}}\n", "a core tag (`!!str`) can't go on a hole"],
+    ["a: &h !include prompts/{{x}}.md\n", "an anchor can't go on a hole"],
   ])("%j is refused", (text, message) => {
     expect(refusal(text).message).toStartWith(message);
   });
@@ -309,4 +310,19 @@ describe("pass 1, places", () => {
     install({ ...BUILTIN, maxYamlNodes: 3 });
     expect(SourceDocument.parse("a: {{x}}\n", "t.yaml").holes).toHaveLength(1);
   });
+});
+
+test("!include on a hole, or a path holding one, makes a path hole the parse doesn't read", () => {
+  const document = SourceDocument.parse(
+    "a: !include {{p}}\nb: !include prompts/{{p}}.md\nc: !include(str) x.md\n",
+    "t.yaml",
+  );
+  expect(document.holes.map((h) => [h.name, h.kind, h.keyPath])).toEqual([
+    ["p", "path", ["a"]],
+    ["p", "path", ["b"]],
+  ]);
+  expect(document.includes.map((site) => site.path)).toEqual(["x.md"]);
+  // The escape is no hole: quoted it names the file `{{`; unquoted it is a mapping, which `!include` refuses.
+  expect(SourceDocument.parse(`a: !include '${HOLE_ESCAPE}'\n`, "t.yaml").includes.map((site) => site.path)).toEqual(["{{"]);
+  expect(refusal(`a: !include ${HOLE_ESCAPE}\n`).message).toStartWith("`!include` reads a file's text into a string");
 });
