@@ -13,6 +13,7 @@ import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
 import { ACME, EXAMPLE, KAI, TRIAGE, writeTree } from "../helpers/fillings_example.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 import type { AgentNode } from "../../src/nodes/agent/node.ts";
+import { runFlow } from "../../src/run.ts";
 
 let tmp: string;
 beforeEach(() => {
@@ -290,5 +291,52 @@ describe("identity", () => {
     write({ ...EXAMPLE, "acme/people/kai/sops/triage.yaml": `name: Kai triage\nversion: "2"\n${KAI}` });
     const kai = await load("acme/people/kai/sops/triage.yaml");
     expect([kai.name, kai.version]).toEqual(["Kai triage", "2"]);
+  });
+});
+
+describe("the flow template's folder", () => {
+  const BASE = 'id: base\nname: base\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h, input: {x: "{{x}}"}}\noutput: ${a.output}\n';
+  const HELPER = (word: string) => `id: helper\nname: helper\ninput:\n  x: !str\nnodes:\n  v: !str "${word} \${input.x}"\noutput: \${v.output}\n`;
+  const RUN = "id: run\ntemplate: ../t/base\nfill: {x: hi}\n";
+  const output = async (path: string) => (await runFlow(await load(path), {}, { env: NO_ENV, numWorkers: 0 })).output;
+
+  test("a uses: ref resolves beside the flow template, not beside the filling", async () => {
+    write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER("template"), "f/helper.yaml": HELPER("filling"), "f/run.yaml": RUN });
+    expect(await output("f/run.yaml")).toBe("template hi");
+  });
+
+  test("a helper only beside the filling is not found", async () => {
+    write({ "t/base.yaml": BASE, "f/helper.yaml": HELPER("filling"), "f/run.yaml": RUN });
+    expect((await loadErrorAsync(load("f/run.yaml"))).message).toContain("flow './helper' not found");
+  });
+
+  test("a CODE ref resolves from the flow template's folder", async () => {
+    const code = 'id: c\nname: c\nnodes:\n  a: {kind: code, code: ./x.ts:f, input: {s: "{{s}}"}, output: !str}\noutput: ${a.output}\n';
+    write({ "t/c.yaml": code, "t/x.ts": "export function f(inputs) { return inputs.s + '!'; }\n", "f/run.yaml": "id: run\ntemplate: ../t/c\nfill: {s: ok}\n" });
+    expect(await output("f/run.yaml")).toBe("ok!");
+  });
+
+  test("a uses: ref and a CODE ref a fill gives resolve beside the flow template, for fillings in any folder", async () => {
+    const PATHS =
+      'id: paths\nname: paths\nuses:\n  h: "{{helper}}"\nnodes:\n  a: {kind: call, call: h, input: {x: hi}}\n' +
+      '  c: {kind: code, code: "{{fn}}", input: {s: "${a.output}"}, output: !str}\noutput: ${c.output}\n';
+    const fills = 'fill: {helper: ./helper, fn: "./x.ts:f"}\n';
+    write({
+      "t/paths.yaml": PATHS,
+      "t/helper.yaml": HELPER("template"),
+      "t/x.ts": "export function f(inputs) { return inputs.s + '!'; }\n",
+      // Decoys beside one filling: a fill's path is typed into the flow template, so they are never read.
+      "f1/helper.yaml": HELPER("filling"),
+      "f1/x.ts": "export function f() { return 'filling'; }\n",
+      "f1/run.yaml": `id: run1\ntemplate: ../t/paths\n${fills}`,
+      "f2/deep/run.yaml": `id: run2\ntemplate: ../../t/paths\n${fills}`,
+    });
+    for (const path of ["f1/run.yaml", "f2/deep/run.yaml"]) expect(await output(path), path).toBe("template hi!");
+  });
+
+  test("the other search paths stay, after the flow template's folder", async () => {
+    write({ "t/base.yaml": BASE, "lib/helper.yaml": HELPER("lib"), "f/run.yaml": RUN });
+    const flow = await loadFlow(RUN, { searchPaths: [join(tmp, "f"), join(tmp, "lib")], sourceLabel: "run.yaml", env: NO_ENV });
+    expect((await runFlow(flow, {}, { env: NO_ENV, numWorkers: 0 })).output).toBe("lib hi");
   });
 });

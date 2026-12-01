@@ -972,7 +972,11 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
           return child;
         };
   const identity = chain === null ? null : chainIdentity(chain);
-  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, base.dir, base.file, identity);
+  // A flow template's refs resolve from its own folder, which replaces the root's (the first
+  // search path); the other entries stay.
+  const own = searchPaths === null || searchPaths.length === 0 || base === root;
+  const paths = own ? searchPaths : [base.dir, ...searchPaths.slice(1)];
+  const loaded = await loadFlowFile(document, resolver, paths, ctx, base.dir, base.file, identity);
   if (ctx.codeRoot !== null) {
     await checkHostedCode(hosted, document, ctx.codeRoot);
     checkHostedIncludes(hosted, ctx.codeRoot);
