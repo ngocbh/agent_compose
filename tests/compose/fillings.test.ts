@@ -267,6 +267,9 @@ describe("the root's folder", () => {
   test.each([
     ["neither option", {}],
     ["an empty search path", { searchPaths: [] }],
+    ["an empty baseDir", { baseDir: "" }],
+    ["an empty first search path", { searchPaths: [""] }],
+    ["an empty baseDir before a search path", { baseDir: "", searchPaths: ["elsewhere"] }],
   ])("a root filling with %s is refused at its template: value", async (_, options) => {
     const error = await loadErrorAsync(loadFlow(ACME, { sourceLabel: "triage.yaml", env: NO_ENV, ...options }));
     expect(error.message).toBe(NO_FOLDER);

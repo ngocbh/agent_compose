@@ -916,7 +916,7 @@ interface LoadOptions {
  *   path resolve against (default: the first search path, else the current directory), symlinks
  *   followed. A file read through the search path resolves its own against its own real directory.
  *   A root filling's `template:` resolves from it too, else from the first search path; with
- *   neither, the load refuses it (never the current directory).
+ *   neither (an empty one counts as none), the load refuses it, never reading the current directory.
  * @param options.codeRoot A directory every CODE reference's file must resolve inside (a relative
  *   one against the current directory); symlinks are resolved on both sides. A reference outside
  *   it is a `LoadError` at its `code:` value. The files read through the search path are checked
@@ -961,9 +961,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const key = join(ownDir, rootName(sourceLabel));
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
   const disk = diskChain(ctx, ownDir);
-  // With neither option, `ownDir` is the working folder, which never holds a root's flow template;
-  // a deeper filling's `template:` resolves from that filling's own folder.
-  const noFolder = baseDir === null && (searchPaths === null || searchPaths.length === 0);
+  // Without a folder (none given, or `""`), `ownDir` is the working folder, which never holds a
+  // root's flow template; a deeper filling's `template:` resolves from that filling's own folder.
+  const noFolder = (baseDir ?? searchPaths?.[0] ?? "") === "";
   const reader: ChainReader = {
     template: (from, ref, fail) =>
       noFolder && from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail),
