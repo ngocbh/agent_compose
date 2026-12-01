@@ -548,6 +548,7 @@ describe("the background capability", () => {
     const given: NodeBackground = {
       owner: () => "o1",
       calls: () => [],
+      result: () => null,
       openAt: () => [],
       labels: { people: ["the user"], reserved: {} },
       holdsMessages: () => true,

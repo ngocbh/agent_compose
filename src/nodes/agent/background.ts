@@ -84,7 +84,7 @@ export async function runBuiltin(ctx: AgentRunContext, name: string, args: Recor
   const calls = background === undefined || steerInbox === undefined ? [] : background.calls(steerInbox.inbox);
   const scheduler = ctx.scheduler ?? realScheduler;
   if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
-  if (name === BACKGROUND_WAIT) return await waitBuiltin(calls, args, scheduler, ports);
+  if (name === BACKGROUND_WAIT) return await waitBuiltin(background!, calls, args, scheduler, ports);
   return `${name} is not available yet`;
 }
 
@@ -99,14 +99,21 @@ function yours(calls: readonly BackgroundCallFacts[], handle: string): Backgroun
 const callsAre = (count: number) => `${count} background ${count === 1 ? "call is" : "calls are"}`;
 
 /**
- * What `background_wait` reads: it claims each call `args.handles` names (all the agent's open
- * calls by default) and returns at the first end, which it shows, at a steer, or after
- * `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default. An interrupt or a stop
- * rejects with its abort.
+ * What `background_wait` reads. For calls `args.handles` names that have ended, each one's whole
+ * result, from the log, at once. Else it claims each one this process runs (by default all the
+ * agent's open calls) and returns at the first end, which it shows, at a steer, or after
+ * `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default; with none to claim, it
+ * says where the others run. An interrupt or a stop rejects with its abort.
  *
  * @throws ReportedToolError for arguments it refuses, or a handle of none of the agent's calls.
  */
-async function waitBuiltin(calls: readonly BackgroundCallFacts[], args: Record<string, unknown>, scheduler: Scheduler, ports: BuiltinPorts): Promise<string> {
+async function waitBuiltin(
+  background: NodeBackground,
+  calls: readonly BackgroundCallFacts[],
+  args: Record<string, unknown>,
+  scheduler: Scheduler,
+  ports: BuiltinPorts,
+): Promise<string> {
   const most = current().backgroundMaxWaitSeconds;
   const given = typeof args["seconds"] === "bigint" ? Number(args["seconds"]) : (args["seconds"] ?? most);
   if (typeof given !== "number" || !(given >= 0)) throw new ReportedToolError("`seconds` must be seconds, 0 or more");
@@ -116,8 +123,18 @@ async function waitBuiltin(calls: readonly BackgroundCallFacts[], args: Record<s
     throw new ReportedToolError("`handles` must be a list of call handles");
   }
   const named = listed === null ? calls.filter((call) => call.state === "open") : [...new Set(listed)].map((handle) => yours(calls, handle));
-  if (named.length === 0) return NONE_OPEN;
-  const claims = named.map((call) => {
+  const ended = named.filter((call) => call.state === "settled");
+  if (ended.length > 0) {
+    const texts = ended.map((call) => [`${nameOf(call)} has ended: ${call.outcome}.`, background.result(call.handle)]);
+    return texts.map((parts) => parts.filter((part) => part !== null).join("\n\n")).join("\n\n");
+  }
+  // A call this process's owner no longer runs ended here; its note is on its way.
+  const elsewhere = named.filter((call) => !call.here).map((call) =>
+    `${nameOf(call)} ${call.owner === background.owner() ? "has ended" : "is running in another process"}; its note will come.`,
+  );
+  const here = named.filter((call) => call.here);
+  if (here.length === 0) return elsewhere.length === 0 ? NONE_OPEN : elsewhere.join("\n");
+  const claims = here.map((call) => {
     try {
       return ports.claims!.claim(call.handle);
     } catch (error) {
@@ -137,8 +154,8 @@ async function waitBuiltin(calls: readonly BackgroundCallFacts[], args: Record<s
       ...[ports.interrupted, ports.signal].map((signal) => aborted(signal).then(() => Promise.reject(signal.reason))),
       scheduler.sleep(seconds * 1000, done.signal).then(() => "time" as const),
     ]);
-    if (first === "steer") return `A new message came; ${callsAre(named.length)} still running.`;
-    if (first === "time") return `Still running after ${seconds} s: ${named.map((call) => call.label).join(", ")}.`;
+    if (first === "steer") return `A new message came; ${callsAre(here.length)} still running.`;
+    if (first === "time") return `Still running after ${seconds} s: ${here.map((call) => call.label).join(", ")}.`;
     first.claim.show();
     return first.end.text;
   } finally {

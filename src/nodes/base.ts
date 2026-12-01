@@ -739,6 +739,11 @@ export interface NodeBackground {
   owner(): string;
   /** The run's background calls on `inbox`, open and settled, in yield order, from the records and this process. */
   calls(inbox: string): readonly BackgroundCallFacts[];
+  /**
+   * The whole result of the settled call `handle`, read from the log at the record that settled
+   * it: its end's, or the output of the call whose result showed it; `null` for none.
+   */
+  result(handle: string): string | null;
   /** The run's background calls on `inbox` that were open just before the record at `seq`. */
   openAt(inbox: string, seq: number): readonly BackgroundCallView[];
   /** Whom the calls may not sign as: the host's people and reserved label stems. */

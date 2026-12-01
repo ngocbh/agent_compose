@@ -214,6 +214,7 @@ function backgroundCapability(
   return {
     owner: () => background.owner(),
     calls: (inbox) => background.calls(inbox),
+    result: (handle) => background.result(handle),
     openAt: (inbox, seq) => background.openAt(inbox, seq),
     labels: background.labels,
     holdsMessages: (inbox) => background.holdsMessages(inbox),

@@ -1055,10 +1055,12 @@ test("a claimed end is shown in the claimer's result, which settles the call sho
       return `read: ${text}`;
     },
   });
-  const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), textReply("done")], CONFIG);
+  const handle = "r/loop#0/chat/1/0";
+  const replies = [callReply(["build", {}, "c1"]), callReply(["read", {}, "c2"]), callReply(["background_wait", { handles: [handle] }, "c3"])];
+  const model = new ScriptedModel([...replies, textReply("done")], CONFIG);
   const flow = chatLoop({ times: 2, tools: ["build", "read"] });
-  const { log } = await chat(flow, { tools: { build: build.tool, read }, models: serving(model) }, "go");
-  const handle = handleOf(log, "c1");
+  const { log } = await chat(flow, { runId: "r", tools: { build: build.tool, read }, models: serving(model) }, "go");
+  expect(handleOf(log, "c1")).toBe(handle);
   const step = stepsOf(log, "loop#0/chat").find((each) => each["call_id"] === "c2")!;
   expect(step["shows"]).toEqual([{ handle, outcome: "done" }]);
   expect(step["output"]).toBe(`read: build 1 (handle \`${handle}\`) ended after 0 s: done.\n\nexit 0`);
@@ -1066,6 +1068,25 @@ test("a claimed end is shown in the claimer's result, which settles the call sho
   expect(callOf(log, handle)).toMatchObject({ state: "settled", outcome: "done", delivered: "shown", settledAt: seq });
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+  // background_wait reads the output that showed it from the log.
+  expect(resultText(stepsOf(log, "loop#0/chat"), "c3")).toBe(`build 1 (handle \`${handle}\`) has ended: done.\n\n${step["output"]}`);
+});
+
+test("background_wait reads an end note's whole result from the run log", async () => {
+  const build = slowTool({ wait: 0 });
+  const handle = "r/loop#0/chat/1/0";
+  const model = new ScriptedModel(
+    [callReply(["build", {}, "c1"]), textReply("started"), callReply(["background_wait", { handles: [handle] }, "w1"]), textReply("read it")],
+    CONFIG,
+  );
+  // Its note is cut at 5 characters.
+  const env = hostEnv(dir, { YIAN_BACKGROUND_NOTE_CHARS: "5" });
+  const { log, drive } = await chat(chatLoop({ times: 2 }), { runId: "r", tools: { build: build.tool }, models: serving(model), env }, "go");
+  build.finish("x".repeat(20));
+  await until(() => settled(log, handle));
+  expect(sendsOf(log).at(-1)!.value).toMatchObject({ parts: [{ text: expect.stringContaining("… cut at 5 characters; background_wait returns all of it") }] });
+  await advance(drive);
+  expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe(`build 1 (handle \`${handle}\`) has ended: done.\n\n${"x".repeat(20)}`);
 });
 
 test("a claim lapses when its claimer settles without showing it, an error result included, and the end goes as a note once", async () => {

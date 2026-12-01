@@ -795,3 +795,19 @@ test("background_wait returns at the first end, which it shows, or at a steer, o
     expect([resultText(bad.steps, "w1"), bad.steps.find((step) => step["call_id"] === "w1")!["is_error"]]).toEqual([error, true]);
   }
 });
+
+test("background_wait reads a call that has ended from the log, its result in full, and says where another runs", async () => {
+  // build 1 ended with a long result, build 2's end a claimer showed, build 3 runs in another process.
+  const background = fakeBackground({ used: ["build 1", "build 2"], open: ["build 3"], results: { "build 1": "x".repeat(20_000), "build 2": "read: ok" } });
+  const [b1, b2, b3] = ["r/earlier/0/0", "r/earlier/1/0", "r/earlier/2/0"];
+  const model = new ScriptedModel(
+    [callReply(["background_wait", { handles: [b1] }, "w1"]), callReply(["background_wait", { handles: [b2, b3] }, "w2"]), callReply(["background_wait", {}, "w3"]), textReply("done")],
+    CONFIG,
+  );
+  const { steps } = await runAgentWith(agentContext({ model, background }));
+  expect(resultText(steps, "w1")).toBe(`build 1 (handle \`${b1}\`) has ended: done.\n\n${"x".repeat(20_000)}`);
+  expect(resultText(steps, "w2")).toBe(`build 2 (handle \`${b2}\`) has ended: done.\n\nread: ok`);
+  expect(resultText(steps, "w3")).toBe(`build 3 (handle \`${b3}\`) is running in another process; its note will come.`);
+  expect(background.claimed).toEqual([]);
+  expect(steps.find((step) => step["call_id"] === "w1")).not.toHaveProperty("shows");
+});

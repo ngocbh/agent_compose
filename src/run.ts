@@ -139,7 +139,14 @@ import {
   type Parameter,
 } from "./nodes/contracts.ts";
 import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
-import { type BackgroundDelivery, type BackgroundOutcome, cancelledSince, openOnInbox, openOnInboxAt } from "./runtime/background.ts";
+import {
+  type BackgroundCall,
+  type BackgroundDelivery,
+  type BackgroundOutcome,
+  cancelledSince,
+  openOnInbox,
+  openOnInboxAt,
+} from "./runtime/background.ts";
 import {
   BackgroundOwners,
   type DeliverResult,
@@ -154,6 +161,7 @@ import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } fro
 import { bindStarted } from "./runtime/eval_node.ts";
 import {
   BackgroundCancelledRecord,
+  BackgroundSettledRecord,
   decodeRecord,
   encodeRecord,
   isRunLogLocked,
@@ -172,6 +180,7 @@ import {
   NodeWokenRecord,
   PoolCommitRecord,
   readRunLog,
+  runRecordAt,
   type RecordedSkill,
   type RecordedTool,
   type RecordEnvelope,
@@ -637,6 +646,7 @@ function segmentBackground(
         const here = { here: adopted !== null, progress: adopted?.progress() ?? null, held: adopted !== null && owner.held() };
         return { handle, tool, label, node, owner: id, startedAt, state: at, outcome, delivered, ...here };
       }),
+    result: (handle) => settledResult(key, state.background.calls.get(handle)),
     openAt: (inbox, seq) => openOnInboxAt(state.background, inbox, seq),
     labels,
     holdsMessages: (inbox) => {
@@ -653,6 +663,19 @@ function segmentBackground(
     lapse: (claimer, shown) => owner.lapse(claimer, shown),
   };
   return { capability, owner };
+}
+
+/**
+ * Return the whole result of the settled background call `call`, read from the log at `log` at the
+ * record that settled it, as the run keeps no copy: its end note's or its `background_settled`'s, or
+ * the output of the claimer's result that showed it; `null` for none, or for a call not settled.
+ */
+function settledResult(log: string, call: BackgroundCall | undefined): string | null {
+  if (call?.settledAt == null) return null;
+  const record = runRecordAt(log, call.settledAt)?.envelope.record;
+  if (record instanceof BackgroundSettledRecord) return record.result;
+  if (record instanceof PoolCommitRecord) return record.background !== null && "result" in record.background ? record.background.result : null;
+  return record instanceof NodeStepRecord && call.delivered === "shown" ? String(record.step["output"]) : null;
 }
 
 /**

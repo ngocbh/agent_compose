@@ -307,7 +307,8 @@ export interface FakeBackground extends NodeBackground {
  * signed `options.used` and whose calls still open on `m` signed `options.open` (none by default),
  * checked against `options.labels`. Of those open calls, the ones `options.here` names by label
  * run in this process, with the progress it gives, and their notes are held when `options.held`
- * is set; the others' owner is another process. It keeps each call it adopts, which joins the open
+ * is set; the others' owner is another process. A settled call's result is the one `options.results`
+ * gives by label, else `null`. It keeps each call it adopts, which joins the open
  * calls, as its yield joins a run's, and runs here. An interrupt cancelled an inbox's calls at the
  * seq `options.cancels` holds for it, which a test may set as the run goes.
  */
@@ -320,6 +321,7 @@ export function fakeBackground(
     open?: readonly string[];
     here?: Readonly<Record<string, string | null>>;
     held?: boolean;
+    results?: Readonly<Record<string, string>>;
     cancels?: Map<string, number>;
   } = {},
 ): FakeBackground {
@@ -352,6 +354,10 @@ export function fakeBackground(
     claimed: claimedEnds,
     lapsed,
     end: (handle, end) => ends.get(handle)!.resolve(end),
+    result: (handle) => {
+      const call = run.calls.get(handle);
+      return call?.state === "settled" ? (options.results?.[call.label] ?? null) : null;
+    },
     claim: (inbox, handle, claimer) => {
       if (!here.has(handle) || run.calls.get(handle)?.inbox !== inbox) throw new RangeError(`'${handle}' is not a call this process runs on inbox '${inbox}'`);
       claimedEnds.push([claimer, handle]);
