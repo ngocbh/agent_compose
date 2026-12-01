@@ -1416,12 +1416,12 @@ function build(
    * Splice into `read`'s text the fill of each of its holes `holeFills` holds: text as it is, a
    * number as its filling writes it. A hole with no fill stays as written. A verbatim fill (a
    * host's, or an `!include(str)` text) is recorded in `parts`, and may not stand where the loader
-   * would read it as syntax (`verbatimSyntax`).
+   * would read it as syntax (`verbatimSyntax`); `plain` says the scalar is unquoted.
    *
    * @throws HoleError at `range`, with a frame at the fill, for a fill that isn't text or a number,
    *   or a verbatim fill that would be read as syntax.
    */
-  const spliceFills = (read: ReadHoles, range: SourceRange): Spliced => {
+  const spliceFills = (read: ReadHoles, range: SourceRange, plain: boolean): Spliced => {
     let text = "";
     // What `verbatimSyntax` scans: the flow template's text and each authored fill as written,
     // since an authored fill is typed in; each verbatim fill and open hole one `SCAN_MARK`.
@@ -1461,7 +1461,7 @@ function build(
     text += tail;
     scan += tail;
     for (const [at, name, part] of verbatimHoles) {
-      const why = verbatimSyntax(scan, at);
+      const why = verbatimSyntax(scan, at, plain ? text : null);
       if (why !== null) throw new HoleError(verbatimSyntaxError(name, why), new FillRange(range, [part]));
     }
     return { text, open, parts, from: sources };
@@ -1561,7 +1561,7 @@ function build(
           if (whole !== undefined) return graftFill(node, read.holes[0]!.name, whole, tag, range);
           held = { holes: read.holes, whole: read.whole, path: false };
           if (!read.whole) {
-            const spliced = spliceFills(read, range);
+            const spliced = spliceFills(read, range, plain);
             if (spliced.from.length > 0) {
               value = spliced.text;
               // The splice changed the text, so its lines no longer align with the source.

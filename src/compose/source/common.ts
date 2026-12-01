@@ -37,6 +37,9 @@ export class SourceSyntaxError extends YianRangeError {
   }
 }
 
+/** An unquoted value whose trimmed text starts with this is a `call(...)` directive. */
+export const CALL_HEAD = /^call\s*\(/;
+
 /** A `{{` the reader refuses, a hole where none may go, or a fill that can't go where its hole is. */
 export class HoleError extends SourceSyntaxError {
   override name = "HoleError";

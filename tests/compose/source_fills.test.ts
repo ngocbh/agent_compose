@@ -9,7 +9,7 @@ import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { FillRange } from "../../src/compose/source/common.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
-import { filled, fillsOf } from "../helpers/fills.ts";
+import { filled, fillsOf, IN_DIRECTIVE, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -234,5 +234,36 @@ describe("verbatim text holes", () => {
 
   test("an open hole inside a ${ beside a verbatim fill still refuses it", () => {
     expect(() => filled('p: "${ {{a}} {{c}}"\n', fillsOf("  c: x\n", { verbatim: true }))).toThrow(IN_EXPRESSION);
+  });
+});
+
+describe("verbatim fills in a plain call(...)", () => {
+  test.each(["one", "one, b=two", "one) ", "call(helper, a=x)"])("a verbatim %j is refused", (value) => {
+    expect(() => filled(P5, fillsOf(`  v: ${JSON.stringify(value)}\n`, { verbatim: true }))).toThrow(IN_DIRECTIVE);
+  });
+
+  test("a verbatim value that makes the text a call(...) is refused too", () => {
+    expect(() => filled("id: f\nname: f\nnodes: {}\noutput: c{{v}}\n", fillsOf('  v: "all(helper)"\n', { verbatim: true }))).toThrow(
+      IN_DIRECTIVE,
+    );
+  });
+
+  test("an authored fill is typed in: the call takes its arguments", () => {
+    expect(filled(P5, fillsOf('  v: "one, b=two"\n')).root.child("nodes").child("n").child("input").child("x").value).toBe(
+      "call(helper, a=one, b=two)",
+    );
+  });
+
+  test("a quoted call(...) is text, so a verbatim value fills it", () => {
+    const quoted = P5.replace("x: call(helper, a={{v}})", 'x: "call(helper, a={{v}})"');
+    expect(filled(quoted, fillsOf('  v: "one, b=two"\n', { verbatim: true })).root.child("nodes").child("n").child("input").child("x").value).toBe(
+      "call(helper, a=one, b=two)",
+    );
+  });
+
+  test("plain text that isn't a call takes a verbatim value", () => {
+    expect(filled("p: Triage for {{c}}.\n", fillsOf("  c: 'Acme, call(x)'\n", { verbatim: true })).root.child("p").value).toBe(
+      "Triage for Acme, call(x).",
+    );
   });
 });

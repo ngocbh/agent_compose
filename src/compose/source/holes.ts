@@ -9,7 +9,7 @@ import { reprText, type SourceRange } from "../../diagnostics.ts";
 import { findSpanEnd } from "../../expr/grammar.ts";
 import { isList, isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { shownText } from "../../typesys/values.ts";
-import { HoleError } from "./common.ts";
+import { CALL_HEAD, HoleError } from "./common.ts";
 
 /**
  * How a parse reads `{{`: holes and the escape (a flow file), the escape alone (a filling), or not
@@ -146,7 +146,7 @@ function shown(text: string, at: number, end: number): string {
 }
 
 /** What the loader would read a verbatim value at a text hole as, where it may not stand. */
-export type VerbatimSyntax = "expression";
+export type VerbatimSyntax = "expression" | "directive";
 
 /** Stands for a verbatim fill or an open hole in the text `verbatimSyntax` scans: one plain character. */
 export const SCAN_MARK = "\u0000";
@@ -157,9 +157,11 @@ export const SCAN_MARK = "\u0000";
  * as written (an authored fill is typed in), and each verbatim fill and open hole as one
  * `SCAN_MARK`. The fill is part of an `expression` inside a `${...}` span (an unclosed one runs to
  * the end), or right after an odd run of `$`, where a value starting with `{` would open one. `$$`
- * is a literal `$`, as the text-template scanner reads it.
+ * is a literal `$`, as the text-template scanner reads it. It is part of a `directive` when
+ * `spliced`, the scalar's text with every fill in, is plain text whose trimmed start is `call(`: a
+ * directive whose arguments the value would write. `spliced` is null for a scalar that isn't plain.
  */
-export function verbatimSyntax(scan: string, at: number): VerbatimSyntax | null {
+export function verbatimSyntax(scan: string, at: number, spliced: string | null = null): VerbatimSyntax | null {
   for (let i = 0; i < at; ) {
     if (scan[i] === "$" && scan[i + 1] === "$") {
       i += 2;
@@ -173,12 +175,18 @@ export function verbatimSyntax(scan: string, at: number): VerbatimSyntax | null 
       i += 1;
     }
   }
-  return null;
+  return spliced !== null && CALL_HEAD.test(spliced.trim()) ? "directive" : null;
 }
 
 /** The refusal of a verbatim fill at hole `name`, which the loader would read as `why`. */
-export function verbatimSyntaxError(name: string, _why: VerbatimSyntax): string {
+export function verbatimSyntaxError(name: string, why: VerbatimSyntax): string {
   const head = `a verbatim fill (from code, --fill or \`!include(str)\`) is data, and {{${name}}}`;
+  if (why === "directive") {
+    return (
+      `${head} sits in an unquoted \`call(...)\`, whose arguments are flow syntax; fill it from a filling ` +
+      "file or --fill-file, or quote the text if it isn't a call"
+    );
+  }
   return `${head} sits inside \`\${...}\` or right after a lone \`$\`; fill it from a filling file or --fill-file`;
 }
 

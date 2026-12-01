@@ -19,3 +19,15 @@ export function filled(template: string, fills: ReadonlyMap<string, Fill>): Sour
 export function loadFilled(template: string, fills: ReadonlyMap<string, Fill>, dir: string): Promise<ComposedFlow> {
   return loadFlowFile(filled(template, fills), null, null, new LoadCtx(), dir);
 }
+
+/** Probe p5 (`plan-review-1/p5_call_directive_hole.ts`): a plain `call(...)` binding whose argument is a text hole. */
+export const P5 =
+  "id: f\nname: f\ndefs:\n  helper:\n    input:\n      a: !str\n      b: !str ''\n    nodes:\n      v:\n" +
+  "        kind: code\n        input:\n          a: ${input.a}\n          b: ${input.b}\n        output: !str\n" +
+  "        code: return `a=${inputs.a} b=${inputs.b}`\n    output: ${v.output}\n" +
+  "nodes:\n  n:\n    kind: code\n    input:\n      x: call(helper, a={{v}})\n    output: !str\n    code: return inputs.x\n" +
+  "output: ${n.output}\n";
+
+/** The refusal of a verbatim fill at `{{v}}` in a plain `call(...)`. */
+export const IN_DIRECTIVE =
+  "a verbatim fill (from code, --fill or `!include(str)`) is data, and {{v}} sits in an unquoted `call(...)`, whose arguments are flow syntax; fill it from a filling file or --fill-file, or quote the text if it isn't a call";

@@ -511,3 +511,17 @@ describe("verbatimSyntax", () => {
     expect(verbatimSyntax(`Pay US$$${SCAN_MARK} now`, 8)).toBeNull();
   });
 });
+
+describe("verbatimSyntax, directives", () => {
+  /** What a verbatim value at `{{c}}` reads as, `spliced` being the plain scalar's text once filled. */
+  const readAs = (text: string, spliced: string | null) => verbatimSyntax(...scanOf(text), spliced);
+  test("a plain scalar that reads as a call(...) once filled is a directive", () => {
+    expect(readAs("call(helper, a={{c}})", "call(helper, a=one, b=two)")).toBe("directive");
+    expect(readAs("c{{c}}", "call(helper)")).toBe("directive");
+    expect(readAs("  call ({{c}})", "  call (x)")).toBe("directive");
+  });
+  test("text that isn't a call, or no plain text at all (null), stays text", () => {
+    expect(readAs("Triage for {{c}}.", "Triage for call(x).")).toBeNull();
+    expect(readAs("call(helper, a={{c}})", null)).toBeNull();
+  });
+});
