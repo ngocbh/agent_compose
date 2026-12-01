@@ -2363,6 +2363,44 @@ test(
   TIMEOUT,
 );
 
+test(
+  "a Ctrl-C whose turn was over cuts nothing, so a second within 2 s interrupts the next turn instead of cancelling",
+  async () => {
+    const { io, stdin, stdout, stderr } = chatIo({ tty: true, env: XAI });
+    const log = join(tmp, "run.jsonl");
+    const model = new GatedReplies();
+    // The press waits for the host's hold before it acts: the test lets it go once the next turn runs.
+    const holding = Promise.withResolvers<void>();
+    const news = { subscribe: () => () => {}, hold: () => holding.promise.then(() => []), release: async () => {} };
+    stdin.write("hi" + ENTER);
+    const chatting = runChat(flowFile(QUEUE_CHAT), io, { inbox: "messages" }, { models: serving(model), news, queue: "queued" });
+    await until(() => model.requests.length === 1);
+    await send(log, "queued", "second", { env: io.env });
+    stdin.write(CTRL_C);
+    await until(() => stderr().includes(INTERRUPTING));
+    model.open(1);
+    await until(() => model.requests.length === 2);
+    holding.resolve();
+    // Time for the first press's interrupt to land, cutting nothing.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stdin.write(CTRL_C);
+    const cut = () => records(log).some((record) => record instanceof InterruptedRecord);
+    await until(() => cut() || stderr().includes("chat cancelled"));
+    // The reply honors the cut at its next chunk.
+    model.open(2);
+    await until(() => stderr().includes("(interrupted)") || stderr().includes("chat cancelled"));
+    stdin.write("/exit" + ENTER);
+    model.open(3);
+    expect((await chatting).code).toBe(0);
+    expect(stderr()).not.toContain("chat cancelled");
+    expect(stderr().split(INTERRUPTING).length - 1).toBe(2);
+    expect(stdout()).toBe("reply 1\nreply 3\n");
+    const stops = records(log).filter((record) => record instanceof InterruptedRecord);
+    expect(stops.map((record) => [...(record as InterruptedRecord).nodes])).toEqual([["chat#1/reply"]]);
+  },
+  TIMEOUT,
+);
+
 test("an inbox is drained while a take on it waits, unsettled", () => {
   const wait = (tool: string, inbox: string | readonly string[] | null, settled = false) => ({
     node: "chat/turn/heard",

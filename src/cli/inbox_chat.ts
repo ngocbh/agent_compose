@@ -460,7 +460,8 @@ function inboxClosed(log: string, inbox: string): boolean {
  * reply is cut, and during a sleep or an approval the reply after it stops before its first model
  * call. At the take Esc does nothing; it never cancels. Esc and Ctrl-C carry the seq of the last
  * record when they were pressed (`seen`), so one that lands once the run has taken a next message
- * stops nothing. On a terminal the input stays raw from
+ * stops only a reply of the turn shown that still runs; a Ctrl-C that stopped nothing so isn't
+ * the first of two presses. On a terminal the input stays raw from
  * the first turn until the inbox closes, between turns too, so no key typed ahead is lost: Ctrl-C
  * arrives as a key with the same rule, Ctrl-Z and Ctrl-\ raise no signal, and other keys are
  * kept, in order, for the next prompt (unless the box stays up, below). SIGTERM, SIGHUP or
@@ -725,7 +726,9 @@ export async function inboxChat(
         const seen = shown instanceof Promise ? await shown : shown;
         // The news the inbox holds unread is taken back first: the next turn would read it.
         await holding;
-        await interruptReply(path, inbox.name, { ...typist, seen });
+        const stopped = await interruptReply(path, inbox.name, { ...typist, seen });
+        // Its turn was over, so it cut nothing: the next press is a first one.
+        if (stopped.turnOver === true && pressedAt === now) pressedAt = null;
       })().catch((error: unknown) => {
         if (!(error instanceof DeliveryRefused)) stop.abort(error);
       });
