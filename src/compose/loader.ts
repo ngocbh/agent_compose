@@ -988,7 +988,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
     checkHostedIncludes(hosted, ctx.codeRoot);
   }
   const flow = replaceFlow(loaded, {
-    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir),
+    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir, base === root ? null : base.key),
     memoryTypes: Object.freeze([...memoryTypes]),
   });
   return checkRoot(flow);
@@ -1413,7 +1413,9 @@ interface SourceNode {
  * Return the source of a loaded root: `rootFile`, every file the disk resolver read, and each host
  * child's own source, each keyed by its real path relative to the real `ownDir` (see `FlowSource`).
  * The root's path is `<real ownDir>/<file name of sourceLabel>`, as is any source's root; a label
- * with no file name (`""`, `.`, `..`, `/`) gives `<flow>`.
+ * with no file name (`""`, `.`, `..`, `/`) gives `<flow>`. A host child is recorded in the refs of
+ * the file whose `uses:` named it: `hostedUnder`, the flow template's real path, for a filled flow,
+ * where a resume looks; else the root's.
  *
  * @returns The source, or `null` when a host child has none (it was built in code).
  */
@@ -1423,6 +1425,7 @@ async function flowSource(
   hosted: ReadonlyMap<string, unknown>,
   sourceLabel: string,
   ownDir: string,
+  hostedUnder: string | null,
 ): Promise<FlowSource | null> {
   const dir = await realOr(ownDir);
   const fromDisk = new Map<string, SourceNode>();
@@ -1438,9 +1441,10 @@ async function flowSource(
   // Built apart from the disk files: a file on disk may share the root's path with other text.
   const root: SourceNode = { path: join(dir, rootName(sourceLabel)), text: rootFile.text, refs: new Map() };
   for (const [ref, real] of rootFile.refs) root.refs.set(ref, diskNode(real, ctx.read.get(real)!));
+  const naming = hostedUnder === null ? root : diskNode(hostedUnder, ctx.read.get(hostedUnder)!);
   for (const [ref, child] of hosted) {
     if (!(child instanceof ComposedFlow) || child.source === null) return null;
-    root.refs.set(ref, sourceNodes(child.source));
+    naming.refs.set(ref, sourceNodes(child.source));
   }
   return sourceOf(root, dir, ctx.codeRoot);
 }

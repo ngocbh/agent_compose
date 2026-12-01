@@ -7,9 +7,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
-import { type ChildResolver, loadFlow } from "../../src/compose/loader.ts";
+import { flowFingerprint } from "../../src/compile/manifest.ts";
+import { type ChildResolver, loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
 import { writeTree } from "../helpers/fillings_example.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
 
@@ -53,4 +54,16 @@ test("a plain flow's ref reaches the host's resolver with the flow's own folder"
   const { childResolver, seen } = hostResolver();
   await loadRun(childResolver, BASE.replace('"{{x}}"', "hi"));
   expect(seen).toEqual([["./helper", null, join(tmp, "f")]]);
+});
+
+test("a host child is recorded under the flow template that named it, and a resume finds it there", async () => {
+  write({ "t/base.yaml": BASE, "t/helper.yaml": HELPER, "f/.keep": "" });
+  const flow = await loadRun(hostResolver().childResolver);
+  const source = flow.source!;
+  const template = relative(source.dir, join(tmp, "t/base.yaml"));
+  expect(Object.keys(source.files[source.root]!.refs)).toEqual(["template:../t/base"]);
+  expect(Object.keys(source.files[template]!.refs)).toEqual(["./helper"]);
+  // The resume has no resolver: it reads the child from the flow template's own refs.
+  const again = await loadFlowSource(source, { env: NO_ENV });
+  expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
 });
