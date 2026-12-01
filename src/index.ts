@@ -2,8 +2,9 @@
  * The package root: the names a host needs to load, run and extend a flow, each re-exported
  * from the module that defines it:
  *
- * - loading: `loadFlow` (`compose/loader`), `LoadError` (`compose/helpers/errors`) and
- *   `ComposedFlow` (`compose/build/pipeline`);
+ * - loading: `loadFlow` (`compose/loader`), `LoadError` (`compose/helpers/errors`),
+ *   `ComposedFlow` (`compose/build/pipeline`) and `FLOW_TEMPLATE` (`compose/template`), the code
+ *   of a load refused because the flow is a flow template;
  * - running: `runFlow` and `advance` (`run`), and the types of their `beforeToolCall` hook,
  *   `BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource` and `FlowCallScope`
  *   (`tools/gate`);
@@ -53,6 +54,7 @@ export { FlowValidationError } from "./compile/validation.ts";
 export { ComposedFlow } from "./compose/build/pipeline.ts";
 export { LoadError } from "./compose/helpers/errors.ts";
 export { loadFlow } from "./compose/loader.ts";
+export { FLOW_TEMPLATE } from "./compose/template.ts";
 export { Diagnostic, Failure } from "./diagnostics.ts";
 export { registerTemplateFn } from "./expr/builtins.ts";
 export { ExpressionError, evaluateWhen } from "./expr/expressions.ts";
