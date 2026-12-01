@@ -12,6 +12,7 @@ import {
   CST,
   isAlias,
   isMap,
+  isNode,
   isScalar,
   isSeq,
   type Node,
@@ -28,6 +29,7 @@ import {
   type ArcSequence,
   type Definition,
   freezeValue,
+  HoleError,
   type MapArc,
   type MapOccurrence,
   type OccurrencePath,
@@ -39,7 +41,7 @@ import {
   type TypedInclude,
 } from "./common.ts";
 import { SourceCursor } from "./cursor.ts";
-import { type HoleMode, type HoleSite } from "./holes.ts";
+import { HOLE_ESCAPE, type HoleMode, holeName, type HoleSite, readHoles, type TextHole } from "./holes.ts";
 import {
   collectionTagError,
   isMergeKey,
@@ -526,12 +528,12 @@ export class SourceDocument {
       }
       throw error;
     }
-    const { definitions, ids, nonTextKey, includes, typedIncludes } = built;
+    const { definitions, ids, nonTextKey, includes, typedIncludes, holeNodes } = built;
     return new SourceDocument(
       text,
       label,
       definitions,
-      firstRepeatedKey(flow, ids, definitions, starts),
+      firstRepeatedKey(flow, ids, definitions, starts, holeNodes),
       nonTextKey,
       includes,
       typedIncludes,
@@ -585,6 +587,42 @@ interface Built {
   readonly nonTextKey: NonTextKey | null;
   readonly includes: readonly IncludeSite[];
   readonly typedIncludes: ReadonlyMap<number, TypedInclude>;
+  /** The holes each definition holds, by id. */
+  readonly holeDefs: ReadonlyMap<number, HoleDef>;
+  /** The unquoted `{{...}}` mappings read as a hole or the escape. */
+  readonly holeNodes: ReadonlySet<Node>;
+}
+
+/** The holes one definition holds, and whether they spell an `!include` path. */
+interface HoleDef {
+  readonly holes: readonly TextHole[];
+  readonly whole: boolean;
+  readonly path: boolean;
+}
+
+const ANCHOR_ON_HOLE =
+  "an anchor can't go on a hole; repeat the hole instead: every place a name appears takes the same fill";
+
+/** The message for core tag `tag` on a hole. */
+function coreTagOnHole(tag: string): string {
+  return `a core tag (\`${writtenTag(tag)}\`) can't go on a hole; put a local tag on it, as in \`!str {{x}}\``;
+}
+
+/**
+ * Say how the unquoted mapping `node` reads under `mode`: a hole (`{{name}}`), the escape, a `{{`
+ * the reader refuses, or (no `{{` of its own opening it, or the reader off) none. Only the source
+ * text tells `{{x}}` from `{ {x} }` and `{? {x}}`, which build the same tree.
+ */
+function holeShape(source: string, node: Node, mode: HoleMode): "hole" | "escape" | "bad" | null {
+  if (mode === "off" || !isMap(node) || node.flow !== true) return null;
+  const [start, end] = node.range!;
+  if (source[start] !== "{" || source[start + 1] !== "{") return null;
+  // An implicit pair in a flow list (`[{{k}}: 1]`) builds a mapping that starts at its key, not at a `{` of its own.
+  const first = node.items[0]?.key;
+  if (isNode(first) && first.range?.[0] === start) return null;
+  const written = source.slice(start, end);
+  if (written === HOLE_ESCAPE) return "escape";
+  return mode === "holes" && holeName(written) !== null ? "hole" : "bad";
 }
 
 /** Return how a message shows a YAML tag as written: a core tag as `!!str`. */
@@ -675,7 +713,15 @@ function build(
       included: false,
       verbatim: false,
     };
-    return { definitions: [Object.freeze(empty)], ids, nonTextKey: null, includes: [], typedIncludes };
+    return {
+      definitions: [Object.freeze(empty)],
+      ids,
+      nonTextKey: null,
+      includes: [],
+      typedIncludes,
+      holeDefs: new Map(),
+      holeNodes: new Set(),
+    };
   }
   const definitions: (Definition | null)[] = [];
   const values: Value[] = [];
@@ -683,6 +729,8 @@ function build(
   let nonTextKey: NonTextKey | null = null;
   let nonTextKeyAt = 0;
   const includes: IncludeSite[] = [];
+  const holeDefs = new Map<number, HoleDef>();
+  const holeNodes = new Set<Node>();
 
   const reserve = (node: AnchoredNode, value: Value): number => {
     const id = definitions.length;
@@ -1031,10 +1079,58 @@ function build(
     }
     return offset + value._rootDefinition;
   };
+  /** Read `text`, the value at `range`, for `{{`; a refusal is located at `range`. */
+  const readAt = (text: string, range: SourceRange) => {
+    try {
+      return readHoles(text, mode);
+    } catch (error) {
+      if (error instanceof HoleError) throw new HoleError(error.message, range);
+      throw error;
+    }
+  };
+  /**
+   * Intern an unquoted `{{...}}` mapping: a hole reads as its text until a fill takes its place,
+   * and the escape as `{{`; any other `{{` is refused at its braces.
+   */
+  const internHole = (node: AnchoredNode, shape: "hole" | "escape" | "bad"): number => {
+    const span = spanOf(node);
+    const range = toRange(starts, span.start, span.end);
+    const written = source.slice(node.range![0], node.range![1]);
+    if (shape === "bad") {
+      readAt(written, range); // throws the reader's message, with its hint
+      throw new HoleError(`\`${written}\` is not a hole; write a literal \`{{\` as \`${HOLE_ESCAPE}\``, range);
+    }
+    const tag = localTag(node, span, starts);
+    if (shape === "hole") {
+      if (node.anchor !== undefined) throw new HoleError(ANCHOR_ON_HOLE, range);
+      if (node.tag?.startsWith(CORE_TAG_PREFIX)) throw new HoleError(coreTagOnHole(node.tag), range);
+    }
+    holeNodes.add(node);
+    const value = shape === "escape" ? "{{" : written;
+    const id = reserve(node, value);
+    definitions[id] = Object.freeze({
+      kind: "scalar",
+      value,
+      range,
+      raw: written,
+      constructedLineRanges: null,
+      style: "plain",
+      tag,
+      included: false,
+      verbatim: false,
+    });
+    if (shape === "hole") {
+      const path = tag === INCLUDE_TAG || includedType(tag) !== null;
+      holeDefs.set(id, { holes: [{ name: holeName(written)!, start: 0, end: value.length }], whole: true, path });
+    }
+    return id;
+  };
   const intern = (written: ParsedNode): number => {
     const node = target(aliasTargets, written);
     const known = ids.get(node);
     if (known !== undefined) return known;
+    const shape = holeShape(source, node, mode);
+    if (shape !== null) return internHole(node, shape);
     const span = spanOf(node);
     const range = toRange(starts, span.start, span.end);
     const at = pointRange(starts, span.start);
@@ -1140,7 +1236,7 @@ function build(
   includes.sort(
     (a, b) => a.range.startLine - b.range.startLine || a.range.startCol - b.range.startCol,
   );
-  return { definitions: built, ids, nonTextKey, includes, typedIncludes };
+  return { definitions: built, ids, nonTextKey, includes, typedIncludes, holeDefs, holeNodes };
 }
 
 /**
@@ -1237,12 +1333,14 @@ function concatSummary(sequence: ArcSequence, parts: readonly ArcRope[]): Summar
 /**
  * Return the first key a mapping repeats among its own pairs, in a pre-order walk, by key
  * text; an alias of an earlier key is a repeat too. Each key is located where it is written.
+ * A node in `holeNodes` is a leaf.
  */
 function firstRepeatedKey(
   flow: FlowDocument,
   ids: ReadonlyMap<Node, number>,
   definitions: readonly Definition[],
   starts: readonly number[],
+  holeNodes: ReadonlySet<Node>,
 ): RepeatedKey | null {
   const { document, aliasTargets } = flow;
   const stack: ParsedNode[] = document.contents === null ? [] : [document.contents];
@@ -1252,6 +1350,7 @@ function firstRepeatedKey(
     const node = target(aliasTargets, written);
     if (seen.has(node)) continue;
     seen.add(node);
+    if (holeNodes.has(node)) continue;
     if (isSeq(node)) {
       for (let i = node.items.length - 1; i >= 0; i--) stack.push(node.items[i]!);
       continue;

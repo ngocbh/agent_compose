@@ -180,3 +180,25 @@ describe("pass 1", () => {
     expect(parseYamlLiteral("{a: '{{café}}'}")).toEqual({ a: "{{café}}" });
   });
 });
+
+describe("pass 1, unquoted", () => {
+  test("an unquoted hole reads as its text until a fill takes its place", () => {
+    expect(SourceDocument.parse("llm_config: {{llm}}\n", "t.yaml").root.value).toEqual({ llm_config: "{{llm}}" });
+  });
+
+  test("the unquoted escape reads as {{", () => {
+    expect(SourceDocument.parse('a: {{"{{"}}\n', "t.yaml").root.value).toEqual({ a: "{{" });
+  });
+
+  test("look-alikes of a hole build no hole", () => {
+    expect(refusal("a: { {x} }\n").message).toStartWith("a list or mapping can't be a mapping key");
+    expect(refusal("a: {? {x}}\n").message).toStartWith("a list or mapping can't be a mapping key");
+  });
+
+  test("an unquoted {{ that isn't a hole fails at its braces", () => {
+    const error = refusal("a: {{a.b}}\n");
+    expect(error).toBeInstanceOf(HoleError);
+    expect(error.message).toStartWith("`{{a.b}}` is not a hole");
+    expect(at(error.range!)).toEqual([1, 4, 1, 11]);
+  });
+});
