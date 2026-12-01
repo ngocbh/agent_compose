@@ -24,7 +24,9 @@ import {
   close,
   disposeBackground,
   holdNotes,
+  inspectRun,
   interrupt,
+  loadRecordedFlow,
   type NoteEvent,
   pendingCalls,
   release,
@@ -1572,3 +1574,22 @@ test("an owner learns that another process ended the run, once the log is at res
     child.kill();
   }
 }, 30_000);
+
+test("a run that ends lists the background calls its end cancelled, and inspectRun shows them", async () => {
+  const { log, env, drive, H } = await movedCallWithNotes(2);
+  await send(log, "m", userText("last"), { env });
+  const result = await advance(drive); // the turn's answer ends the run
+  expect(result.status).toBe("succeeded");
+  expect(result.background.map((call) => [call.handle, call.outcome, call.state, call.delivered, call.live])).toEqual([[H, "cancelled", "settled", "none", false]]);
+  expect(inspectRun(log).background.map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
+  expect(inspectRun(log, { flow: await loadRecordedFlow(log, { env }), env }).background.map((call) => call.state)).toEqual(["settled"]);
+  expect((await advance(drive)).background.map((call) => call.handle)).toEqual([H]); // an ended run's result, again
+});
+
+test("a cancelled run lists the background calls its end cancelled; a waiting run's open calls read live", async () => {
+  const { log, env, drive, H } = await movedCallWithNotes();
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["open", true]]);
+  await cancel(log, { env });
+  const result = await advance(drive);
+  expect([result.status, result.background.map((call) => [call.handle, call.outcome, call.live])]).toEqual(["cancelled", [[H, "cancelled", false]]]);
+});

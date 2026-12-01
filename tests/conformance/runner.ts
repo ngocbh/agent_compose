@@ -106,6 +106,7 @@ import {
   close,
   holdNotes,
   complete,
+  disposeBackground,
   interrupt,
   type RunInspection,
   type RunFlowOptions,
@@ -1467,6 +1468,8 @@ async function runCase(
   } catch (error) {
     return failureText(error);
   } finally {
+    // No case leaves a background call running, or watching its log, into the next.
+    await disposeBackground();
     if (ctx !== undefined) rmSync(ctx.dir, { recursive: true, force: true });
   }
 }
@@ -3627,7 +3630,10 @@ async function checkInvariants(
     crashedAttempts: Object.fromEntries(inspection.crashedAttempts),
     failure: inspection.failure === null ? null : failureForm(inspection.failure, flow),
   });
-  compare(`inspectRun with the flow${at}`, form(inspectRun(log, { flow, env: options.env })), expected);
+  const exact = form(inspectRun(log, { flow, env: options.env }));
+  // The replay's background calls are the reducer's own; the check is that a scan of the records agrees.
+  const withCalls = { ...expected, background: exact.background };
+  compare(`inspectRun with the flow${at}`, exact, withCalls);
   const blind = form(inspectRun(log));
   const endSucceeded = envelopes.some(
     ({ kind, payload }) => kind === "node_succeeded" && payload["node_id"] === END_ID,
@@ -3638,9 +3644,9 @@ async function checkInvariants(
     state.ready.length > 0 &&
     (endSucceeded || state.terminalUnreachableFailure !== null);
   const allowed = corner
-    ? { ...blind, status: expected.status, endedAt: expected.endedAt, failure: expected.failure }
+    ? { ...blind, status: expected.status, endedAt: expected.endedAt, failure: expected.failure, background: exact.background }
     : blind;
-  compare(`inspectRun without the flow${at}`, allowed, expected);
+  compare(`inspectRun without the flow${at}`, allowed, withCalls);
   if (finished === null) return;
   if (result !== null) {
     const counted = Object.fromEntries(result.crashedAttempts);

@@ -138,7 +138,7 @@ import {
   type OutputContract,
   type Parameter,
 } from "./nodes/contracts.ts";
-import { FileLockError, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
+import { FileLockError, isLocked, isMissingPath, processWarn, realScheduler, type Scheduler, syncFolder, VERSION, warn } from "./platform.ts";
 import {
   type BackgroundCall,
   type BackgroundDelivery,
@@ -150,6 +150,7 @@ import {
 import {
   BackgroundOwners,
   type DeliverResult,
+  leasePath,
   type LogOwner,
   type NoteEvent,
   type NoteHold,
@@ -194,7 +195,7 @@ import {
   validatedBy,
   validatedRunId,
 } from "./runtime/log.ts";
-import { emptyRunScan, foldRunScan, scanStatus, unfinishedStatus } from "./runtime/run_index.ts";
+import { backgroundOf, emptyRunScan, foldRunScan, scanStatus, unfinishedStatus } from "./runtime/run_index.ts";
 import {
   applyWaitsRecord,
   type Call,
@@ -419,7 +420,10 @@ export class RunResult {
    * may still be read) and for an inbox with none.
    */
   readonly unread: ReadonlyMap<string, readonly number[]>;
-  /** A waiting run's open background calls, in yield order; empty otherwise. */
+  /**
+   * A waiting run's open background calls, in yield order; at a terminal status, the calls the run's
+   * end cancelled.
+   */
   readonly background: readonly BackgroundCallInfo[];
 
   /**
@@ -470,13 +474,33 @@ export interface BackgroundCallInfo {
   readonly owner: string;
   /** When it started, in epoch milliseconds. */
   readonly startedAt: number;
-  readonly state: "open" | "settled";
+  /**
+   * `open` until it settles; then `owed` while a note of it is owed (a hold withheld it, or it
+   * ended while held), `held` once a held end went after all, `withdrawn` when a host took its end,
+   * else `settled`.
+   */
+  readonly state: "open" | "owed" | "held" | "withdrawn" | "settled";
   /** How it ended; `null` while open. */
   readonly outcome: BackgroundOutcome | null;
   /** How its end reached its agent; `null` while open. */
   readonly delivered: BackgroundDelivery | null;
-  /** Whether this process runs it, or still sends its end. */
+  /**
+   * Whether its owner is alive: a process holds the lease of the owner id it records, so the call
+   * runs there, or its notes may still go from there.
+   */
   readonly live: boolean;
+}
+
+/** Return `calls` as the host sees them, each `live` when its owner's lease beside the log at `key` (its real path) is held. */
+function callInfos(calls: Iterable<BackgroundCall>, key: string | null): BackgroundCallInfo[] {
+  return [...calls].map((call) => {
+    const { handle, inbox, tool, label, node, owner, startedAt, outcome, delivered, owed } = call;
+    let state: BackgroundCallInfo["state"] = call.state;
+    if (state === "settled" && owed.length > 0) state = "owed";
+    else if (state === "settled" && (delivered === "held" || delivered === "withdrawn")) state = delivered;
+    const live = key !== null && isLocked(leasePath(key, owner));
+    return { handle, inbox, tool, label, node, owner, startedAt, state, outcome, delivered, live };
+  });
 }
 
 /** A writer in this process holds the run's lock and no engine runs yet. */
@@ -1739,7 +1763,7 @@ async function startRun(
       hold: runHold,
       background,
     });
-    return resultFromState(state, log, events, [], background?.owner);
+    return resultFromState(state, log, events, [], background?.owner.key ?? null);
   } catch (error) {
     primary = { error };
     throw error;
@@ -2112,7 +2136,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       // A finished run opens no tools. Another process may have ended it: the calls it ran here stop.
       if (state.result !== null) {
         BACKGROUND.ownerOf(key)?.sawState(state.background, state.waits);
-        return resultFromState(state, log, []);
+        return resultFromState(state, log, [], [], key);
       }
       const gate = options.beforeToolCall ?? null;
       // Without the hook, a model-made call of a run the host checked would run unchecked.
@@ -2135,7 +2159,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         dueTimeouts(state.waits, scheduler.now()).size === 0
       ) {
         // Nothing can move: the run still waits, and nothing is appended.
-        return resultFromState(state, log, [], [], BACKGROUND.ownerOf(key));
+        return resultFromState(state, log, [], [], key);
       }
       // A hooked segment of a run not gated yet records that it is from now on.
       const resume = forced || (gate !== null && !state.gated);
@@ -2203,7 +2227,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         hold: runHold,
         background,
       });
-      return resultFromState(state, log, events, reopened.drift, background?.owner);
+      return resultFromState(state, log, events, reopened.drift, key);
     } catch (error) {
       primary = { error };
       // A stop while the segment was set up (its servers, modules or memories opening) ends the
@@ -3350,6 +3374,11 @@ export interface RunInspection {
   readonly unread: readonly UnreadSend[];
   /** For a run that hasn't ended, the inboxes closed, which no send reaches, by name; `[]` for an ended run. */
   readonly closedInboxes: readonly string[];
+  /**
+   * The run's background calls, in yield order. Without `flow`, a call still open when the records
+   * end the run reads as its end cancelled it, with the status's gap (a node still ready is missed).
+   */
+  readonly background: readonly BackgroundCallInfo[];
 }
 
 /** One send nothing has read yet: its inbox, its seq, and who made it (`null` when its call said no one). */
@@ -3450,6 +3479,7 @@ export function inspectRun(
     wakeAt: waiting ? wakeAt(waits) : null,
     unread: ended ? [] : unreadSends(waits, source.senders),
     closedInboxes: ended ? [] : closedInboxes(waits),
+    background: callInfos(source.background, realpathSync(resolve(log))),
   };
 }
 
@@ -5230,6 +5260,8 @@ type RecordScan = {
   lastSeq: number | null;
   /** The last record's time, or `null` for a log with no record. */
   lastAt: string | null;
+  /** The run's background calls, in yield order; a scan reads those its end cancelled as `backgroundOf` does. */
+  background: readonly BackgroundCall[];
 };
 
 /**
@@ -5274,6 +5306,7 @@ function scanRunRecords(envelopes: Iterable<RecordEnvelope>): RecordScan {
     started,
     lastSeq,
     lastAt,
+    background: backgroundOf(scan),
   };
 }
 
@@ -5302,6 +5335,7 @@ function replayedScan(flow: ComposedFlow, envelopes: readonly RecordEnvelope[]):
     started: envelopes[0] ?? null,
     lastSeq: envelopes.at(-1)?.seq ?? null,
     lastAt: envelopes.at(-1)?.at ?? null,
+    background: [...state.background.calls.values()],
   };
 }
 
@@ -5414,8 +5448,9 @@ function publishBoundaryObservers(
 }
 
 /**
- * Project one terminal or waiting reducer state into the public result; a waiting one lists its
- * open background calls, each `live` when `owner`, this process's owner of the log, has it.
+ * Project one terminal or waiting reducer state into the public result: a waiting one lists its
+ * open background calls, a terminal one the calls the run's end cancelled, read live from the
+ * owners' leases beside the log at `key` (its real path; `null` for a run with no log).
  *
  * @throws Error when the state has no terminal result and no node waits.
  */
@@ -5424,7 +5459,7 @@ function resultFromState(
   path: string | null,
   events: readonly RunEvent[],
   memoryDrift: readonly MemoryDrift[] = [],
-  owner: LogOwner | undefined = undefined,
+  key: string | null = null,
 ): RunResult {
   const terminal = state.result;
   const common = {
@@ -5436,20 +5471,18 @@ function resultFromState(
     memoryDrift,
   };
   const unread = new Map(unreadEvents(state.waits));
+  const calls = [...state.background.calls.values()];
+  // The calls the run's end cancelled, which the host tells the person of.
+  const ended = { unread, background: callInfos(calls.filter((call) => call.why === "run_end"), key) };
   if (terminal instanceof RunSucceeded) {
-    return new RunResult({ ...common, status: "succeeded", output: copyValue(terminal.output as Value), unread });
+    return new RunResult({ ...common, status: "succeeded", output: copyValue(terminal.output as Value), ...ended });
   }
   if (terminal instanceof RunFailed) {
-    return new RunResult({ ...common, status: "failed", failure: terminal.failure, unread });
+    return new RunResult({ ...common, status: "failed", failure: terminal.failure, ...ended });
   }
-  if (terminal instanceof RunCancelled) return new RunResult({ ...common, status: "cancelled", unread });
+  if (terminal instanceof RunCancelled) return new RunResult({ ...common, status: "cancelled", ...ended });
   if (terminal === null && state.waits.waiting.size > 0) {
-    const live = new Set(owner?.live().map((call) => call.handle));
-    const open = [...state.background.calls.values()].filter((call) => call.state === "open");
-    const background = open.map((call): BackgroundCallInfo => {
-      const { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered } = call;
-      return { handle, inbox, tool, label, node, owner: by, startedAt, state: at, outcome, delivered, live: live.has(handle) };
-    });
+    const background = callInfos(calls.filter((call) => call.state === "open"), key);
     return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits), background });
   }
   throw new Error("engine returned without deriving a terminal run result");
