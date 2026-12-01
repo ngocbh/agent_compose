@@ -6,7 +6,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { HoleError } from "../../src/compose/source/common.ts";
-import { HOLE_ESCAPE, readHoles } from "../../src/compose/source/holes.ts";
+import { HOLE_ESCAPE, holePlaceError, type HoleSite, readHoles } from "../../src/compose/source/holes.ts";
+import { SourceRange } from "../../src/diagnostics.ts";
 
 describe("readHoles", () => {
   test("text with no {{ reads as it is, in every mode", () => {
@@ -84,5 +85,72 @@ describe("readHoles refuses", () => {
 
   test("three braces are no hole", () => {
     expect(() => readHoles("{{{x}}}", "holes")).toThrow(/is not a hole/);
+  });
+});
+
+/** A hole site at `keyPath`. */
+const site = (keyPath: (string | number)[], kind: HoleSite["kind"] = "value", tag: string | null = null): HoleSite => ({
+  name: "x",
+  range: new SourceRange(1, 1, 1, 6),
+  keyPath,
+  kind,
+  tag,
+});
+
+describe("holePlaceError", () => {
+  test.each([
+    [["llm_config"]],
+    [["env"]],
+    [["output"]],
+    [["description"]],
+    [["uses", "helper"]],
+    [["typedefs", "Verdict"]],
+    [["nodes", "a", "llm_config"]],
+    [["nodes", "a", "tools"]],
+    [["nodes", "a", "tools", 0]],
+    [["nodes", "a", "prompt"]],
+    [["nodes", "a", "kind"]],
+    [["nodes", "a", "call"]],
+    [["nodes", "a", "input", "issue"]],
+    [["defs", "d", "nodes", "a", "prompt"]],
+    [["nodes", "a", "nodes", "b", "prompt"]],
+  ])("a hole may stand at %j", (path) => {
+    expect(holePlaceError(site(path), false)).toBeNull();
+  });
+
+  test("an input default, a variable or a value entry takes a hole after a tag", () => {
+    expect(holePlaceError(site(["input", "issue"], "value", "str"), false)).toBeNull();
+    expect(holePlaceError(site(["nodes", "a", "variables", "tone"], "value", "str"), false)).toBeNull();
+    expect(holePlaceError(site(["nodes", "v"], "value", "str"), false)).toBeNull();
+  });
+
+  test.each([
+    [[], "value", "a hole can't be the whole document: its keys are the flow's sections"],
+    [["id"], "value", "`id:` takes no hole: it sets the flow's identity, and a filling sets its own"],
+    [["name"], "text", "`name:` takes no hole: it sets the flow's identity, and a filling sets its own"],
+    [["version"], "value", "`version:` takes no hole: it sets the flow's identity, and a filling sets its own"],
+    [["system", "paths", 0], "text", "`system:` takes no hole: it decides where the file's `uses:` refs resolve"],
+    [["nodes"], "value", "a hole can't be the whole `nodes:`: it is a mapping of names, which a flow template keeps"],
+    [["input"], "value", "a hole can't be the whole `input:`: it is a mapping of names, which a flow template keeps"],
+    [["uses"], "value", "a hole can't be the whole `uses:`: it is a mapping of names, which a flow template keeps"],
+    [["defs"], "value", "a hole can't be the whole `defs:`: it is a mapping of names, which a flow template keeps"],
+    [["typedefs"], "value", "a hole can't be the whole `typedefs:`: it is a mapping of names, which a flow template keeps"],
+    [["nodes", "a", "input"], "value", "a hole can't be the whole `input:`: it is a mapping of names, which a flow template keeps"],
+    [["nodes", "a", "variables"], "value", "a hole can't be the whole `variables:`: it is a mapping of names, which a flow template keeps"],
+    [["nodes", "a", "nodes"], "value", "a hole can't be the whole `nodes:`: it is a mapping of names, which a flow template keeps"],
+    [["nodes", "a"], "value", "a hole can't be a whole node: it holds `kind:`, `nodes:` and `input:`; put holes in its fields"],
+    [["defs", "d"], "value", "a hole can't be a whole `defs:` entry: it holds `kind:`, `nodes:` and `input:`; put holes in its fields"],
+    [["input", "tone"], "value", "`input:` entry 'tone' declares its type with a tag, and a fill carries none; put the hole after a tag, one entry at a time: `tone: !str {{tone}}`"],
+    [["nodes", "a", "variables", "tone"], "value", "`variables:` entry 'tone' declares its type with a tag, and a fill carries none; put the hole after a tag, one entry at a time: `tone: !str {{tone}}`"],
+    [["nodes", "a", "output"], "value", "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"],
+    [["nodes", "a", "output", "label"], "text", "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"],
+  ])("a hole can't stand at %j", (path, kind, message) => {
+    expect(holePlaceError(site(path as (string | number)[], kind as HoleSite["kind"]), false)).toBe(message);
+  });
+
+  test("a compact flow takes no hole anywhere", () => {
+    expect(holePlaceError(site(["prompt"], "text"), true)).toBe(
+      "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole: its `id:` names its node; write it with `nodes:`",
+    );
   });
 });

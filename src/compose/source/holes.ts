@@ -5,6 +5,7 @@
  * Knows about: diagnostics.
  */
 
+import type { SourceRange } from "../../diagnostics.ts";
 import { HoleError } from "./common.ts";
 
 /** How a parse reads `{{`: holes and the escape (a flow file), the escape alone (a filling), or not at all (a data file). */
@@ -100,4 +101,87 @@ function notAHole(text: string, at: number, end: number, mode: HoleMode): string
 function shown(text: string, at: number, end: number): string {
   const whole = end < 0 ? text.slice(at).split("\n", 1)[0]! : text.slice(at, end);
   return whole.length > 40 ? `${whole.slice(0, 39)}…` : whole;
+}
+
+/** A hole as pass 1 finds it. */
+export interface HoleSite {
+  readonly name: string;
+  /** The hole's braces, or its scalar, or (a text hole in a `|` block) its line. */
+  readonly range: SourceRange;
+  /** The authored key path to it: keys as written, item indexes as numbers. */
+  readonly keyPath: readonly (string | number)[];
+  /** `value`: a scalar's whole text; `text`: inside other text; `path`: in an `!include` path. */
+  readonly kind: "value" | "text" | "path";
+  /** The local tag on a whole-value hole, without its `!`; null when it has none. */
+  readonly tag: string | null;
+}
+
+/** The sections of a flow body (the top level or a `defs:` entry) whose whole value is a mapping of names. */
+const BODY_NAMES: readonly string[] = ["nodes", "input", "uses", "defs", "typedefs"];
+
+/** The fields of a node whose whole value is a mapping of names. */
+const NODE_NAMES: readonly string[] = ["nodes", "input", "variables"];
+
+/**
+ * Return why `site` can't stand where it is, with its fix, or null where a hole may go. The checks
+ * go by key path, so they hold whatever `kind:` says: a flow body is the top level or a `defs:`
+ * entry, and a node an entry of a `nodes:` mapping in a flow body or in a node. `compact` says the
+ * document is a compact flow.
+ */
+export function holePlaceError(site: HoleSite, compact: boolean): string | null {
+  const { keyPath: path, kind, tag } = site;
+  if (compact) {
+    return "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole: its `id:` names its node; write it with `nodes:`";
+  }
+  if (path.length === 0) return "a hole can't be the whole document: its keys are the flow's sections";
+  if (path[0] === "system") return "`system:` takes no hole: it decides where the file's `uses:` refs resolve";
+  if (path.length === 1 && (path[0] === "id" || path[0] === "name" || path[0] === "version")) {
+    return `\`${path[0]}:\` takes no hole: it sets the flow's identity, and a filling sets its own`;
+  }
+  const whole = kind === "value";
+  let place: "body" | "node" | "nodes" | "defs" | "declarations" = "body";
+  let section = "";
+  for (const [index, step] of path.entries()) {
+    const last = index === path.length - 1;
+    if (place === "body" || place === "node") {
+      if (typeof step !== "string") return null;
+      const names = place === "body" ? BODY_NAMES : NODE_NAMES;
+      if (last && whole && names.includes(step)) {
+        return `a hole can't be the whole \`${step}:\`: it is a mapping of names, which a flow template keeps`;
+      }
+      if (place === "node" && step === "output") {
+        return (
+          "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill " +
+          "that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"
+        );
+      }
+      if (step === "nodes") place = "nodes";
+      else if (step === "defs" && place === "body") place = "defs";
+      else if ((step === "input" && place === "body") || (step === "variables" && place === "node")) {
+        place = "declarations";
+        section = step;
+      } else return null;
+    } else if (place === "nodes" || place === "defs") {
+      // A tagged hole at a node's place is a value entry, which holds no `kind:` or `nodes:`.
+      if (last && whole && !(place === "nodes" && tag !== null)) {
+        const what = place === "nodes" ? "a whole node" : "a whole `defs:` entry";
+        return `a hole can't be ${what}: it holds \`kind:\`, \`nodes:\` and \`input:\`; put holes in its fields`;
+      }
+      place = place === "nodes" ? "node" : "body";
+    } else {
+      if (last && whole && tag === null) {
+        return (
+          `\`${section}:\` entry ${quotedName(step)} declares its type with a tag, and a fill carries none; put ` +
+          "the hole after a tag, one entry at a time: `tone: !str {{tone}}`"
+        );
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Return an entry name as messages quote it. */
+function quotedName(step: string | number): string {
+  return typeof step === "string" ? `'${step}'` : String(step);
 }
