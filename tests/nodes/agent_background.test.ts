@@ -17,6 +17,7 @@ import { ToolResultPart } from "../../src/llm/messages.ts";
 import { ScriptedModel } from "../../src/llm/testing.ts";
 import { capRefusal, windowed } from "../../src/nodes/agent/background.ts";
 import { Interrupted } from "../../src/nodes/agent/interrupts.ts";
+import { TOOL_INTERRUPTED_OUTCOME } from "../../src/nodes/agent/results.ts";
 import { CapabilityFault, Output } from "../../src/nodes/base.ts";
 import { virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { agentCall, runFlow } from "../../src/run.ts";
@@ -38,6 +39,7 @@ import {
   resultText,
   runAgentWith,
   slowTool,
+  type SteerAt,
   steerInbox,
   stepsOf,
   toolResultText,
@@ -739,4 +741,57 @@ test("background_list lists the agent's open calls with how long they ran, their
   );
   const none = await runAgentWith(agentContext({ model: oneCall("background_list"), background: fakeBackground() }));
   expect(resultText(none.steps, "c1")).toBe("No background calls are open.");
+});
+
+/** The handles of `fakeBackground`'s first two open calls, `build 1` and `build 2`. */
+const [B1, B2] = ["r/earlier/0/0", "r/earlier/1/0"];
+
+/**
+ * Run an agent whose reply calls `background_wait` with `args` as `w1`, `build 1` and `build 2`
+ * running here unless `open` says otherwise, on a virtual clock: `end` ends a call so many
+ * milliseconds in, and `events` land in its steer inbox.
+ */
+async function waitRun(args: JsonObject, options: { end?: [string, number]; events?: SteerAt[]; open?: string[] } = {}) {
+  const scheduler = virtualScheduler(0);
+  const open = options.open ?? ["build 1", "build 2"];
+  const background = fakeBackground({ open, here: Object.fromEntries(open.map((label) => [label, null])) });
+  if (options.end !== undefined) {
+    const [handle, at] = options.end;
+    void scheduler.sleep(at).then(() => background.end(handle, { outcome: "done", text: `${handle} ended after 3 s: done.\n\nok` }));
+  }
+  const model = new ScriptedModel([callReply(["background_wait", args, "w1"]), textReply("done")], CONFIG);
+  const inbox = steerInbox(options.events ?? [], scheduler);
+  return { ...(await runAgentWith(agentContext({ model, background, steerInbox: inbox, scheduler }))), background, scheduler };
+}
+
+test("background_wait returns at the first end, which it shows, or at a steer, or at its seconds", async () => {
+  const ends = await waitRun({}, { end: [B2, 3_000] });
+  expect(resultText(ends.steps, "w1")).toBe(`${B2} ended after 3 s: done.\n\nok`);
+  expect(ends.steps.find((step) => step["call_id"] === "w1")!["shows"]).toEqual([{ handle: B2, outcome: "done" }]);
+  expect([ends.background.claimed, ends.background.lapsed]).toEqual([[["r/chat/1/0", B1], ["r/chat/1/0", B2]], [["r/chat/1/0", [B2]]]]);
+  const steered = await waitRun({ seconds: 30 }, { events: [{ at: 2_000, text: "hi" }] });
+  expect(resultText(steered.steps, "w1")).toBe("A new message came; 2 background calls are still running.");
+  expect(steered.steps.find((step) => step["call_id"] === "w1")).not.toHaveProperty("shows");
+  expect(steered.background.lapsed).toEqual([["r/chat/1/0", []]]);
+  const timed = await waitRun({ seconds: 999 });
+  expect(resultText(timed.steps, "w1")).toBe("Still running after 120 s: build 1, build 2."); // clamped to the max wait
+  expect(timed.scheduler.now()).toBe(120_000);
+  const one = await waitRun({ handles: [B1], seconds: 1n as unknown as number });
+  expect([resultText(one.steps, "w1"), one.background.claimed]).toEqual(["Still running after 1 s: build 1.", [["r/chat/1/0", B1]]]);
+  const none = await waitRun({}, { open: [] });
+  expect(resultText(none.steps, "w1")).toBe("No background calls are open.");
+  // An interrupt ends it as it ends any call, and the agent ends interrupted.
+  const cut = await waitRun({}, { events: [{ at: 2_000, interrupt: true }] });
+  expect(resultText(cut.steps, "w1")).toBe(TOOL_INTERRUPTED_OUTCOME);
+  expect(cut.output).toBeInstanceOf(Interrupted);
+  // Bad arguments are the call's error.
+  const refusals: [JsonObject, string][] = [
+    [{ seconds: -1 }, "`seconds` must be seconds, 0 or more"],
+    [{ handles: "all" }, "`handles` must be a list of call handles"],
+    [{ handles: ["r/other/1/0"] }, "r/other/1/0 is not one of your background calls."],
+  ];
+  for (const [args, error] of refusals) {
+    const bad = await waitRun(args);
+    expect([resultText(bad.steps, "w1"), bad.steps.find((step) => step["call_id"] === "w1")!["is_error"]]).toEqual([error, true]);
+  }
 });

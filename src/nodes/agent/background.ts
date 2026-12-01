@@ -32,6 +32,7 @@ import {
   type YieldInfo,
 } from "../../tools/background.ts";
 import { type BackgroundCallsContext, type BackgroundContext, isPending } from "../../tools/context.ts";
+import { ReportedToolError } from "../../tools/errors.ts";
 import type { FunctionTool } from "../../tools/function_tools.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import type { JsonObject } from "../../typesys/json.ts";
@@ -83,11 +84,67 @@ export async function runBuiltin(ctx: AgentRunContext, name: string, args: Recor
   const calls = background === undefined || steerInbox === undefined ? [] : background.calls(steerInbox.inbox);
   const scheduler = ctx.scheduler ?? realScheduler;
   if (name === BACKGROUND_LIST) return listText(calls.filter((call) => call.state === "open"), scheduler.now());
+  if (name === BACKGROUND_WAIT) return await waitBuiltin(calls, args, scheduler, ports);
   return `${name} is not available yet`;
+}
+
+/** The call of `calls` whose handle is `handle`, given by the model. @throws ReportedToolError when none is. */
+function yours(calls: readonly BackgroundCallFacts[], handle: string): BackgroundCallFacts {
+  const call = calls.find((each) => each.handle === handle);
+  if (call === undefined) throw new ReportedToolError(`${handle} is not one of your background calls.`);
+  return call;
 }
 
 /** `count` calls, as a sentence's subject: `1 background call is`, `2 background calls are`. */
 const callsAre = (count: number) => `${count} background ${count === 1 ? "call is" : "calls are"}`;
+
+/**
+ * What `background_wait` reads: it claims each call `args.handles` names (all the agent's open
+ * calls by default) and returns at the first end, which it shows, at a steer, or after
+ * `args.seconds`, at most `YIAN_BACKGROUND_MAX_WAIT_SECONDS`, the default. An interrupt or a stop
+ * rejects with its abort.
+ *
+ * @throws ReportedToolError for arguments it refuses, or a handle of none of the agent's calls.
+ */
+async function waitBuiltin(calls: readonly BackgroundCallFacts[], args: Record<string, unknown>, scheduler: Scheduler, ports: BuiltinPorts): Promise<string> {
+  const most = current().backgroundMaxWaitSeconds;
+  const given = typeof args["seconds"] === "bigint" ? Number(args["seconds"]) : (args["seconds"] ?? most);
+  if (typeof given !== "number" || !(given >= 0)) throw new ReportedToolError("`seconds` must be seconds, 0 or more");
+  const seconds = Math.min(given, most);
+  const listed = args["handles"] ?? null;
+  if (listed !== null && (!Array.isArray(listed) || listed.length === 0 || !listed.every((handle) => typeof handle === "string"))) {
+    throw new ReportedToolError("`handles` must be a list of call handles");
+  }
+  const named = listed === null ? calls.filter((call) => call.state === "open") : [...new Set(listed)].map((handle) => yours(calls, handle));
+  if (named.length === 0) return NONE_OPEN;
+  const claims = named.map((call) => {
+    try {
+      return ports.claims!.claim(call.handle);
+    } catch (error) {
+      // Another call's claim holds it.
+      if (error instanceof RangeError) throw new ReportedToolError(error.message, { cause: error });
+      throw error;
+    }
+  });
+  const done = new AbortController();
+  /** Resolve once `signal` aborts; never once the wait is done. */
+  const aborted = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true, signal: done.signal })));
+  try {
+    const first = await Promise.race([
+      ...claims.map((claim) => claim.ended.then((end) => ({ claim, end }))),
+      aborted(ports.steered).then(() => "steer" as const),
+      ...[ports.interrupted, ports.signal].map((signal) => aborted(signal).then(() => Promise.reject(signal.reason))),
+      scheduler.sleep(seconds * 1000, done.signal).then(() => "time" as const),
+    ]);
+    if (first === "steer") return `A new message came; ${callsAre(named.length)} still running.`;
+    if (first === "time") return `Still running after ${seconds} s: ${named.map((call) => call.label).join(", ")}.`;
+    first.claim.show();
+    return first.end.text;
+  } finally {
+    done.abort();
+  }
+}
 
 /** What the model reads when none of its background calls is open. */
 const NONE_OPEN = "No background calls are open.";
