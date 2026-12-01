@@ -6,6 +6,7 @@
  */
 
 import { reprText, type SourceRange } from "../../diagnostics.ts";
+import { isList, isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { shownText } from "../../typesys/values.ts";
 import { HoleError } from "./common.ts";
 
@@ -142,21 +143,29 @@ export interface HoleSite {
   readonly tag: string | null;
 }
 
-/** The sections of a flow body (the top level or a `defs:` entry) whose whole value is a mapping of names. */
+/** The sections of a flow body (the top level or a multi-node `defs:` entry) whose whole value is a mapping of names. */
 const BODY_NAMES: readonly string[] = ["nodes", "input", "uses", "defs", "typedefs"];
 
 /** The fields of a node whose whole value is a mapping of names. */
 const NODE_NAMES: readonly string[] = ["nodes", "input", "variables"];
 
+const OUTPUT_TYPE =
+  "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: " +
+  "`output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`";
+
 /**
- * Return why `site` can't stand where it is, with its fix, or null where a hole may go. The checks
- * go by key path, so they hold whatever `kind:` says: a flow body is the top level or a `defs:`
- * entry, and a node an entry of a `nodes:` mapping in a flow body or in a node. `compact` says the
- * document is a compact flow.
+ * Return why `site` can't stand where it is, with its fix, or null where a hole may go; `top` is
+ * the document's value. The checks go by key path, and by which keys a mapping on it holds, so
+ * they hold whatever `kind:` says:
+ * - a flow body is the top level or a `defs:` entry with `nodes:`;
+ * - a node is an entry of a `nodes:` mapping, or a `defs:` entry without `nodes:` (a single-node
+ *   def, whose `input:` declares its inputs as a flow body's does);
+ * - a node's `output:` is a type, but one beside an inline body (`nodes:`) is that body's output,
+ *   as a flow body's is.
  */
-export function holePlaceError(site: HoleSite, compact: boolean): string | null {
+export function holePlaceError(site: HoleSite, top: Value): string | null {
   const { keyPath: path, kind, tag } = site;
-  if (compact) {
+  if (isRecord(top) && Object.hasOwn(top, "kind") && !Object.hasOwn(top, "nodes")) {
     return "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole: its `id:` names its node; write it with `nodes:`";
   }
   if (path.length === 0) return "a hole can't be the whole document: its keys are the flow's sections";
@@ -165,25 +174,22 @@ export function holePlaceError(site: HoleSite, compact: boolean): string | null 
     return `\`${path[0]}:\` takes no hole: it sets the flow's identity, and a filling sets its own`;
   }
   const whole = kind === "value";
-  let place: "body" | "node" | "nodes" | "defs" | "declarations" = "body";
+  let place: "body" | "node" | "def node" | "nodes" | "defs" | "declarations" = "body";
   let section = "";
+  let value: Value | undefined = top;
   for (const [index, step] of path.entries()) {
     const last = index === path.length - 1;
-    if (place === "body" || place === "node") {
+    const holder: Value | undefined = value;
+    value = (isRecord(holder) || isList(holder)) && Object.hasOwn(holder, step) ? (holder as ValueRecord)[step] : undefined;
+    if (place === "body" || place === "node" || place === "def node") {
       if (typeof step !== "string") return null;
-      const names = place === "body" ? BODY_NAMES : NODE_NAMES;
-      if (last && whole && names.includes(step)) {
+      if (last && whole && (place === "body" ? BODY_NAMES : NODE_NAMES).includes(step)) {
         return `a hole can't be the whole \`${step}:\`: it is a mapping of names, which a flow template keeps`;
       }
-      if (place === "node" && step === "output") {
-        return (
-          "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill " +
-          "that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"
-        );
-      }
+      if (place !== "body" && step === "output" && !(isRecord(holder) && Object.hasOwn(holder, "nodes"))) return OUTPUT_TYPE;
       if (step === "nodes") place = "nodes";
       else if (step === "defs" && place === "body") place = "defs";
-      else if ((step === "input" && place === "body") || (step === "variables" && place === "node")) {
+      else if ((step === "input" && place !== "node") || (step === "variables" && place !== "body")) {
         place = "declarations";
         section = step;
       } else return null;
@@ -193,7 +199,7 @@ export function holePlaceError(site: HoleSite, compact: boolean): string | null 
         const what = place === "nodes" ? "a whole node" : "a whole `defs:` entry";
         return `a hole can't be ${what}: it holds \`kind:\`, \`nodes:\` and \`input:\`; put holes in its fields`;
       }
-      place = place === "nodes" ? "node" : "body";
+      place = place === "nodes" ? "node" : isRecord(value) && Object.hasOwn(value, "nodes") ? "body" : "def node";
     } else {
       if (last && whole && tag === null) {
         return (

@@ -23,7 +23,7 @@ import {
 } from "yaml";
 
 import { reprText, SourceRange } from "../../diagnostics.ts";
-import { isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
+import type { Value, ValueRecord } from "../../typesys/index.ts";
 import { tagSpelling } from "../../typesys/types.ts";
 import {
   type ArcSequence,
@@ -732,10 +732,8 @@ function eachHole(
  * @throws HoleError at the hole.
  */
 function checkHolePlaces(definitions: readonly Definition[], holeDefs: ReadonlyMap<number, HoleDef>): void {
-  const top = definitions[0]!.value;
-  const compact = isRecord(top) && Object.hasOwn(top, "kind") && !Object.hasOwn(top, "nodes");
   eachHole(definitions, holeDefs, (site) => {
-    const problem = holePlaceError(site, compact);
+    const problem = holePlaceError(site, definitions[0]!.value);
     if (problem !== null) throw new HoleError(problem, site.range);
   });
 }

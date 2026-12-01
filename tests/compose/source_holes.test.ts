@@ -129,6 +129,19 @@ const site = (keyPath: (string | number)[], kind: HoleSite["kind"] = "value", ta
   tag,
 });
 
+/**
+ * The document the place tests read: a multi-node def `d`, a single-node def `one`, a node `a`,
+ * and a `map` node `l` with an inline body.
+ */
+const DOC = {
+  defs: { d: { nodes: { a: {} } }, one: { kind: "agent" } },
+  nodes: { a: { kind: "agent" }, l: { kind: "map", nodes: { b: {} } } },
+};
+
+const OUTPUT_TYPE =
+  "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: " +
+  "`output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`";
+
 describe("holePlaceError", () => {
   test.each([
     [["llm_config"]],
@@ -145,15 +158,15 @@ describe("holePlaceError", () => {
     [["nodes", "a", "call"]],
     [["nodes", "a", "input", "issue"]],
     [["defs", "d", "nodes", "a", "prompt"]],
-    [["nodes", "a", "nodes", "b", "prompt"]],
+    [["nodes", "l", "nodes", "b", "prompt"]],
   ])("a hole may stand at %j", (path) => {
-    expect(holePlaceError(site(path), false)).toBeNull();
+    expect(holePlaceError(site(path), DOC)).toBeNull();
   });
 
   test("an input default, a variable or a value entry takes a hole after a tag", () => {
-    expect(holePlaceError(site(["input", "issue"], "value", "str"), false)).toBeNull();
-    expect(holePlaceError(site(["nodes", "a", "variables", "tone"], "value", "str"), false)).toBeNull();
-    expect(holePlaceError(site(["nodes", "v"], "value", "str"), false)).toBeNull();
+    expect(holePlaceError(site(["input", "issue"], "value", "str"), DOC)).toBeNull();
+    expect(holePlaceError(site(["nodes", "a", "variables", "tone"], "value", "str"), DOC)).toBeNull();
+    expect(holePlaceError(site(["nodes", "v"], "value", "str"), DOC)).toBeNull();
   });
 
   test.each([
@@ -177,11 +190,29 @@ describe("holePlaceError", () => {
     [["nodes", "a", "output"], "value", "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"],
     [["nodes", "a", "output", "label"], "text", "a node's `output:` is a type written as tags, and a hole can't be a tag; name a typedef and fill that: `output: !Verdict` with `typedefs: {Verdict: {{verdict}}}`"],
   ])("a hole can't stand at %j", (path, kind, message) => {
-    expect(holePlaceError(site(path as (string | number)[], kind as HoleSite["kind"]), false)).toBe(message);
+    expect(holePlaceError(site(path as (string | number)[], kind as HoleSite["kind"]), DOC)).toBe(message);
+  });
+
+  test("a single-node def is a node: its `output:` is a type, and its `input:` and `variables:` declare", () => {
+    expect(holePlaceError(site(["defs", "one", "output"]), DOC)).toBe(OUTPUT_TYPE);
+    expect(holePlaceError(site(["defs", "one", "output", "b"], "text"), DOC)).toBe(OUTPUT_TYPE);
+    expect(holePlaceError(site(["defs", "one", "variables"]), DOC)).toStartWith("a hole can't be the whole `variables:`");
+    expect(holePlaceError(site(["defs", "one", "input"]), DOC)).toStartWith("a hole can't be the whole `input:`");
+    expect(holePlaceError(site(["defs", "one", "variables", "t"]), DOC)).toStartWith("`variables:` entry 't' declares");
+    expect(holePlaceError(site(["defs", "one", "input", "q"]), DOC)).toStartWith("`input:` entry 'q' declares");
+    expect(holePlaceError(site(["defs", "one", "variables", "t"], "value", "str"), DOC)).toBeNull();
+    expect(holePlaceError(site(["defs", "one", "prompt"], "text"), DOC)).toBeNull();
+  });
+
+  test("a multi-node def's `output:` and an inline body's are expressions, which take a hole", () => {
+    expect(holePlaceError(site(["defs", "d", "output"]), DOC)).toBeNull();
+    expect(holePlaceError(site(["nodes", "l", "output"]), DOC)).toBeNull();
+    expect(holePlaceError(site(["nodes", "l", "output"], "text"), DOC)).toBeNull();
+    expect(holePlaceError(site(["nodes", "a", "output"]), DOC)).toBe(OUTPUT_TYPE);
   });
 
   test("a compact flow takes no hole anywhere", () => {
-    expect(holePlaceError(site(["prompt"], "text"), true)).toBe(
+    expect(holePlaceError(site(["prompt"], "text"), { kind: "agent" })).toBe(
       "a compact flow (top-level `kind:` and no `nodes:`) can't hold a hole: its `id:` names its node; write it with `nodes:`",
     );
   });
@@ -331,6 +362,18 @@ describe("pass 1, places", () => {
 
   test("a place reached through a merge is checked too", () => {
     expect(refusal("d: &d {output: {{o}}}\nnodes:\n  a:\n    <<: *d\n").message).toStartWith("a node's `output:`");
+  });
+
+  test("a defs entry without `nodes:` is a node; a node with `nodes:` has an expression for `output:`", () => {
+    const H = "id: f\nname: f\n";
+    const one = "defs:\n  d:\n    kind: agent\n";
+    expect(refusal(`${H}${one}    output: {{o}}\n`).message).toStartWith("a node's `output:`");
+    expect(refusal(`${H}${one}    variables: {{v}}\n`).message).toStartWith("a hole can't be the whole `variables:`");
+    expect(refusal(`${H}${one}    variables:\n      t: {{t}}\n`).message).toStartWith("`variables:` entry 't' declares");
+    const many = "defs:\n  d:\n    nodes:\n      s: !str x\n    output: ${s.output} {{tail}}\n";
+    expect(SourceDocument.parse(H + many, "t.yaml").holes.map((h) => h.keyPath)).toEqual([["defs", "d", "output"]]);
+    const inline = "nodes:\n  l:\n    kind: call\n    nodes:\n      s: !str x\n    output: {{out}}\n";
+    expect(SourceDocument.parse(H + inline, "t.yaml").holes.map((h) => h.keyPath)).toEqual([["nodes", "l", "output"]]);
   });
 
   test("a compact flow takes no hole", () => {
