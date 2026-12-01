@@ -23,7 +23,8 @@
  * the value a plain YAML document holds (`SourceDocument.parseData`), tagged `T`, its strings
  * marked as never templates. A flow file's `{{name}}` holes are listed (`SourceDocument.holes`),
  * and a hole where none may stand, or a `{{` that is neither a hole nor the escape `{{"{{"}}`, is
- * refused with a `HoleError`.
+ * refused with a `HoleError`. A filling parses as a data file whose own `!include` and
+ * `!include(str)` read, and its `{{` only as the escape (`SourceDocument.parseFilling`).
  *
  * Knows about: yaml, defaults, diagnostics, typesys.
  */
@@ -32,6 +33,6 @@ export { SourceCatalog } from "./catalog.ts";
 export type { OccurrencePath, ScalarSource, TaggedNode, TypedInclude } from "./common.ts";
 export { HoleError, SourceAccessError, SourceSyntaxError } from "./common.ts";
 export { SourceCursor } from "./cursor.ts";
-export type { IncludedValues, NonTextKey, RepeatedKey } from "./document.ts";
+export type { Fill, IncludedValues, NonTextKey, RepeatedKey } from "./document.ts";
 export { includeExample, includeTag, parseYamlLiteral, SourceDocument } from "./document.ts";
 export { readPlainScalar } from "./literals.ts";

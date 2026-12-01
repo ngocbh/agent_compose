@@ -10,8 +10,11 @@ import { isList, isRecord, type Value, type ValueRecord } from "../../typesys/in
 import { shownText } from "../../typesys/values.ts";
 import { HoleError } from "./common.ts";
 
-/** How a parse reads `{{`: holes and the escape (a flow file), or not at all (a data file or a literal). */
-export type HoleMode = "holes" | "off";
+/**
+ * How a parse reads `{{`: holes and the escape (a flow file), the escape alone (a filling), or not
+ * at all (a data file or a literal).
+ */
+export type HoleMode = "holes" | "escape" | "off";
 
 /** The escape as written: `{{"{{"}}` reads as `{{`. */
 export const HOLE_ESCAPE = '{{"{{"}}';
@@ -55,10 +58,12 @@ export function holeName(text: string): string | null {
 
 /**
  * Read a scalar's decoded `text` for `{{`: each escape reads as `{{`, and each `{{name}}` whose
- * braces and name sit on one line is a hole. Mode `off` reads nothing. `doubleQuoted` says the
- * scalar is written in double quotes, where a refusal spells the escape `{{\"{{\"}}`.
+ * braces and name sit on one line is a hole. Mode `escape` reads the escape alone, and mode `off`
+ * nothing. `doubleQuoted` says the scalar is written in double quotes, where a refusal spells the
+ * escape `{{\"{{\"}}`.
  *
- * @throws HoleError, with no range, at the first `{{` that is neither the escape nor a hole.
+ * @throws HoleError, with no range, at the first `{{` that is neither the escape nor, in mode
+ *   `holes`, a hole.
  */
 export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): ReadHoles {
   if (mode === "off" || !text.includes("{{")) return { text, holes: [], whole: false };
@@ -81,9 +86,11 @@ export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): R
     while (first < last && text[first] === " ") first++;
     while (last > first && text[last - 1] === " ") last--;
     const name = text.slice(first, last);
-    if (!closed || !HOLE_NAME.test(name)) {
-      const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
-      throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
+    const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
+    if (!closed || !HOLE_NAME.test(name)) throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
+    if (mode === "escape") {
+      const fix = `write a literal \`{{\` as \`${escape}\``;
+      throw new HoleError(`${shown(text, at, close + 2)} in a fill: a fill holds no hole; ${fix}`);
     }
     holes.push(Object.freeze({ name, start: out.length, end: out.length + close + 2 - at }));
     out += text.slice(at, close + 2);
