@@ -14,7 +14,14 @@
 
 import { typeRelation } from "../../compile/validation.ts";
 import { current } from "../../defaults.ts";
-import { closeness, compareCodeUnits, getCloseMatches, reprText, type SourceRange } from "../../diagnostics.ts";
+import {
+  closeness,
+  compareCodeUnits,
+  escapeText,
+  getCloseMatches,
+  reprText,
+  type SourceRange,
+} from "../../diagnostics.ts";
 import {
   bindingSource,
   type CallableHint,
@@ -126,7 +133,9 @@ class ToolWording {
 
   /** Tool `name` of `group` as the field writes it: `{crm: search}`, or `crm.search` in a directive. */
   ref(group: string, name: string): string {
-    return this.site === null ? `{${group}: ${name}}` : `${group}.${name}`;
+    const shownGroup = escapeText(group);
+    const shownName = escapeText(name);
+    return this.site === null ? `{${shownGroup}: ${shownName}}` : `${shownGroup}.${shownName}`;
   }
 
   /** The call of the tool `value` as written: `call: {crm: search}`, or `call(crm.search, ...)` lifted. */
@@ -436,8 +445,9 @@ export class ToolDescriptor extends NodeDescriptor {
     const [group, name] = Object.entries(raw as Readonly<Record<string, unknown>>)[0]!;
     if (typeof name !== "string" || name === "") {
       const first = Array.isArray(name) ? name[0] : undefined;
-      const example = typeof first === "string" && first !== "" ? first : "search";
-      return fail(`\`${wording.written(`{${group}: ...}`)}\` names one tool; write \`{${group}: ${example}}\``);
+      const example = typeof first === "string" && first !== "" ? escapeText(first) : "search";
+      const shown = escapeText(group);
+      return fail(`\`${wording.written(`{${shown}: ...}`)}\` names one tool; write \`{${shown}: ${example}}\``);
     }
     if (BUILTIN_TOOL_IDS.has(name as BuiltinToolId) || name === ASK_USER || name === LOAD_SKILL) {
       const bare = name === ASK_USER ? ASK : name;

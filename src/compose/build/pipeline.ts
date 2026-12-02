@@ -48,6 +48,7 @@ import {
   compareCodeUnits,
   Diagnostic,
   DiagnosticFrame,
+  escapeText,
   Failure,
   type OriginRef,
   type OriginResolver,
@@ -1923,24 +1924,25 @@ function callsToolRule(scope: CallableScope, memories: ReadonlySet<string>, diag
     const entries = Object.entries(call);
     if (entries.length !== 1 || entries[0]![0] === "") return false;
     const [group, name] = entries[0]!;
+    const shown = escapeText(group);
     if (typeof name === "string" && RESERVED_TOOL_NAMES.has(name)) {
       // A built-in in a group is the TOOL node's refusal, which shows the bare form to write; on a
       // map, `take` gets the map's own, as the bare form would.
       if (!(name === TAKE && kind === "map")) return true;
-      return builtin(name, `call: {${group}: ${name}}`);
+      return builtin(name, `call: {${shown}: ${name}}`);
     }
     const section = scope.section(group);
     const module = scope.toolModule(group);
     if (memories.has(group)) {
       if (section === null) return true;
       const what = module !== null ? "tool module" : isLibrary(group) ? "library" : "flow";
-      throw fail(`\`${group}\` is both a memory input and a ${what}; rename one`);
+      throw fail(`\`${shown}\` is both a memory input and a ${what}; rename one`);
     }
     if (section === null || module !== null) return true;
     if (isLibrary(group)) return false;
     const named = section === "defs" ? "def" : "alias";
     throw fail(
-      `\`${group}\` is a flow, not a library; a tool group named \`${group}\` is shadowed in this file, ` +
+      `\`${shown}\` is a flow, not a library; a tool group named \`${shown}\` is shadowed in this file, ` +
         `so rename the ${named} to reach it`,
       { flow: true },
     );
@@ -1949,9 +1951,9 @@ function callsToolRule(scope: CallableScope, memories: ReadonlySet<string>, diag
 
 /**
  * Read the authored sections: read the parameters, extract inline bodies, stamp flow-assert
- * origins, parse and locate the nodes, refuse a colliding `uses:` alias, bound written-value
- * nesting, refuse a tagged node `output:`, split tagged values from their contracts, and check case
- * branches.
+ * origins, parse and locate the nodes, refuse a colliding `uses:` alias, refuse a reserved flow
+ * output name or one holding a lone surrogate, bound written-value nesting, refuse a tagged node
+ * `output:`, split tagged values from their contracts, and check case branches.
  */
 function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSections {
   const { usesAliases = [], assertsCursor = null, outputsCursor = null } = options;
@@ -2024,11 +2026,13 @@ function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSecti
   // its cache.
   for (const alias of usesAliases) scope.resolve(alias);
 
-  // A record section's keys name END's inputs, beside the ones yian generates for asserts.
+  // A record section's keys name END's inputs, beside the ones yian generates for asserts, and
+  // the fields of the flow's output.
   if (isRecord(options.outputsSection) && outputsCursor?.tag == null) {
     for (const name of Object.keys(options.outputsSection)) {
-      const range = locateSourceAccess(diagnostics, () => outputsCursor?.keyRangeOf(name) ?? null);
-      rejectReservedName("flow output", name, range ?? outputsRange, diagnostics);
+      const range = locateSourceAccess(diagnostics, () => outputsCursor?.keyRangeOf(name) ?? null) ?? outputsRange;
+      checkWrittenValue(name, `flow output ${reprText(name)}`, range, diagnostics);
+      rejectReservedName("flow output", name, range, diagnostics);
     }
   }
 

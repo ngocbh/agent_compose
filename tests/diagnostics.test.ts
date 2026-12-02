@@ -12,6 +12,7 @@ import {
   compareCodeUnits,
   Diagnostic,
   DiagnosticFrame,
+  escapeText,
   FAILURE_CODES,
   Failure,
   type FailureCode,
@@ -137,6 +138,21 @@ describe("reprText", () => {
     expect(createHash("sha256").update(bits.join("")).digest("hex")).toBe(
       "0326b64c15e91a0583a1d9f8bc53f4bb534adc91a5ae096b55adaf19525ed98d",
     );
+  });
+});
+
+describe("escapeText", () => {
+  test.each([
+    ["abc", "abc"],
+    ["first-name", "first-name"],
+    ["it's \"x\"", "it's \"x\""],
+    ["back\\slash", "back\\\\slash"],
+    ["tab\there", "tab\\there"],
+    ["\ud83d", "\\ud83d"],
+    ["a\udfffb", "a\\udfffb"],
+    ["\ud83d\ude00", "\ud83d\ude00"],
+  ])("escapeText(%j) is %j: reprText's escapes, unquoted", (input, expected) => {
+    expect(escapeText(input)).toBe(expected);
   });
 });
 

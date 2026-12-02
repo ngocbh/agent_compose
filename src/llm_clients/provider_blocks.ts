@@ -13,7 +13,7 @@
  */
 
 import { current } from "../defaults.ts";
-import { compareCodeUnits } from "../diagnostics.ts";
+import { compareCodeUnits, escapeText } from "../diagnostics.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { isList, isRecord } from "../typesys/index.ts";
 import type { JsonObject, JsonValue } from "../typesys/json.ts";
@@ -90,7 +90,7 @@ export class ValidationError extends YianRangeError {
   constructor(title: string, issues: readonly Issue[]) {
     const lines = [`${issues.length} validation error${issues.length === 1 ? "" : "s"} for ${title}`];
     for (const { loc, msg } of issues) {
-      if (loc.length > 0) lines.push(loc.join("."));
+      if (loc.length > 0) lines.push(loc.map((part) => (typeof part === "string" ? escapeText(part) : part)).join("."));
       lines.push(`  ${msg}`);
     }
     super(lines.join("\n"));
@@ -465,7 +465,8 @@ function badKey(
   if (!Object.hasOwn(allowed, key)) {
     const refused = `${top.api}; allowed: ${Object.keys(allowed).sort(compareCodeUnits).join(", ")}`;
     const object = prefix === "" ? top.name : `${top.name}.${prefix.slice(0, -1)}`;
-    return { message: `\`${top.name}.${path}\` ${refused}`, unnamed: `\`${object}\` has a field that ${refused}` };
+    const message = `\`${top.name}.${prefix}${escapeText(key)}\` ${refused}`;
+    return { message, unnamed: `\`${object}\` has a field that ${refused}` };
   }
   return null;
 }
@@ -1518,7 +1519,7 @@ function writtenPath(path: string, keys: Loc, value: unknown, loc: Loc): [string
       path += `[${part}]`;
       node = node[part];
     } else if (typeof part === "string" && isRecord(node) && Object.hasOwn(node, part) && node[part] !== undefined) {
-      path += `.${part}`;
+      path += `.${escapeText(part)}`;
       node = node[part];
     } else {
       continue;

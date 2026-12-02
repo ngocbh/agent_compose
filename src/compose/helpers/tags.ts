@@ -15,6 +15,7 @@
 
 import {
   compareCodeUnits,
+  escapeText,
   getCloseMatches,
   isPrintable,
   type OriginRef,
@@ -411,8 +412,8 @@ export function suggestTag(
     }
     return `name \`${typeText}\` in \`typedefs:\` and tag with its name`;
   }
-  if (value === null) return `\`${name}: !${text}\``;
-  return `\`${name}: !${text} ${value}\``;
+  if (value === null) return `\`${escapeText(name)}: !${text}\``;
+  return `\`${escapeText(name)}: !${text} ${value}\``;
 }
 
 /**
@@ -895,7 +896,7 @@ class TaggedValueReader {
       const quoted = `!${tag} ${yamlQuoted(value)}`;
       message =
         `${reprText(label)}: a YAML tag ends at the first space; quote the text: ` +
-        (path.length === 0 ? `\`${this.label}: ${quoted}\`` : `\`${quoted}\``);
+        (path.length === 0 ? `\`${escapeText(this.label)}: ${quoted}\`` : `\`${quoted}\``);
     } else {
       return;
     }
@@ -965,7 +966,7 @@ class TaggedValueReader {
     const tag = cursor.tag;
     const include = cursor.typedInclude;
     if (include !== null) {
-      const places = error.path.length > 0 ? [`at \`${pathLabel(label, error.path)}\``] : [];
+      const places = error.path.length > 0 ? [`at \`${escapeText(pathLabel(label, error.path))}\``] : [];
       const line = includedLine(include, error.path);
       if (line !== null) places.push(`line ${line} of the file`);
       const file = includeFile(include.path, include.type);
@@ -979,7 +980,7 @@ class TaggedValueReader {
     }
     if (text === null) {
       let message = `${reprText(label)}: the value is not a valid ${tag}: ${error.message}`;
-      if (error.path.length > 0) message += ` (at \`${pathLabel(label, error.path)}\`)`;
+      if (error.path.length > 0) message += ` (at \`${escapeText(pathLabel(label, error.path))}\`)`;
       return message;
     }
     // Quoted and block text is shown quoted, so its line breaks stay escaped.
@@ -1003,14 +1004,14 @@ class TaggedValueReader {
       return (
         message +
         "; to allow null, write " +
-        (path.length === 0 ? `\`${this.label}: ${optional}\`` : `\`${optional}\``)
+        (path.length === 0 ? `\`${escapeText(this.label)}: ${optional}\`` : `\`${optional}\``)
       );
     }
     if (!valueFits(typ, text)) return message;
     const quoted = `!${tag} ${yamlQuoted(text)}`;
     message +=
       "; quote it to keep it as text: " +
-      (path.length === 0 ? `\`${this.label}: ${quoted}\`` : `\`${quoted}\``);
+      (path.length === 0 ? `\`${escapeText(this.label)}: ${quoted}\`` : `\`${quoted}\``);
     if (typeof value === "boolean") message += " (YAML reads unquoted true/false as booleans)";
     return message;
   }
@@ -1149,7 +1150,7 @@ function taggedValueMessage(cursor: SourceCursor, key: string, registry: TypeReg
 function plainTypeFix(key: string, value: Value, registry: TypeRegistry): string {
   const text = typeof value === "string" ? value.trim() : "";
   let spelled = text === "" ? null : spellTypeText(text);
-  if (spelled === null) return `write \`${key}: !<type>\`, e.g. \`${key}: !str\``;
+  if (spelled === null) return `write \`${escapeText(key)}: !<type>\`, e.g. \`${escapeText(key)}: !str\``;
   let resolved = resolveTypeText(spelled, registry);
   if (resolved === null) {
     // A leading name close to a type name is spelled as that name: `strr` gives `!str`.

@@ -22,6 +22,7 @@ import type { Edge } from "../../compile/model.ts";
 import {
   compareCodeUnits,
   type DiagnosticFrame,
+  escapeText,
   type OriginRef,
   reprText,
   type SourceRange,
@@ -286,8 +287,9 @@ export function readCallTarget(
   const def = raw[alias];
   if (typeof def !== "string" || def === "") {
     const first = Array.isArray(def) ? def[0] : undefined;
-    const example = typeof first === "string" && first !== "" ? first : "quote";
-    throw fail(`\`call: {${alias}: ...}\` names one def or tool; write \`call: {${alias}: ${example}}\``);
+    const example = typeof first === "string" && first !== "" ? escapeText(first) : "quote";
+    const shown = escapeText(alias);
+    throw fail(`\`call: {${shown}: ...}\` names one def or tool; write \`call: {${shown}: ${example}}\``);
   }
   fields["call"] = alias;
   fields["def"] = def;

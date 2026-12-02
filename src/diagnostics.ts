@@ -140,7 +140,20 @@ function hex(cp: number, width: number): string {
  */
 export function reprText(text: string): string {
   const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
-  let out = quote;
+  return quote + escaped(text, quote) + quote;
+}
+
+/**
+ * Return `text` escaped as `reprText` escapes it, without the quotes: for a name shown inside a
+ * snippet or a path, such as `${<name>.output}`, where quotes would change what it shows.
+ */
+export function escapeText(text: string): string {
+  return escaped(text, "");
+}
+
+/** Return `text` as `reprText` writes it between its quotes, escaping `quote` (none when empty). */
+function escaped(text: string, quote: string): string {
+  let out = "";
   // Iterating by code point yields a lone surrogate as one unit, as CPython sees it.
   for (const ch of text) {
     const cp = ch.codePointAt(0)!;
@@ -154,7 +167,7 @@ export function reprText(text: string): string {
     else if (cp <= 0xffff) out += "\\u" + hex(cp, 4);
     else out += "\\U" + hex(cp, 8);
   }
-  return out + quote;
+  return out;
 }
 
 // Ported from CPython 3.12 `Lib/difflib.py` (`get_close_matches`, `SequenceMatcher`)

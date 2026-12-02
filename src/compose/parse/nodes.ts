@@ -26,7 +26,7 @@
  */
 
 import { END_ID, START_ID } from "../../compile/model.ts";
-import { compareCodeUnits, reprText, type SourceRange } from "../../diagnostics.ts";
+import { compareCodeUnits, escapeText, reprText, type SourceRange } from "../../diagnostics.ts";
 import { ExpressionError } from "../../expr/expressions.ts";
 import { EXPRESSION_KEYWORDS } from "../../expr/grammar.ts";
 import { scanTemplate, Span } from "../../expr/template.ts";
@@ -118,8 +118,8 @@ export function rejectNonIdentifierInput(
 ): void {
   if (name === "" || isIdentifier(name)) return;
   throw diagnostics.error(
-    `${what} ${reprText(name)} must be an identifier (${IDENTIFIER_RULE}) so \${input.${name}} can read it; ` +
-      `try ${reprText(identifierSuggestion(name))}`,
+    `${what} ${reprText(name)} must be an identifier (${IDENTIFIER_RULE}) ` +
+      `so \${input.${escapeText(name)}} can read it; try ${reprText(identifierSuggestion(name))}`,
     { range },
   );
 }
@@ -151,7 +151,8 @@ export type ValueReader = (nodeId: string, cursor: SourceCursor) => NodeDescript
  *   line whenever an authored source exists.
  * @throws LoadError at the entry for a bad or reserved id, an untagged entry that is not a node
  *   body, or a node body that fails its kind's parse; at the `kind:` value for a non-text,
- *   removed or unknown kind; as `callsTool` throws.
+ *   removed or unknown kind; at an `input:` key holding a lone surrogate or reserved; as
+ *   `callsTool` throws.
  * @throws TypeError when a tagged entry is found and `readValue` is absent.
  */
 export function parseNodes(
@@ -244,6 +245,7 @@ function parseNode(
   if (isRecord(writtenInputs)) {
     for (const name of Object.keys(writtenInputs)) {
       const range = normalized.child("inputs").keyRangeOf(name) ?? normalized.range;
+      checkWrittenValue(name, `node ${reprText(nodeId)} input ${reprText(name)}`, range, diagnostics);
       rejectReservedName(`node ${reprText(nodeId)} input`, name, range, diagnostics);
     }
   }
@@ -326,7 +328,7 @@ function rejectReservedNodeId(nodeId: string, cursor: SourceCursor): void {
     );
   }
   if (!isIdentifier(nodeId)) {
-    const reference = nodeId ? ` so \${${nodeId}.output} can reference it` : "";
+    const reference = nodeId ? ` so \${${escapeText(nodeId)}.output} can reference it` : "";
     const suggestion = identifierSuggestion(nodeId);
     const hint = suggestion ? `; try ${reprText(suggestion)}` : "";
     throw diagnostics.error(
