@@ -686,8 +686,8 @@ export async function disposeBackground(log: string | null = null): Promise<void
 /**
  * The tool module threads kept past their segment for the background calls they run, by the run
  * log's real path, then the module's real path. The run's next segment here takes its thread back;
- * one no segment holds closes once its last background call settles, or as this process detaches
- * from the run (`disposeBackground`).
+ * one no segment holds closes once its last background call returns, or a grace after the calls
+ * it still runs were all stopped, or as this process detaches from the run (`disposeBackground`).
  */
 const KEPT_MODULES = new Map<string, Map<string, StartedToolModule>>();
 
@@ -5869,7 +5869,10 @@ async function openRunModules(
       try {
         const both = signal === null ? stop : AbortSignal.any([signal, stop]);
         const kept = log === null ? undefined : KEPT_MODULES.get(log)?.get(path);
-        if (kept !== undefined) KEPT_MODULES.get(log!)!.delete(path);
+        if (kept !== undefined) {
+          KEPT_MODULES.get(log!)!.delete(path);
+          kept.thread.keep(false);
+        }
         const { thread, listing } = kept ?? (await startToolModule(path, key, both, codeRoot));
         const started = { path, key, thread, listing };
         try {
@@ -5902,8 +5905,9 @@ async function openRunModules(
 /**
  * Close a segment's tool module threads together; never rejects. With the run's `log` (its real
  * path), a thread that runs background calls is kept for the run's next segment here instead
- * (`KEPT_MODULES`), and closes once it serves nothing more (`idle`), unless a segment holds it
- * again then.
+ * (`KEPT_MODULES`), and closes once it serves nothing more, or runs only calls their owner stopped
+ * that outlast `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (`released`), unless a segment holds it again
+ * then.
  */
 async function closeRunModules(modules: readonly StartedToolModule[], log: string | null = null): Promise<void> {
   const closing: StartedToolModule[] = [];
@@ -5914,7 +5918,10 @@ async function closeRunModules(modules: readonly StartedToolModule[], log: strin
     }
     const kept = KEPT_MODULES.get(log) ?? new Map<string, StartedToolModule>();
     KEPT_MODULES.set(log, kept.set(module.path, module));
-    void module.thread.idle().then(() => {
+    module.thread.keep(true);
+    // A call stopped by its owner (its time limit, a cancel, the run's end) whose tool ignores the
+    // stop has the grace to return, as an `onYield` hook has to answer.
+    void module.thread.released(current().backgroundYieldGraceSeconds * 1000).then(() => {
       if (kept.get(module.path) !== module) return;
       kept.delete(module.path);
       void closeThreads([module]);

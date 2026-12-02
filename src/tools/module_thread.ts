@@ -42,7 +42,7 @@ import { SHARE_ENV, Worker } from "node:worker_threads";
 import { current } from "../defaults.ts";
 import { compareCodeUnits, reprText } from "../diagnostics.ts";
 import type { ConsoleMethod } from "../events.ts";
-import { realScheduler } from "../platform.ts";
+import { realScheduler, unrefScheduler } from "../platform.ts";
 import { packFiles, unpackFiles } from "../typesys/crossing.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { canonicalJson } from "../typesys/json.ts";
@@ -88,6 +88,8 @@ interface OpenRequest {
   readonly console: ConsoleSink | null;
   /** A call's context in background mode, which takes its progress and notes; else `null`. */
   readonly background: BackgroundContext | null;
+  /** A call's stop (`ctx.signal`); `null` for any other request. */
+  readonly stop: AbortSignal | null;
 }
 
 /** A call in background mode, as its hook is asked about it: the id its request was posted with, and its end here. */
@@ -159,8 +161,10 @@ export class ToolModuleThread {
   /** Why every later request fails, once a fresh thread couldn't take over. */
   #broken: ToolModuleError | null = null;
   #terminated = false;
-  /** Resolves once no request is open (`idle`), while one waits for it. */
-  #idle: PromiseWithResolvers<void> | null = null;
+  /** Whether the thread is kept past its segment (`keep`). */
+  #kept = false;
+  /** Resolves at the next request opened or settled, or call stopped, while one waits for it. */
+  #change: PromiseWithResolvers<void> | null = null;
 
   /**
    * Start the thread of the module at `path`.
@@ -188,14 +192,35 @@ export class ToolModuleThread {
   }
 
   /**
-   * Resolve once no request is open, a macrotask after the last settles: the registry checks a
-   * call's result right after it returns, so that check is open by then.
+   * Mark the thread kept past its segment, or taken back by one: while kept, a call whose stop
+   * aborted no longer keeps this process alive.
    */
-  async idle(): Promise<void> {
-    do {
-      if (this.#open.size > 0) await (this.#idle ??= Promise.withResolvers()).promise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    } while (this.#open.size > 0);
+  keep(kept: boolean): void {
+    this.#kept = kept;
+    this.#hold();
+  }
+
+  /**
+   * Resolve once the thread serves nothing more, a macrotask after its last request settles (the
+   * registry checks a returned call's result right after, so that check is open by then), or once
+   * every request still open is a call whose stop aborted, and has been for `graceMs`: its tool
+   * ignores the stop.
+   */
+  async released(graceMs: number): Promise<void> {
+    for (;;) {
+      const change = (this.#change ??= Promise.withResolvers()).promise;
+      if (this.#open.size === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (this.#open.size === 0) return;
+      } else if ([...this.#open.values()].every((request) => request.stop?.aborted === true)) {
+        const done = new AbortController();
+        // On unref'd timers: the grace never holds this process.
+        const slept = unrefScheduler.sleep(graceMs, done.signal).then(() => true, () => false);
+        const graced = await Promise.race([slept, change.then(() => false)]);
+        done.abort();
+        if (graced) return;
+      } else await change;
+    }
   }
 
   /**
@@ -360,6 +385,7 @@ export class ToolModuleThread {
   async terminate(): Promise<void> {
     this.#terminated = true;
     ToolModuleThread.#live.delete(this);
+    this.#hold();
     await this.#worker.terminate();
   }
 
@@ -431,18 +457,24 @@ export class ToolModuleThread {
     if (this.#ended !== null) return Promise.reject(this.#ended);
     const id = ++this.#lastId;
     const worker = this.#worker;
-    const abort = (): void => worker.postMessage({ kind: "abort", id, reason: crossedReason(signal!.reason) } satisfies ToolModuleRequest);
+    const abort = (): void => {
+      worker.postMessage({ kind: "abort", id, reason: crossedReason(signal!.reason) } satisfies ToolModuleRequest);
+      this.#hold();
+      this.#changed();
+    };
     const interrupt = (): void => worker.postMessage({ kind: "interrupt", id } satisfies ToolModuleRequest);
     const steer = (): void => worker.postMessage({ kind: "steer", id } satisfies ToolModuleRequest);
     const move = (): void => worker.postMessage({ kind: "moved", id } satisfies ToolModuleRequest);
     const relays = [[signal, abort], [interrupted, interrupt], [steered, steer], [background?.moved, move]] as const;
     return new Promise((resolve, reject) => {
       const request = make(id);
-      if (this.#open.size === 0) worker.ref();
       const release = () => {
         for (const [from, relay] of relays) from?.removeEventListener("abort", relay);
       };
-      this.#open.set(id, { resolve, reject, release, call: request.kind === "call", console: sink, background });
+      const call = request.kind === "call";
+      this.#open.set(id, { resolve, reject, release, call, console: sink, background, stop: call ? (signal ?? null) : null });
+      this.#hold();
+      this.#changed();
       try {
         worker.postMessage(request);
       } catch (error) {
@@ -512,12 +544,25 @@ export class ToolModuleThread {
   #settled(id: number): void {
     this.#open.get(id)?.release();
     this.#open.delete(id);
-    // A thread being terminated stays referenced until it exits, or Node's loop may end first.
-    if (this.#open.size === 0 && !this.#terminated) this.#worker.unref();
-    if (this.#idle !== null && this.#open.size === 0) {
-      this.#idle.resolve();
-      this.#idle = null;
-    }
+    this.#hold();
+    this.#changed();
+  }
+
+  /**
+   * Reference the thread's handle while it keeps this process alive: while it is being terminated,
+   * so Node's loop can't end before it exits, and while a request is open, but for a stopped
+   * call's while the thread is kept.
+   */
+  #hold(): void {
+    const holds = this.#terminated || [...this.#open.values()].some((request) => !(this.#kept && request.stop?.aborted === true));
+    if (holds) this.#worker.ref();
+    else this.#worker.unref();
+  }
+
+  /** Wake whoever waits for the thread's requests to change (`released`). */
+  #changed(): void {
+    this.#change?.resolve();
+    this.#change = null;
   }
 
   /**

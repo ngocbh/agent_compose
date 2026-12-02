@@ -42,7 +42,7 @@ import { ToolModuleThread } from "../src/tools/module_thread.ts";
 import { mcpServer } from "../src/tools/mcp.ts";
 import { FakeMemory } from "./helpers/memory_fakes.ts";
 import { expectClosed, hostEnv, killMarkers, stdioOptions } from "./helpers/mcp_helpers.ts";
-import { chatLoop, sendsOf, until } from "./helpers/background_flows.ts";
+import { chatLoop, sendsOf, spawnChild, until } from "./helpers/background_flows.ts";
 import { backgroundModule } from "./helpers/background_module.ts";
 import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
@@ -674,6 +674,39 @@ test("a kept module thread checks a call's result after the call returns, before
   await until(() => sendsOf(log).some((sent) => sent.key?.endsWith(":end") === true));
   expect(sendsOf(log).at(-1)!.background).toMatchObject({ outcome: "done", result: "built and checked" });
 });
+
+/** A module whose `build` moves at once, stops at its 1 s time limit, and ignores the stop: it never returns. */
+const STUCK = `export const build = { name: "build", description: "Build.", parameters: { type: "object", properties: {} },
+  background: { wait: 0, timeLimit: 1 }, execute: () => new Promise(() => {}) };\n`;
+
+test("a kept thread whose calls were all stopped, their tools ignoring it, closes after the grace", async () => {
+  writeFileSync(join(dir, "build.ts"), STUCK);
+  const log = join(dir, "log.jsonl");
+  const env = hostEnv(dir, { YIAN_BACKGROUND_YIELD_GRACE_SECONDS: "1" });
+  const drive = { log, env, models: serving(new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")])) };
+  const before = moduleThreadCounts().open;
+  await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, drive);
+  await send(log, "m", userText("go"), { env });
+  await advance(drive);
+  expect(moduleThreadCounts().open - before).toBe(1);
+
+  await until(() => sendsOf(log).some((sent) => sent.key?.endsWith(":end") === true));
+  expect(sendsOf(log).at(-1)!.background).toMatchObject({ outcome: "timed_out" });
+  await until(() => moduleThreadCounts().open === before);
+});
+
+test("a host whose stopped module call never returns still exits: the kept thread doesn't hold its process", async () => {
+  const child = spawnChild("yian-module-child.ts", [dir]);
+  try {
+    expect(await child.line()).toBe("ended");
+    const ended = Date.now();
+    expect(await child.exited).toBe(0);
+    // Its kept thread waits out a 10 s grace for the stuck call, unreferenced.
+    expect(Date.now() - ended).toBeLessThan(5_000);
+  } finally {
+    child.kill();
+  }
+}, 30_000);
 
 test("a run checks a module tool's label at its start, as a host tool's", async () => {
   writeFileSync(join(dir, "build.ts"), backgroundModule(join(dir, "done"), { label: "Ada" }));

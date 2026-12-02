@@ -322,8 +322,10 @@ Loading a flow and `yian check` never import a module; they check that its file 
 start and each resume (each `advance`, for a host) imports the modules the flow's nodes reach,
 each once, on a thread of its own, and lists their tools. The threads end when the run ends,
 stops or waits, but for a thread running a call that moved to the background: it is kept, the
-run's next segment in this process uses it again, and it ends once its last such call settles, or
-when the host [detaches](/embedding/#background-calls-lifetime) the run's calls.
+run's next segment in this process uses it again, and it ends once its last such call returns, or
+when the host [detaches](/embedding/#background-calls-lifetime) the run's calls. A call stopped
+by its time limit, a cancel or the run's end has `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) to
+return; then its thread ends all the same, and it never keeps the process alive meanwhile.
 
 - A module's top-level code runs at every start and resume, so keep it cheap and free of side
   effects.
