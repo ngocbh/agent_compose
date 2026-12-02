@@ -1034,15 +1034,20 @@ export type BackgroundSettledDelivery = "held" | "refused" | "none";
 
 const SETTLED_DELIVERIES: readonly BackgroundSettledDelivery[] = ["held", "refused", "none"];
 
+/** How a call a `background_settled` settles ended: as an end note says, or `lost` with its process. */
+export type BackgroundSettledOutcome = BackgroundEndOutcome | "lost";
+
+const SETTLED_OUTCOMES: readonly BackgroundSettledOutcome[] = [...BACKGROUND_END_OUTCOMES, "lost"];
+
 /**
  * A background call's end, settled with no note sent for it: it ended while the host held notes
  * (`held`), or the run refused its end note (`refused`); `none` is kept for an end no note is
- * meant for. Frozen.
+ * meant for. A `refused` one also settles what a call owes when its notes can never go. Frozen.
  */
 export class BackgroundSettledRecord {
   /** The call's handle; non-empty. */
   readonly handle: string;
-  readonly outcome: BackgroundEndOutcome;
+  readonly outcome: BackgroundSettledOutcome;
   readonly delivered: BackgroundSettledDelivery;
   /** The call's whole result, well-formed text; `null` for none. */
   readonly result: string | null;
@@ -1052,11 +1057,9 @@ export class BackgroundSettledRecord {
    * @throws RangeError when the handle is empty, the outcome or `delivered` is unknown, or the
    *   result holds a lone surrogate.
    */
-  constructor(fields: { handle: string; outcome: BackgroundEndOutcome; delivered: BackgroundSettledDelivery; result: string | null }) {
+  constructor(fields: { handle: string; outcome: BackgroundSettledOutcome; delivered: BackgroundSettledDelivery; result: string | null }) {
     this.handle = requireName(fields.handle, "handle");
-    if (!BACKGROUND_END_OUTCOMES.includes(fields.outcome)) {
-      throw new YianRangeError(`background outcome must be one of ${BACKGROUND_END_OUTCOMES.join(", ")}`);
-    }
+    if (!SETTLED_OUTCOMES.includes(fields.outcome)) throw new YianRangeError(`background outcome must be one of ${SETTLED_OUTCOMES.join(", ")}`);
     if (!SETTLED_DELIVERIES.includes(fields.delivered)) throw new YianRangeError(`delivered must be one of ${SETTLED_DELIVERIES.join(", ")}`);
     if (fields.result !== null && typeof fields.result !== "string") throw new YianTypeError("background result must be a string or null");
     if (fields.result?.isWellFormed() === false) throw new YianRangeError("background result must be well-formed text, with no lone surrogate");

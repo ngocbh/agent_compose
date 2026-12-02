@@ -847,7 +847,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 21 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -1263,7 +1263,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
     expect(scan.background.calls.get(CALL)).toMatchObject({ state: "open", label: "build 1" });
   });
 
-  test("a stored scan keeps its background calls, and an index of version 14 to 20 is rebuilt", async () => {
+  test("a stored scan keeps its background calls, and an index of version 14 to 21 is rebuilt", async () => {
     const { log } = await ranToEnd(BRANCH);
     yieldIntoLog(log, CALL, { inbox: "m", label: "build 1" });
     const scan = scanOf(log);
@@ -1283,11 +1283,11 @@ describe("the run scan, shared by inspectRun and the index", () => {
         reader.close();
       }
     };
-    expect(stored()).toEqual({ background: scan.background, version: { user_version: 21 * 1000 + SCHEMA_VERSION } });
+    expect(stored()).toEqual({ background: scan.background, version: { user_version: 22 * 1000 + SCHEMA_VERSION } });
     // Version 14's scans hold no background calls; version 15's fold no end note's settle; version 16's count no notes;
     // version 17's hold no note sends or owed notes; version 18's fold no cancels; version 19's no shown ends;
-    // version 20's no cancels by node.
-    for (const version of [14, 15, 16, 17, 18, 19, 20]) {
+    // version 20's no cancels by node; version 21's no lost notes.
+    for (const version of [14, 15, 16, 17, 18, 19, 20, 21]) {
       const db = openSqlite(join(runs, "index.sqlite"));
       db.exec(`UPDATE runs SET scan = json_remove(scan, '$.background'); PRAGMA user_version = ${version * 1000 + SCHEMA_VERSION}`);
       db.close();
@@ -1297,7 +1297,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
         updateRunIndex(runs);
       });
       expect(warnings).toEqual([]);
-      expect(stored()).toEqual({ background: scan.background, version: { user_version: 21 * 1000 + SCHEMA_VERSION } });
+      expect(stored()).toEqual({ background: scan.background, version: { user_version: 22 * 1000 + SCHEMA_VERSION } });
     }
   });
 

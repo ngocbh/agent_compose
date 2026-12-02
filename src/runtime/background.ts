@@ -368,6 +368,7 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     const call = b.calls.get(send.handle)!;
     call.sent.push(seq);
     if ("outcome" in send) Object.assign(call, { state: "settled", outcome: send.outcome, delivered: "note", settledAt: seq, endSent: seq });
+    else if ("lost" in send) Object.assign(call, { state: "settled", outcome: "lost", delivered: "note", settledAt: seq, endSent: seq });
     else if ("note" in send) call.notes = Math.max(call.notes, send.note);
     else if ("again" in send) {
       call.owed = call.owed.filter((owed) => owed !== send.again);
@@ -379,10 +380,12 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
   }
   if (record instanceof BackgroundSettledRecord) {
     const call = b.calls.get(record.handle);
-    // The run refuses one for a call that isn't open.
+    // A refused one drops what the call owes, whose notes can never go; the run refuses any other for a call that isn't open.
+    if (call?.state === "settled" && record.delivered === "refused") Object.assign(call, { delivered: "refused", owed: [] });
     if (call?.state !== "open") return;
     Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     if (record.delivered === "held") call.owed.push(seq);
+    if (record.delivered === "refused") call.owed = [];
     return;
   }
   if (record instanceof BackgroundCancelledRecord) {
