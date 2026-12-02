@@ -8,8 +8,9 @@
  * A child moves only when its driver runs a pass (`runFlow`, then `advance`): `advance` refuses a
  * run whose engine still loops, so a second caller would race the first. A delivery reaches a
  * live engine directly or is appended to the log offline; either way the deliverer then nudges
- * the driver, which runs one more pass once the current one ends. Nothing else wakes a waiting
- * run at its `wakeAt`, so between passes the driver sleeps until then.
+ * the driver, which runs one more pass once the current one ends. A note of a child's background
+ * call nudges it too. Nothing else wakes a waiting run at its `wakeAt`, so between passes the
+ * driver sleeps until then.
  *
  * Every status a child publishes carries the replies and memory notes no reader has marked read
  * (`markRead`), so a reader that falls behind loses none; asks are always the run's open ones.
@@ -42,11 +43,11 @@
  * `dispose`, never to the call that started them.
  *
  * Knows about: the run boundary (`runFlow`, `advance`, the deliveries, `pendingCalls`, `inspectRun`,
- * `runLogPath`, the gate's hook, its input intake and library refusal), the run log's records and
- * their reader, input coercion, the waits' `wakeAt` and seqs, the platform's scheduler, folder
- * tidying and warnings, compose, memory's base type, the run events, the host tool API and its
- * errors, the tool registry and the `pending` marker, skills, types and values, and the label
- * checks.
+ * `runLogPath`, the gate's hook, its input intake and library refusal, the background calls'
+ * options and detach), the run log's records and their reader, input coercion, the waits'
+ * `wakeAt` and seqs, the platform's scheduler, folder tidying and warnings, compose, memory's base
+ * type, the run events, the host tool API and its errors, the tool registry and the `pending`
+ * marker, skills, types and values, and the label checks.
  */
 
 import { randomUUID } from "node:crypto";
@@ -71,10 +72,10 @@ import {
   close,
   complete,
   type ConsoleHook,
-  disposeBackground,
   type DeliveryOptions,
   type DeliveryRefusal,
   DeliveryRefused,
+  disposeBackground,
   hostInputs,
   inspectRun,
   interrupt,
@@ -1814,7 +1815,7 @@ export class ChildFlows {
         child.fresh.push({ kind: "reply", text: writeAsText(event.output as Value) });
       }
     };
-    // Its calls' labels may pass for no one its agents hear from.
+    // Its calls' labels may not read as its owner's, its people's or a label above it.
     const people = [child.owner.label, ...child.owner.people, ...child.owner.heard];
     // A call's end, or a loud note, moves it; a quiet note waits for its next turn.
     const onNote = (note: NoteEvent) => {
