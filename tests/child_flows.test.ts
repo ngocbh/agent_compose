@@ -62,6 +62,7 @@ import { ReportedToolError } from "../src/tools/errors.ts";
 import type { BeforeToolCall, GatedCall, GateDecision } from "../src/tools/gate.ts";
 import { type FunctionTool, tool } from "../src/tools/function_tools.ts";
 import { BackgroundDetached, isBackgroundCancelled } from "../src/tools/background.ts";
+import type { JsonObject } from "../src/typesys/json.ts";
 import { TypedValue } from "../src/typesys/values.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
 import { slowTool } from "./helpers/background_flows.ts";
@@ -124,10 +125,18 @@ async function until(check: () => boolean): Promise<void> {
   while (!check()) await new Promise((resolve) => setTimeout(resolve, 1));
 }
 
-/** Child `id`'s first status numbered after `after` (default: any) that isn't `running`. */
+/**
+ * Child `id`'s first status numbered after `after` (default: any) that isn't `running`.
+ *
+ * @throws When its driver stops, or its waits are cancelled, before it publishes one.
+ */
 async function settled(children: ChildFlows, id: string, after = 0): Promise<ChildStatus> {
   let status = children.status(id);
-  while (status.seq <= after || status.status === "running") status = await children.next(id, status.seq);
+  while (status.seq <= after || status.status === "running") {
+    const next = await children.next(id, status.seq);
+    if (next.seq === status.seq) throw new Error(`run ${id} published no status after ${status.seq}`);
+    status = next;
+  }
   return status;
 }
 
@@ -3914,7 +3923,8 @@ nodes:
       reply:
         kind: agent
         input: {got: "\${heard.output.events}"}
-        prompt: "heard \${got}"
+        prompt:
+          - \${got}
         tools: [build]
         steer_inbox: \${input.m}
         background_tools: true
@@ -3927,6 +3937,41 @@ output: \${chat.output.said}
 describe("background calls", () => {
   // No test leaves a call running into the next.
   afterEach(() => disposeBackground());
+
+  /**
+   * The driver with `text` (`BUILDS`) started as `r1` by the chat, or by an owner reporting to the
+   * run at `log`, its `build` moving each call at once; once the owner's model said "go", the
+   * child's agent moved a call of `build` per call of the model's first reply (`builds`), said
+   * "started" and waits at its take. The model then answers with `replies`.
+   */
+  async function movedCall(options: { text?: string; builds?: number; log?: string | null; replies?: Response[] } = {}) {
+    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")] } = options;
+    const build = slowTool({ wait: 0 });
+    const calls = Array.from({ length: builds }, (_, at): [string, JsonObject, string] => ["build", {}, `c${at + 1}`]);
+    const model = new ScriptedModel([callReply(...calls), textReply("started"), ...replies], XAI);
+    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED) });
+    const owner = log === null ? chat(children) : reporting(children, log);
+    const started = await owner.start(await flow(text), {}, { tools: { build: build.tool } });
+    const first = await settled(children, "r1");
+    await owner.message("r1", "m", "go");
+    const status = await settled(children, "r1", first.seq);
+    return { children, owner, build, model, status, log: started.log };
+  }
+
+  test(
+    "a background call's end note wakes its resting child, whose agent reads it signed by the call's label",
+    async () => {
+      const { children, build, model, status } = await movedCall();
+      expect(status).toMatchObject({ status: "waiting", replies: ["started"] });
+      build.finish("done");
+      const woke = await settled(children, "r1", status.seq);
+      expect(woke).toMatchObject({ status: "waiting", replies: ["started", "got it"] });
+      expect(model.requests).toHaveLength(3);
+      const note = model.requests[2]!.messages.at(-1)!;
+      expect([note.author, note.text()]).toEqual(["build 1", expect.stringContaining("build 1 (handle `")]);
+    },
+    TIMEOUT,
+  );
 
   test(
     "a child's background labels may not read as its owner's, its people's or a label above it, nor take a reserved stem",

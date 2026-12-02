@@ -83,6 +83,7 @@ import {
   libraryRunMessage,
   loadRecordedFlow,
   type MemoryDrift,
+  type NoteEvent,
   type PendingCall,
   pendingCalls,
   release,
@@ -1787,7 +1788,11 @@ export class ChildFlows {
     };
     // Its calls' labels may pass for no one its agents hear from.
     const people = [child.owner.label, ...child.owner.people, ...child.owner.heard];
-    const background = { people, reserved: this.#options.background?.reserved ?? null };
+    // A call's end, or a loud note, moves it; a quiet note waits for its next turn.
+    const onNote = (note: NoteEvent) => {
+      if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);
+    };
+    const background = { people, reserved: this.#options.background?.reserved ?? null, onNote };
     const common = {
       tools: child.tools,
       skills: child.skills,
