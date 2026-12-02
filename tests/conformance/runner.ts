@@ -1579,7 +1579,7 @@ export async function main(
   let passed = 0;
   let failed = 0;
   let pending = 0;
-  Object.assign(SWEEP_COUNTS, { open: 0, lost: 0 });
+  Object.assign(SWEEP_COUNTS, { open: 0, owed: 0, lost: 0 });
   const fixturesDir = join(dirname(casesDir), "fixtures");
   for (const entry of selected) {
     let failure: string | undefined;
@@ -1626,9 +1626,11 @@ export async function main(
   }
   const cases = selected.length === 1 ? "case" : "cases";
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
-  const { open, lost } = SWEEP_COUNTS;
+  const { open, owed, lost } = SWEEP_COUNTS;
   const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
-  if (open + lost > 0) write(`crash sweep: read ${cuts(open)} with an open background call or an owed note as a lost note, ${cuts(lost)} as a lost move`);
+  if (open + owed + lost > 0) {
+    write(`crash sweep: read ${cuts(open)} with an open background call as a lost note, ${cuts(owed)} with only owed notes, ${cuts(lost)} as a lost move`);
+  }
   return failed > 0 ? 1 : 0;
 }
 
@@ -4003,19 +4005,21 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
 
 /**
  * @internal Return, for each `k` whose records `0..k` of `records` hold an open background call,
- * or a note a hold withheld that wasn't sent again (an owed one), the handles of those calls, by
- * the run scan's own fold (never `backgroundOf`, which reads the run's end through `scanStatus`). A
- * cut there leaves them to the resume's reconcile.
+ * or a note a hold withheld that wasn't sent again (an owed one), the handles of the open calls and
+ * of the settled ones that owe, by the run scan's own fold (never `backgroundOf`, which reads the
+ * run's end through `scanStatus`). A cut there leaves them to the resume's reconcile.
  */
-export function openBackgroundCuts(records: readonly RecordEnvelope[]): Map<number, string[]> {
+export function openBackgroundCuts(records: readonly RecordEnvelope[]): Map<number, { open: string[]; owed: string[] }> {
   const scan = emptyRunScan();
-  const open = new Map<number, string[]>();
+  const cuts = new Map<number, { open: string[]; owed: string[] }>();
   for (const envelope of records) {
     foldRunScan(scan, envelope);
-    const calls = [...scan.background.calls.values()].filter((call) => call.state === "open" || call.owed.length > 0);
-    if (calls.length > 0) open.set(envelope.seq, calls.map((call) => call.handle));
+    const calls = [...scan.background.calls.values()];
+    const open = calls.flatMap((call) => (call.state === "open" ? [call.handle] : []));
+    const owed = calls.flatMap((call) => (call.state !== "open" && call.owed.length > 0 ? [call.handle] : []));
+    if (open.length + owed.length > 0) cuts.set(envelope.seq, { open, owed });
   }
-  return open;
+  return cuts;
 }
 
 /**
@@ -4026,8 +4030,8 @@ function waitsForNotes(result: RunResult): boolean {
   return result.status === "waiting" && result.waits.every((wait) => wait.tool === "take") && result.background.length === 0;
 }
 
-/** How many cuts the crash sweeps read as a lost note (an open background call or an owed note), and as a lost move. */
-export const SWEEP_COUNTS = { open: 0, lost: 0 };
+/** How many cuts the crash sweeps read as a lost note (an open background call), with only owed notes, and as a lost move. */
+export const SWEEP_COUNTS = { open: 0, owed: 0, lost: 0 };
 
 /**
  * Run a `run` case's crash sweep. An uncut run writes N records; then, for each k in 0..N-2, a run
@@ -4308,9 +4312,12 @@ export async function crashSweep(
     if (lostMove) SWEEP_COUNTS.lost += 1;
     // The calls open or owing at the cut: the resume's reconcile gives each a quiet lost note, or
     // sends what it owes, where the uncut run sent its end note.
-    const loose = openCuts.get(k) ?? [];
-    if (loose.length > 0) SWEEP_COUNTS.open += 1;
-    const changed = lostMove || loose.length > 0 || [...closing].some((callId) => awaited(callId, k));
+    const { open: lostAt = [], owed: owedAt = [] } = openCuts.get(k) ?? {};
+    const loose = [...lostAt, ...owedAt];
+    if (lostAt.length > 0) SWEEP_COUNTS.open += 1;
+    else if (owedAt.length > 0) SWEEP_COUNTS.owed += 1;
+    // Only a lost note changes the course; a note owed and sent again at the reconcile doesn't.
+    const changed = lostMove || lostAt.length > 0 || [...closing].some((callId) => awaited(callId, k));
     // The stub, hook and module calls before the resume: the resume's are the ones after.
     const stubsBefore = new Map([...scripted.calls].map(([name, list]) => [name, list.length]));
     const [checksBefore, modulesBefore] = [scripted.gateCalls.length, moduleCalls.length];
@@ -4337,7 +4344,9 @@ export async function crashSweep(
     } catch (error) {
       throw new CaseFailure(`the resume raised${at}\n${failureText(error)}`);
     }
-    if (undelivered.length > 0 && !changed) {
+    // A release the cut run made, whose resend the cut refused, is done: the reconcile sent what it owed.
+    const released = owedAt.length > 0 && undelivered.every((item) => item["release_notes"] === true);
+    if (undelivered.length > 0 && !changed && !released) {
       throw new CaseFailure(`the resume ended with ${itemsText(undelivered.length)} undelivered${at}`);
     }
     checkReleasedFirst(log, scripted.runs, at);
@@ -4373,6 +4382,11 @@ export async function crashSweep(
       const call = reconciled.background.calls.get(handle)!;
       if (call.state === "open" || (owing && call.owed.length > 0)) {
         throw new CaseFailure(`background call ${handle}, left to the resume by the cut, still ${call.state === "open" ? "runs" : "owes a note"}${at}`);
+      }
+      // One lost note at most, and one for a call it settled.
+      const lostNotes = records.filter(({ record }) => record instanceof PoolCommitRecord && record.sendKey === `background:${handle}:lost`).length;
+      if (lostNotes > 1 || (lostAt.includes(handle) && call.outcome === "lost" && call.delivered === "note" && lostNotes !== 1)) {
+        throw new CaseFailure(`background call ${handle}, left to the resume by the cut, got ${lostNotes} lost notes${at}`);
       }
     }
     const after = records.slice(k + 1).flatMap(({ record }) => (record instanceof NodeStepRecord ? [record] : []));
@@ -4437,10 +4451,10 @@ export async function crashSweep(
     // uncut run took before that note must still be taken, the cut nodes' for a lost move, every
     // agent's for a lost note.
     const lostModels = new Set<string>();
-    if (lostMove || loose.length > 0) {
-      const notes = [...[...closing].filter((callId) => moved.has(callId)), ...loose].map((callId) => noteSeqs.get(callId) ?? Infinity);
+    if (lostMove || lostAt.length > 0) {
+      const notes = [...[...closing].filter((callId) => moved.has(callId)), ...lostAt].map((callId) => noteSeqs.get(callId) ?? Infinity);
       const noteAt = Math.min(...notes);
-      const nodes = loose.length > 0 ? Object.keys(get(spec, "models", {}) as Case) : [...open.keys()];
+      const nodes = lostAt.length > 0 ? Object.keys(get(spec, "models", {}) as Case) : [...open.keys()];
       for (const node of nodes) {
         const label = `host.models.${node}.agent`;
         const total = (get(get(get(spec, "models", {}) as Case, node, {}) as Case, "agent", []) as Value[]).length;
@@ -4469,8 +4483,10 @@ export async function crashSweep(
     const overran = [...overruns].some((label) => resumed.failure?.message === `\`${label}\` is used up`);
     if (strong && !changed) {
       compare(`output${at}`, output(resumed, flow), output(uncut, flow), { byValue: true });
-      compare(`node outcomes${at}`, outcomes(log), expected);
-    } else if (resumed.status !== uncut.status && !(changed && overran) && !((lostMove || loose.length > 0) && waitsForNotes(resumed))) {
+      // An end a hold held, written again at the reconcile, gives no time: when it ended is unknown there.
+      const untimed = (value: unknown) => (owedAt.length === 0 ? value : JSON.parse(JSON.stringify(value).replace(/\) ended after \d+ s: /g, ") ended: ")));
+      compare(`node outcomes${at}`, untimed(outcomes(log)), untimed(expected));
+    } else if (resumed.status !== uncut.status && !(changed && overran) && !((lostMove || lostAt.length > 0) && waitsForNotes(resumed))) {
       // Without the strong oracle, a resume still ends as the uncut run did.
       throw new CaseFailure(`the resume ${resumed.status}, the uncut run ${uncut.status}${at}`);
     }
