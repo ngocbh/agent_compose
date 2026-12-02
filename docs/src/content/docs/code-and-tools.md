@@ -328,7 +328,8 @@ by its time limit, a cancel or the run's end has `YIAN_BACKGROUND_YIELD_GRACE_SE
 return; then its thread ends all the same, and it never keeps the process alive meanwhile.
 
 - A module's top-level code runs at every start and resume, so keep it cheap and free of side
-  effects.
+  effects. A kept thread is used again in its process without importing the module again, so a
+  change to the module shows only once a fresh thread starts.
 - One thread serves every call to its module, interleaved; a call that blocks the thread stalls
   only that module's calls.
 - The thread is **not a sandbox**, as CODE's worker isn't. Under a code root, what it imports

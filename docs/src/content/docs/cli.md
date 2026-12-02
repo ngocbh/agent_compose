@@ -170,10 +170,12 @@ Lines you type or paste while the flow replies wait, in order, for the next prom
 
 A tool call that moves to the [background](/agents/#background-calls) reports back on its own: when
 its note comes, the flow moves as it would for a line, and its reply prints with nothing typed.
-Leaving the chat (`/exit`, Ctrl-D or a cancel) detaches the calls still running; `yian run --resume
-LOG` then gives each one a note that its outcome is unknown, or picks a resumable one back up.
-Without a chat, `yian run` exits once the run returns, and the calls still running end with the
-process; the next resume treats them the same way.
+Ending the chat (`/exit`, Ctrl-D, or Ctrl-C at the prompt) ends a chat loop's run, and the run's
+end cancels the calls still running. A chat that stops while its run still waits (on a signal, a
+failure, or another input the run waits on) detaches them instead: `yian run --resume LOG` then
+gives each one a note that its outcome is unknown, or picks a resumable one back up. Without a
+chat, `yian run` exits once the run returns, and the calls still running end with the process; the
+next resume treats them the same way.
 
 A chat that stops prints `continue with: yian run --resume LOG`; run it on a terminal to go on.
 

@@ -1322,7 +1322,7 @@ output: done
    * `yian run`'s chat on MODULE_CHAT, at its prompt after `started`: the agent called `build`,
    * which moved at once and runs until `flag` exists. Its model answers `replies` after that.
    */
-  async function moduleChatWithAMovedCall(replies = [textReply("it built"), textReply("bye")]) {
+  async function moduleChatWithAMovedCall(replies = [textReply("it built"), textReply("bye")], flow = MODULE_CHAT) {
     const { io, stdin, stdout, stderr } = chatIo({ tty: true, env: XAI });
     const flag = join(tmp, "done");
     writeFileSync(join(tmp, "build.ts"), backgroundModule(flag));
@@ -1330,7 +1330,7 @@ output: done
     const log = join(tmp, "module-chat.jsonl");
     const options = { inputValues: [], quiet: true, verbose: false, engineTrace: false, mcpConfig: [], memory: [], json: false, log };
     const threads = ToolModuleThread.counts().open;
-    const running = runOrChat(flowFile(MODULE_CHAT), { ...options, inbox: "m" }, io, { signals, models: serving(model) });
+    const running = runOrChat(flowFile(flow), { ...options, inbox: "m" }, io, { signals, models: serving(model) });
     stdin.write("build it" + ENTER);
     await until(() => stdout().includes("started"));
     return { log, flag, stdin, stdout, stderr, model, running, threads };
@@ -1356,9 +1356,8 @@ output: done
   test.each([
     ["/exit", "/exit" + ENTER],
     ["the end of input", null],
-    ["a cancel", CTRL_C],
   ])(
-    "yian run's chat leaves no background call of its own running after %s",
+    "yian run's chat left by %s while the run still waits detaches its background call",
     async (_name, keys) => {
       const { log, stdin, running, threads } = await moduleChatWithAMovedCall([textReply("bye")]);
 
@@ -1366,7 +1365,34 @@ output: done
       else stdin.write(keys);
       await running;
 
-      expect(backgroundCalls(log).filter((call) => call.state === "open" && call.live)).toEqual([]);
+      // `other` still waits: the call stays open for a resume, run by no process here.
+      expect(inspectRun(log).status).toBe("waiting");
+      expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["open", false]]);
+      expect(ToolModuleThread.counts().open).toBe(threads);
+      expect(readdirSync(tmp).filter((name) => name.includes(".bg-"))).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  /** MODULE_CHAT with one inbox, as a chat usually is: closing it ends the run. */
+  const ONE_INBOX = MODULE_CHAT.replace("  other: !Inbox(str)\n", "").replace('  other: {kind: call, call: take, input: {from: "${input.other}"}}\n', "");
+
+  test.each([
+    ["/exit", "/exit" + ENTER, "succeeded"],
+    ["the end of input", null, "succeeded"],
+    ["Ctrl-C at the prompt", CTRL_C, "cancelled"],
+  ])(
+    "yian run's chat on one inbox, left by %s, ends the run, whose end cancels its background call",
+    async (_name, keys, status) => {
+      const { log, stdin, running, threads } = await moduleChatWithAMovedCall([textReply("bye")], ONE_INBOX);
+
+      if (keys === null) stdin.end();
+      else stdin.write(keys);
+      await running;
+
+      const { status: ended, background } = inspectRun(log);
+      expect([ended, background.map((call) => [call.state, call.outcome])]).toEqual([status, [["settled", "cancelled"]]]);
+      expect(backgroundCalls(log)).toEqual([]);
       expect(ToolModuleThread.counts().open).toBe(threads);
       expect(readdirSync(tmp).filter((name) => name.includes(".bg-"))).toEqual([]);
     },
