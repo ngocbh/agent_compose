@@ -159,7 +159,7 @@ export class ToolModuleThread {
   /** Why every later request fails, once a fresh thread couldn't take over. */
   #broken: ToolModuleError | null = null;
   #terminated = false;
-  /** Resolves once no moved call is open (`idle`), while one waits for it. */
+  /** Resolves once no request is open (`idle`), while one waits for it. */
   #idle: PromiseWithResolvers<void> | null = null;
 
   /**
@@ -187,11 +187,15 @@ export class ToolModuleThread {
     return [...this.#open.values()].filter((request) => request.background?.moved.aborted === true).length;
   }
 
-  /** Resolve once no call in background mode that started to move is open. */
-  idle(): Promise<void> {
-    if (this.backgroundCalls === 0) return Promise.resolve();
-    this.#idle ??= Promise.withResolvers();
-    return this.#idle.promise;
+  /**
+   * Resolve once no request is open, a macrotask after the last settles: the registry checks a
+   * call's result right after it returns, so that check is open by then.
+   */
+  async idle(): Promise<void> {
+    do {
+      if (this.#open.size > 0) await (this.#idle ??= Promise.withResolvers()).promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } while (this.#open.size > 0);
   }
 
   /**
@@ -509,7 +513,7 @@ export class ToolModuleThread {
     this.#open.get(id)?.release();
     this.#open.delete(id);
     if (this.#open.size === 0) this.#worker.unref();
-    if (this.#idle !== null && this.backgroundCalls === 0) {
+    if (this.#idle !== null && this.#open.size === 0) {
       this.#idle.resolve();
       this.#idle = null;
     }

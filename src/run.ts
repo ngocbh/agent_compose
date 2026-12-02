@@ -5899,7 +5899,8 @@ async function openRunModules(
 /**
  * Close a segment's tool module threads together; never rejects. With the run's `log` (its real
  * path), a thread that runs background calls is kept for the run's next segment here instead
- * (`KEPT_MODULES`), and closes once they have settled, unless a segment holds it again then.
+ * (`KEPT_MODULES`), and closes once it serves nothing more (`idle`), unless a segment holds it
+ * again then.
  */
 async function closeRunModules(modules: readonly StartedToolModule[], log: string | null = null): Promise<void> {
   const closing: StartedToolModule[] = [];

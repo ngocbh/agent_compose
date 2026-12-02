@@ -636,8 +636,8 @@ const MODULE_CHAT = chatLoop().replace("nodes:\n", "uses:\n  build: ./build.ts:b
  * Start `MODULE_CHAT` on a fresh log, its `build` ending once `flag` exists, and send `go`: the
  * agent calls `build`, which moves at once, and answers `started`; the run waits at its next take.
  */
-async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")], resumable = false) {
-  writeFileSync(join(dir, "build.ts"), backgroundModule(flag, { resumable }));
+async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")], how: { resumable?: boolean; checked?: boolean } = {}) {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(flag, how));
   const log = join(dir, "log.jsonl");
   const env = hostEnv(dir);
   const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...replies]);
@@ -665,6 +665,16 @@ test("a module thread with open background calls outlives its segment, is reused
   expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
 });
 
+test("a kept module thread checks a call's result after the call returns, before it closes", async () => {
+  const flag = join(dir, "done");
+  const { log } = await movedModuleCall(flag, [], { checked: true });
+
+  writeFileSync(flag, "");
+
+  await until(() => sendsOf(log).some((sent) => sent.key?.endsWith(":end") === true));
+  expect(sendsOf(log).at(-1)!.background).toMatchObject({ outcome: "done", result: "built and checked" });
+});
+
 test("a run checks a module tool's label at its start, as a host tool's", async () => {
   writeFileSync(join(dir, "build.ts"), backgroundModule(join(dir, "done"), { label: "Ada" }));
   const flow = await loadFlow(MODULE_CHAT, { searchPaths: [dir] });
@@ -689,7 +699,7 @@ test("the agent-call view rebuilds a background agent's request with yian's wait
 
 test("after a restart, a resumable module tool's call re-attaches under its handle on a fresh thread, and its end note follows", async () => {
   const flag = join(dir, "done");
-  const { log, drive } = await movedModuleCall(flag, [textReply("it built")], true);
+  const { log, drive } = await movedModuleCall(flag, [textReply("it built")], { resumable: true });
   const [handle] = backgroundCalls(log).map((call) => call.handle);
   await disposeBackground(log); // the process that ran it is gone
   const started = moduleThreadCounts().started;
