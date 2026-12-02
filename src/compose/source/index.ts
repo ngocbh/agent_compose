@@ -30,8 +30,8 @@
  */
 
 export { SourceCatalog } from "./catalog.ts";
-export type { OccurrencePath, ScalarSource, TaggedNode, TypedInclude } from "./common.ts";
-export { HoleError, SourceAccessError, SourceSyntaxError } from "./common.ts";
+export type { FillPart, OccurrencePath, ScalarSource, TaggedNode, TypedInclude } from "./common.ts";
+export { FillRange, HoleError, SourceAccessError, SourceSyntaxError } from "./common.ts";
 export { SourceCursor } from "./cursor.ts";
 export type { Fill, IncludedValues, NonTextKey, RepeatedKey } from "./document.ts";
 export { includeExample, includeTag, parseYamlLiteral, SourceDocument } from "./document.ts";

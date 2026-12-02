@@ -31,6 +31,7 @@ import { yamlReadAs } from "../helpers/yaml_words.ts";
 import { notTextError, rejectInfinityName, valueTypeError } from "../nodes/base.ts";
 import { KINDS, removedKindFix } from "../nodes/index.ts";
 import {
+  type Fill,
   HoleError,
   type IncludedValues,
   SourceAccessError,
@@ -579,6 +580,7 @@ function nonTextKeyMessage(key: Value, text: string, cutValue: string | undefine
  * @param label The name that identifies the file in diagnostics.
  * @param included The text of each `!include` path, as `SourceDocument.parse` takes it.
  * @param typed The values `!include(T)` reads, as `SourceDocument.parse` takes them.
+ * @param holeFills The value of each hole a fill gives, as `SourceDocument.parse` takes them.
  * @throws LoadError at the problem for invalid YAML, at the key for a key YAML read as non-text,
  *   and at the second key for a repeated key.
  */
@@ -587,10 +589,11 @@ export function parseSourceDocument(
   label: string,
   included?: ReadonlyMap<string, string>,
   typed?: IncludedValues,
+  holeFills?: ReadonlyMap<string, Fill>,
 ): SourceDocument {
   let document: SourceDocument;
   try {
-    document = SourceDocument.parse(text, label, included, typed);
+    document = SourceDocument.parse(text, label, included, typed, holeFills);
   } catch (error) {
     if (!(error instanceof SourceSyntaxError)) throw error;
     // A hole's error is the flow template's, not YAML's.

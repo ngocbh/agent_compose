@@ -598,7 +598,8 @@ export function readSourceParameters(
       );
 
       try {
-        if (declarationCursor.included) {
+        // An `!include` fill at a tagged hole is that tag's value, read as the file's text.
+        if (declarationCursor.included && declarationCursor.tag === null) {
           const noun = declarationLabel === "input" ? "flow input" : declarationLabel;
           const tagged = requireDefault
             ? `a tag and a default, e.g. \`${name}: !str <text>\``

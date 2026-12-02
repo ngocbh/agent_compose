@@ -2,10 +2,11 @@
  * The `{{` reader of a flow file: a flow template's holes, `{{name}}`, and the escape
  * `{{"{{"}}`, which reads as `{{`; and the places a hole may not stand.
  *
- * Knows about: diagnostics, typesys.
+ * Knows about: diagnostics, expr (`findSpanEnd`), typesys.
  */
 
 import { reprText, type SourceRange } from "../../diagnostics.ts";
+import { findSpanEnd } from "../../expr/grammar.ts";
 import { isList, isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { shownText } from "../../typesys/values.ts";
 import { HoleError } from "./common.ts";
@@ -142,6 +143,85 @@ function notAHole(text: string, at: number, end: number, escape: string): string
 function shown(text: string, at: number, end: number): string {
   const lineEnd = text.indexOf("\n", at);
   return reprText(shownText(text.slice(at, end >= 0 ? end : lineEnd >= 0 ? lineEnd : text.length)));
+}
+
+/** What the loader would read a verbatim value at a text hole as, where it may not stand. */
+export type VerbatimSyntax = "expression" | "directive";
+
+/** The fix for a verbatim fill where the loader reads syntax: the text typed in, which a filling or `!include` gives. */
+export const AS_TYPED = "give the text as typed instead: in a filling file, from --fill-file, or by `!include`";
+
+/** Stands for a verbatim fill or an open hole in the text `verbatimSyntax` scans: one plain character. */
+export const SCAN_MARK = "\u0000";
+
+/**
+ * Say what the verbatim fill at offset `at` of `scan` would be part of, or null where it stays
+ * text. `scan` is a scalar's text as spliced: the flow template's own text and each authored fill
+ * as written (an authored fill is typed in), and each verbatim fill and open hole as one
+ * `SCAN_MARK`. The fill is part of an `expression` inside a `${...}` span (an unclosed one runs to
+ * the end), or right after an odd run of `$`, where a value starting with `{` would open one. `$$`
+ * is a literal `$`, as the text-template scanner reads it. Outside one, it is part of a `directive`
+ * when `directive` says the scalar, every fill in, is a plain `call(...)`: its arguments are flow
+ * syntax the value would write.
+ */
+export function verbatimSyntax(scan: string, at: number, directive = false): VerbatimSyntax | null {
+  for (let i = 0; i < at; ) {
+    if (scan[i] === "$" && scan[i + 1] === "$") {
+      i += 2;
+    } else if (scan[i] === "$" && scan[i + 1] === "{") {
+      const end = findSpanEnd(scan, i + 2);
+      if (end === null || end > at) return "expression";
+      i = end + 1;
+    } else if (scan[i] === "$" && i + 1 === at) {
+      return "expression";
+    } else {
+      i += 1;
+    }
+  }
+  return directive ? "directive" : null;
+}
+
+/** The refusal of a verbatim fill at hole `name`, which the loader would read as `why`. */
+export function verbatimSyntaxError(name: string, why: VerbatimSyntax): string {
+  const head = `a verbatim fill (from code, --fill or \`!include(str)\`) is data, and {{${name}}}`;
+  if (why === "directive") {
+    const fix = `${AS_TYPED}, or quote the text if it isn't a call`;
+    return `${head} sits in an unquoted \`call(...)\`, whose arguments are flow syntax; ${fix}`;
+  }
+  return `${head} sits inside \`\${...}\` or right after a lone \`$\`; ${AS_TYPED}`;
+}
+
+/**
+ * Say which field that holds or picks code `keyPath` reaches, or null for none: `code`, a `code:`
+ * whose key follows a node (an entry of a `nodes:` mapping, in a flow body or in a node, at any
+ * depth) or a flow body (the top level, or a `defs:` entry, which may be a single-node def); or
+ * `uses`, anywhere in an entry of a flow body's `uses:`. It reads keys only, never `kind:`, which
+ * may itself be a hole.
+ */
+export function codeField(keyPath: readonly (string | number)[]): "code" | "uses" | null {
+  let place: "body" | "node" | "nodes" | "defs" = "body";
+  for (const [index, step] of keyPath.entries()) {
+    if (place === "nodes" || place === "defs") {
+      place = place === "nodes" ? "node" : "body";
+      continue;
+    }
+    if (typeof step !== "string") return null;
+    const last = index === keyPath.length - 1;
+    // The whole `uses:` is a mapping of names, which a hole's place check refuses.
+    if (step === "uses" && place === "body") return last ? null : "uses";
+    if (last) return step === "code" ? "code" : null;
+    if (step === "nodes") place = "nodes";
+    else if (step === "defs" && place === "body") place = "defs";
+    else return null;
+  }
+  return null;
+}
+
+/** The refusal of a host's value at hole `name` in `field`, a `code:` field or a `uses:` entry. */
+export function hostCodeError(name: string, field: "code" | "uses"): string {
+  const where =
+    field === "code" ? "a `code:` field, which runs as code" : "a `uses:` entry, which picks the flow or tool module that runs";
+  return `a fill from code or --fill is data, and {{${name}}} is in ${where}; fill it from a filling file or --fill-file`;
 }
 
 /** A hole as pass 1 finds it. */

@@ -11,6 +11,8 @@ import { ExpressionError } from "../../expr/expressions.ts";
 import { callSuffixOf, findSpanEnd, iterSubtreesTopdown, type Token, Tree } from "../../expr/grammar.ts";
 import { scanTemplate, Span } from "../../expr/template.ts";
 import type { ValueRecord } from "../../typesys/index.ts";
+// The source layer reads the one definition when it checks a fill spliced into a directive.
+import { CALL_HEAD } from "../source/common.ts";
 
 /**
  * One desugared inline call: the synth node `id`, the `callee` name as written (`billing.quote`
@@ -128,8 +130,7 @@ export function splitCallsAware(text: string, sep: string): string[] {
   return out;
 }
 
-/** An unquoted value whose trimmed text starts with this is a `call(...)` directive. */
-export const CALL_HEAD = /^call\s*\(/;
+export { CALL_HEAD };
 // A flow or tool name, or an alias and one of its defs or tools: `billing.quote`.
 const CALLEE = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)?$/;
 

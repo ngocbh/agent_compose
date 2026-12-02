@@ -231,10 +231,15 @@ export class SourceCursor {
 
   /**
    * Whether this is an unchanged source string that is never a template: the text
-   * `!include(str)` read, or a string in a value `!include(T)` read.
+   * `!include(str)` read, a string in a value `!include(T)` read, or a string in a host's fill.
    */
   get verbatim(): boolean {
     return this._unchangedScalarDefinition()?.verbatim ?? false;
+  }
+
+  /** The ranges verbatim fills took in this unchanged source string, at text holes; null when none did. */
+  get verbatimParts(): readonly (readonly [number, number])[] | null {
+    return this._unchangedScalarDefinition()?.verbatimParts ?? null;
   }
 
   /**

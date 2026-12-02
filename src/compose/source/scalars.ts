@@ -242,13 +242,13 @@ function parseFlowDocument(
  *   each alias as a copy of what it names (each mapping, list, and scalar, mapping keys
  *   included, counts once per place it appears, and a scalar as many nodes as `weigh` gives
  *   it, 1 by default); under a recursive alias, at the deepest node on the path already over
- *   the limit once the count would need repeating. A mapping `isHole` names is a leaf: one node,
- *   no level.
+ *   the limit once the count would need repeating. A mapping `isHole` names is a leaf: no level,
+ *   and as many nodes as `weigh` gives it.
  */
 export function composeFlowDocument(
   text: string,
   options: FlowParseOptions = {},
-  weigh: ((node: Scalar.Parsed) => number) | null = null,
+  weigh: ((node: Scalar.Parsed | YAMLMap.Parsed) => number) | null = null,
   isHole: ((node: YAMLMap.Parsed) => boolean) | null = null,
 ): FlowDocument {
   const document = parseFlowDocument(normalizeBreaks(text), { ...FLOW_OPTIONS, ...options });
@@ -330,10 +330,11 @@ export function composeFlowDocument(
     const pathDependent = new Set<Node>();
     // The depth of each node on the path.
     const depths = new Map<Node, number>([[root, 0]]);
-    // A scalar `weigh` counts as more than one node, as an `!include(T)` value does.
+    // A scalar or hole `weigh` counts as more than one node, as an `!include(T)` value or a fill does.
     let weighted = false;
     const weightOf = (node: Node): number => {
-      const weight = weigh !== null && isScalar(node) ? weigh(node as Scalar.Parsed) : 1;
+      const hole = isHole !== null && isMap(node) && isHole(node as YAMLMap.Parsed);
+      const weight = weigh !== null && (isScalar(node) || hole) ? weigh(node as Scalar.Parsed | YAMLMap.Parsed) : 1;
       if (weight > 1) weighted = true;
       return weight;
     };

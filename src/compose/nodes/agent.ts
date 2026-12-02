@@ -78,7 +78,7 @@ import {
 } from "../../typesys/values.ts";
 import { LoadDiagnostics, LoadError, rejectRemovedMemoryKey } from "../helpers/errors.ts";
 import { checkMemoryGrants, grantErrorText, memoryBinding } from "../helpers/memory.ts";
-import { includeFile, readTaggedValue } from "../helpers/tags.ts";
+import { includeFile, readTaggedValue, templateText } from "../helpers/tags.ts";
 import { readVariables } from "../helpers/types.ts";
 import { checkWrittenValue } from "../helpers/value_nesting.ts";
 import { formerBooleanFix } from "../helpers/yaml_words.ts";
@@ -562,9 +562,12 @@ function rejectTypedPromptText(cursor: SourceCursor, diagnostics: LoadDiagnostic
   }
 }
 
-/** Return `text` as `Verbatim` text when `!include(str)` read it, at `cursor`, else as a template. */
+/**
+ * Return `text` at `cursor` as a prompt reads it: `Verbatim` text when `!include(str)` read it or a
+ * host gave it, else a template whose verbatim parts read as given (`templateText`).
+ */
 function promptText(text: string, cursor: SourceCursor | null): PromptText {
-  return cursor?.verbatim === true ? new Verbatim(text) : text;
+  return templateText(cursor, text);
 }
 
 /**
@@ -594,11 +597,12 @@ function readPromptList(
     const range = rangeAt(cursor, ["prompt", index]) ?? fieldRange;
     if (range !== null) desc.fieldRanges.set(siteKey("field", `prompt[${index}]`), range);
     if (typeof item === "string") {
-      // Quoting the item would quote the whole file.
-      if (cursorAt(cursor, ["prompt", index])?.verbatim === true) {
+      // Quoting the item would quote the whole file or the host's text.
+      const at = cursorAt(cursor, ["prompt", index]);
+      if (at?.verbatim === true) {
+        const what = at.typedInclude !== null ? "`!include(str)`" : "text";
         throw diagnostics.error(
-          `${where}: a prompt list item is \`\${name}\` or \`user:\`/\`assistant:\` text; put the ` +
-            "`!include(str)` under `user:`",
+          `${where}: a prompt list item is \`\${name}\` or \`user:\`/\`assistant:\` text; put the ${what} under \`user:\``,
           { range },
         );
       }

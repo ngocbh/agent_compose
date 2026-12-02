@@ -287,13 +287,16 @@ export class CaseDescriptor extends NodeDescriptor {
     const thens = cases.map((item, index) =>
       Object.hasOwn(item, "then") ? casesCursor.child(index).child("then") : null,
     );
+    // A branch a verbatim fill spliced into reads as quoted text, as a whole one does: a host's value
+    // never makes a call or names a node.
+    const style = (branch: SourceCursor) => (branch.verbatimParts !== null ? "double" : branch.scalarStyle);
     return desc.replace({
       hasElse,
-      elseStyle: hasElse ? cursor.child("else").scalarStyle : null,
+      elseStyle: hasElse ? style(cursor.child("else")) : null,
       elseTag: hasElse ? cursor.child("else").tag : null,
       whenRanges,
       thenRanges,
-      thenStyles: thens.map((then) => then?.scalarStyle ?? null),
+      thenStyles: thens.map((then) => (then === null ? null : style(then))),
       thenTags: thens.map((then) => then?.tag ?? null),
       thenIncludes: thens.map((then) => then?.typedInclude?.written ?? null),
       elseInclude: hasElse ? (cursor.child("else").typedInclude?.written ?? null) : null,
