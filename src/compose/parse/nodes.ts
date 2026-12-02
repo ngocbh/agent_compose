@@ -151,8 +151,8 @@ export type ValueReader = (nodeId: string, cursor: SourceCursor) => NodeDescript
  *   line whenever an authored source exists.
  * @throws LoadError at the entry for a bad or reserved id, an untagged entry that is not a node
  *   body, or a node body that fails its kind's parse; at the `kind:` value for a non-text,
- *   removed or unknown kind; at an `input:` key holding a lone surrogate or reserved; as
- *   `callsTool` throws.
+ *   removed or unknown kind; at an `input:` key that is empty, holds a lone surrogate or is
+ *   reserved; as `callsTool` throws.
  * @throws TypeError when a tagged entry is found and `readValue` is absent.
  */
 export function parseNodes(
@@ -245,6 +245,9 @@ function parseNode(
   if (isRecord(writtenInputs)) {
     for (const name of Object.keys(writtenInputs)) {
       const range = normalized.child("inputs").keyRangeOf(name) ?? normalized.range;
+      if (name === "") {
+        throw diagnostics.error(`node ${reprText(nodeId)} input names must be non-empty strings`, { range });
+      }
       checkWrittenValue(name, `node ${reprText(nodeId)} input ${reprText(name)}`, range, diagnostics);
       rejectReservedName(`node ${reprText(nodeId)} input`, name, range, diagnostics);
     }

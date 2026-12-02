@@ -103,7 +103,7 @@ import {
 } from "../helpers/tags.ts";
 import type { MemoryClass, MemoryTypeTable } from "../helpers/memory.ts";
 import { readFlowInputs, readSourceParameters, readValueContract } from "../helpers/types.ts";
-import { checkWrittenValue } from "../helpers/value_nesting.ts";
+import { checkWrittenValue, rejectEmptyRecordKeys } from "../helpers/value_nesting.ts";
 import {
   type BodyOwner,
   BuildContext,
@@ -1951,9 +1951,10 @@ function callsToolRule(scope: CallableScope, memories: ReadonlySet<string>, diag
 
 /**
  * Read the authored sections: read the parameters, extract inline bodies, stamp flow-assert
- * origins, parse and locate the nodes, refuse a colliding `uses:` alias, refuse a reserved flow
- * output name or one holding a lone surrogate, bound written-value nesting, refuse a tagged node
- * `output:`, split tagged values from their contracts, and check case branches.
+ * origins, parse and locate the nodes, refuse a colliding `uses:` alias, refuse a flow output
+ * name that is empty, reserved or holds a lone surrogate, bound written-value nesting, refuse an
+ * empty key in a record a binding or an output writes untagged or as a bare `!object`, refuse a
+ * tagged node `output:`, split tagged values from their contracts, and check case branches.
  */
 function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSections {
   const { usesAliases = [], assertsCursor = null, outputsCursor = null } = options;
@@ -2031,6 +2032,7 @@ function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSecti
   if (isRecord(options.outputsSection) && outputsCursor?.tag == null) {
     for (const name of Object.keys(options.outputsSection)) {
       const range = locateSourceAccess(diagnostics, () => outputsCursor?.keyRangeOf(name) ?? null) ?? outputsRange;
+      if (name === "") throw diagnostics.error("flow output names must be non-empty strings", { range });
       checkWrittenValue(name, `flow output ${reprText(name)}`, range, diagnostics);
       rejectReservedName("flow output", name, range, diagnostics);
     }
@@ -2056,6 +2058,28 @@ function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSecti
     outputRange,
     outputsRange,
     diagnostics,
+  });
+
+  // A record a binding or a flow output writes, untagged or as a bare `!object`, takes its type's
+  // fields from its keys.
+  locateSourceAccess(diagnostics, () => {
+    for (const [nodeId, descriptor] of located) {
+      if (valueEntries.has(nodeId)) continue;
+      const inputs = authoredField(nodesCursor, nodeId, "inputs");
+      for (const [name, value] of Object.entries(descriptor.inputs)) {
+        const cursor = inputs?.has(name) ? inputs.child(name) : null;
+        const where = `node ${reprText(nodeId)} input ${reprText(name)}`;
+        rejectEmptyRecordKeys(value, where, cursor, diagnostics, registry);
+      }
+    }
+    if (isRecord(options.outputsSection) && outputsCursor?.tag == null) {
+      for (const [name, value] of Object.entries(options.outputsSection)) {
+        const cursor = outputsCursor?.has(name) ? outputsCursor.child(name) : null;
+        rejectEmptyRecordKeys(value, `flow output ${reprText(name)}`, cursor, diagnostics, registry);
+      }
+    } else {
+      rejectEmptyRecordKeys(options.outputsSection, "flow output", outputsCursor, diagnostics, registry);
+    }
   });
 
   // A node's `output:` declares its type with tags, which the parsed value has dropped, so the
