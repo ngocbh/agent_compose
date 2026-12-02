@@ -29,8 +29,10 @@ import { reprText } from "../src/diagnostics.ts";
 import { loadFlow } from "../src/compose/loader.ts";
 import {
   advance,
+  backgroundCalls,
   cancel,
   close,
+  disposeBackground,
   inspectRun,
   pendingCalls,
   release,
@@ -59,8 +61,11 @@ import { pending, ToolContext } from "../src/tools/context.ts";
 import { ReportedToolError } from "../src/tools/errors.ts";
 import type { BeforeToolCall, GatedCall, GateDecision } from "../src/tools/gate.ts";
 import { type FunctionTool, tool } from "../src/tools/function_tools.ts";
+import { BackgroundDetached, isBackgroundCancelled } from "../src/tools/background.ts";
+import type { JsonObject } from "../src/typesys/json.ts";
 import { TypedValue } from "../src/typesys/values.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
+import { slowTool } from "./helpers/background_flows.ts";
 import { callReply, NO_ENV, serving, textReply } from "./helpers/run_state_fixtures.ts";
 import { heldScheduler } from "./helpers/schedulers.ts";
 
@@ -120,10 +125,18 @@ async function until(check: () => boolean): Promise<void> {
   while (!check()) await new Promise((resolve) => setTimeout(resolve, 1));
 }
 
-/** Child `id`'s first status numbered after `after` (default: any) that isn't `running`. */
+/**
+ * Child `id`'s first status numbered after `after` (default: any) that isn't `running`.
+ *
+ * @throws When its driver stops, or its waits are cancelled, before it publishes one.
+ */
 async function settled(children: ChildFlows, id: string, after = 0): Promise<ChildStatus> {
   let status = children.status(id);
-  while (status.seq <= after || status.status === "running") status = await children.next(id, status.seq);
+  while (status.seq <= after || status.status === "running") {
+    const next = await children.next(id, status.seq);
+    if (next.seq === status.seq) throw new Error(`run ${id} published no status after ${status.seq}`);
+    status = next;
+  }
   return status;
 }
 
@@ -3884,6 +3897,344 @@ describe("reports", () => {
       ]);
       // What a report told, the top owner's tools don't show again.
       expect((await call(topTools, "status", { run: "r2" }))["replies"]).toBeUndefined();
+    },
+    TIMEOUT,
+  );
+});
+
+/**
+ * A chat whose agent `reply` may move its calls of `build` to the background: each turn takes all
+ * of `m`, and `reply` reads `m` as its steer inbox.
+ */
+const BUILDS = `id: builds
+name: builds
+llm_config: {provider: xai, model: grok-4.3}
+input:
+  m: !Inbox(Message)
+nodes:
+  chat:
+    kind: loop
+    input:
+      m: \${input.m}
+      said: !Optional(str) null
+    times: 4
+    nodes:
+      heard: {kind: call, call: take, input: {from: "\${input.m}", take: all}}
+      reply:
+        kind: agent
+        input: {got: "\${heard.output.events}"}
+        prompt:
+          - \${got}
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !Optional(str)
+    output:
+      said: \${reply.output}
+output: \${chat.output.said}
+`;
+
+describe("background calls", () => {
+  // No test leaves a call running into the next.
+  afterEach(() => disposeBackground());
+
+  /**
+   * The driver with `text` (`BUILDS`) started as `r1` by the chat, or by an owner reporting to the
+   * run at `log` (with `more`), with `driver`'s options, its `build` moving each call at once; once the owner's model said "go", the
+   * child's agent moved a call of `build` per call of the model's first reply (`builds`), said
+   * "started" and waits at its take. The model then answers with `replies`.
+   */
+  async function movedCall(
+    options: {
+      text?: string;
+      builds?: number;
+      log?: string | null;
+      replies?: Response[];
+      more?: Partial<ChildFlowOwnerOptions>;
+      driver?: Partial<ChildFlowsOptions>;
+    } = {},
+  ) {
+    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")], more = {}, driver = {} } = options;
+    const build = slowTool({ wait: 0 });
+    const calls = Array.from({ length: builds }, (_, at): [string, JsonObject, string] => ["build", {}, `c${at + 1}`]);
+    const model = new ScriptedModel([callReply(...calls), textReply("started"), ...replies], XAI);
+    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED), ...driver });
+    const owner = log === null ? chat(children) : reporting(children, log, more);
+    const started = await owner.start(await flow(text), {}, { tools: { build: build.tool } });
+    const first = await settled(children, "r1");
+    await owner.message("r1", "m", "go");
+    const status = await settled(children, "r1", first.seq);
+    return { children, owner, build, model, status, log: started.log };
+  }
+
+  test(
+    "a background call's end note wakes its resting child, whose agent reads it signed by the call's label",
+    async () => {
+      const { children, build, model, status } = await movedCall();
+      expect(status).toMatchObject({ status: "waiting", replies: ["started"] });
+      build.finish("done");
+      const woke = await settled(children, "r1", status.seq);
+      expect(woke).toMatchObject({ status: "waiting", replies: ["started", "got it"] });
+      expect(model.requests).toHaveLength(3);
+      const note = model.requests[2]!.messages.at(-1)!;
+      expect([note.author, note.text()]).toEqual(["build 1", expect.stringContaining("build 1 (handle `")]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child waiting with open background calls says how many, as its owner's model reads it",
+    async () => {
+      const replies = [textReply("got one"), textReply("got two")];
+      const { children, build, status } = await movedCall({ builds: 2, replies });
+      expect(status).toMatchObject({ status: "waiting", background: 2 });
+      expect(shownStatus(status)["background"]).toBe("2 background calls running");
+      expect(childEvent(status)).toMatchObject({
+        text: 'run r1 waits for a message on inbox "m"; runs 2 background calls; said "started"',
+        card: { verb: "waits for a message", body: 'on inbox "m"; runs 2 background calls; said "started"' },
+      });
+      build.finish("one");
+      const one = await settled(children, "r1", status.seq);
+      expect([one.background, shownStatus(one)["background"]]).toEqual([1, "1 background call running"]);
+      build.finish("two");
+      const none = await settled(children, "r1", one.seq);
+      expect(none).toMatchObject({ status: "waiting", replies: ["started", "got one", "got two"] });
+      expect([none.background, Object.hasOwn(shownStatus(none), "background")]).toEqual([undefined, false]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a background note isn't news to the child's owner, but the reply it leads to is",
+    async () => {
+      const log = await boss();
+      const { children, build, status } = await movedCall({ log });
+      await until(() => reports(log).length > 0);
+      build.finish("done");
+      await settled(children, "r1", status.seq);
+      await until(() => reports(log).length > 1);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; runs 1 background call; said "started"',
+        'run r1 waits for a message on inbox "m"; said "got it"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an owner's hold holds its children's reports, not their background notes",
+    async () => {
+      const log = await boss();
+      const told: ChildReport[] = [];
+      const { children, owner, build, model, status } = await movedCall({ log, more: { onReport: (report) => void told.push(report) } });
+      await until(() => reports(log).length > 0);
+      const hold = await owner.hold();
+      expect(hold.taken.map((each) => each.text)).toEqual(['run r1 waits for a message on inbox "m"; runs 1 background call; said "started"']);
+      build.finish("done");
+      // The note still moves the child, and the report of the reply it leads to is held.
+      expect(await settled(children, "r1", status.seq)).toMatchObject({ status: "waiting", replies: ["got it"] });
+      expect(model.requests).toHaveLength(3);
+      await until(() => told.some((report) => report.outcome === "held"));
+      expect(reports(log)).toHaveLength(1);
+      await hold.release();
+      await until(() => reports(log).length > 2);
+      expect(reports(log).slice(1).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; runs 1 background call; said "started"',
+        'run r1 waits for a message on inbox "m"; said "got it"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  /**
+   * The driver with `BUILDS` started as `r1`, its agent granted `build` and `stall`: once the owner's
+   * model said "go", the agent moved a call of `build`, and its call of `stall` holds the pass until
+   * the run's signal aborts.
+   */
+  async function midTurn() {
+    const build = slowTool({ wait: 0 });
+    const { promise: stalled, resolve: stalling } = Promise.withResolvers<void>();
+    const stall = tool({
+      name: "stall",
+      description: "Stall.",
+      parameters: { type: "object", properties: {} },
+      execute: (_args, ctx) => {
+        stalling();
+        return new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true }));
+      },
+    });
+    const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["stall", {}, "s1"]), textReply("done")], XAI);
+    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED) });
+    const owner = chat(children);
+    const text = BUILDS.replace("tools: [build]", "tools: [build, stall]");
+    const started = await owner.start(await flow(text), {}, { tools: { build: build.tool, stall } });
+    await settled(children, "r1");
+    await owner.message("r1", "m", "go");
+    await stalled;
+    return { children, owner, build, log: started.log };
+  }
+
+  /** Why `build`'s first call was aborted, once it was. */
+  async function abortedWith(build: ReturnType<typeof slowTool>): Promise<unknown> {
+    const { signal } = build.calls[0]!.ctx;
+    await until(() => signal.aborted);
+    return signal.reason;
+  }
+
+  test(
+    "dispose detaches a resting child's background calls, which stay open in its log for a later advance",
+    async () => {
+      const { children, build, log } = await movedCall();
+      expect(await children.dispose()).toEqual([{ run: "r1", kind: "inbox", log }]);
+      expect(await abortedWith(build)).toBeInstanceOf(BackgroundDetached);
+      expect(backgroundCalls(log).map((call) => [call.label, call.state, call.live])).toEqual([["build 1", "open", false]]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "haltAll detaches a resting child's background calls too",
+    async () => {
+      const { children, build, log } = await movedCall();
+      children.haltAll();
+      expect(await abortedWith(build)).toBeInstanceOf(BackgroundDetached);
+      expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["open", false]]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child haltAll stops mid-pass cancels its background calls, as a host stop does",
+    async () => {
+      const { children, build, log } = await midTurn();
+      children.haltAll();
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "stop"]);
+      await until(() => inspectRun(log).background[0]?.outcome === "cancelled");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a running child that dispose cancels ends its background calls with its run",
+    async () => {
+      const { children, build, log } = await midTurn();
+      expect(await children.dispose()).toEqual([]);
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
+      expect(inspectRun(log).status).toBe("cancelled");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child its owner stops ends its background calls with its run, and its status counts them",
+    async () => {
+      const { children, owner, build, status } = await movedCall();
+      await owner.stop("r1");
+      const stopped = await settled(children, "r1", status.seq);
+      expect(stopped).toMatchObject({ status: "cancelled", background: 1, cancelled: ["build 1"] });
+      expect(shownStatus(stopped)["background"]).toBe("its end cancelled 1 background call");
+      expect(childEvent(stopped)!.text).toBe('run r1 was cancelled; its end cancelled "build 1"; said "started"');
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child whose run ends while its calls run counts the calls its end cancelled, and its report names them",
+    async () => {
+      const log = await boss();
+      // One turn, then the run ends with the calls still running.
+      const text = BUILDS.replace("times: 4", "times: 1");
+      const { build, status } = await movedCall({ log, text, builds: 2 });
+      expect(status).toMatchObject({ status: "succeeded", output: "started", background: 2, cancelled: ["build 1", "build 2"] });
+      expect(shownStatus(status)).toMatchObject({ background: "its end cancelled 2 background calls", cancelled: ["build 1", "build 2"] });
+      expect(isBackgroundCancelled(await abortedWith(build))).toBe(true);
+      await until(() => reports(log).length > 0);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 succeeded with output "started"; its end cancelled "build 1" and "build 2"; said "started"',
+      ]);
+      // Past the list's limit, the rest are counted; the status's list is cut too.
+      const labels = Array.from({ length: 23 }, (_, at) => `build ${at + 1}`);
+      const ended: ChildStatus = { run: "r2", status: "failed", note: "boom", background: 23, cancelled: labels, log: "x", seq: 1 };
+      const listed = labels.slice(0, 20).map((label) => `"${label}"`);
+      expect(childEvent(ended)!.text).toBe(`run r2 failed: "boom"; its end cancelled ${listed.join(", ")} and 3 more`);
+      expect(shownStatus(ended)).toMatchObject({ cancelled: labels.slice(0, 20), not_shown: "3 more cancelled calls; the run's log has all" });
+      const three = { ...ended, background: 3, cancelled: labels.slice(0, 3) };
+      expect(childEvent(three)!.text).toBe('run r2 failed: "boom"; its end cancelled "build 1", "build 2" and "build 3"');
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child whose run ends lets go of its background calls at once, and a detach that fails is the process's warning",
+    async () => {
+      const detached: string[] = [];
+      const detach = (log: string | null = null) => {
+        detached.push(log!);
+        return detached.length === 1 ? disposeBackground(log) : Promise.reject(new Error("boom"));
+      };
+      const text = BUILDS.replace("times: 4", "times: 1");
+      const warned: string[] = [];
+      const listen = (warning: Error) => void warned.push(warning.message);
+      process.on("warning", listen);
+      try {
+        const { children, status, log } = await movedCall({ text, driver: { disposeBackground: detach } });
+        expect(status.status).toBe("succeeded");
+        // Before its end is published, with no host's dispose.
+        expect(detached).toEqual([log]);
+        await children.dispose();
+        await until(() => warned.length > 0);
+        expect(warned).toEqual(["couldn't detach run r1's background calls: boom"]);
+      } finally {
+        process.off("warning", listen);
+      }
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a pass whose only change is a settled background note sends no report",
+    async () => {
+      const log = await boss();
+      // Its agent isn't a `reply`, so nothing it says is news.
+      const text = BUILDS.replaceAll("reply", "work");
+      const { children, build, status, ...child } = await movedCall({ log, text, replies: [textReply("noted"), textReply("ok")] });
+      build.finish("done");
+      const noted = await settled(children, "r1", status.seq);
+      expect(noted.background).toBeUndefined();
+      // News after it is the first report.
+      const bob = { role: "user", parts: [{ type: "text", text: "from Bob" }] };
+      await send(child.log, "m", bob, { env: KEYED, by: { kind: "user", name: "Bob" } });
+      children.nudge("r1");
+      await until(() => reports(log).length > 0);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; heard from "Bob" on inbox "m": "from Bob"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child's background labels may not read as the user, its owner, its people or a label above it, nor take a reserved stem",
+    async () => {
+      const children = childRuns({ env: KEYED, llmConfig: XAI, background: { reserved: { shell: ["terminal_run"] } } });
+      const owner = children.owner({ runId: CHAT, group: "flows", label: "yian-chat", people: ["Ada"] });
+      const starting = (by: ChildFlowOwner, label: string) =>
+        flow(BUILDS).then((builds) => by.start(builds, {}, { tools: { build: slowTool({ label }).tool } }));
+      await expect(starting(owner, "Yian-Chat")).rejects.toThrow("tool `build`'s label `Yian-Chat` reads as `yian-chat`, one of the people");
+      await expect(starting(owner, "ada")).rejects.toThrow("tool `build`'s label `ada` reads as `Ada`, one of the people");
+      // As in any run, whoever the owner's people are.
+      await expect(starting(owner, "The User")).rejects.toThrow("tool `build`'s label `The User` reads as `the user`, one of the people");
+      await expect(starting(owner, "shell")).rejects.toThrow("tool `build`'s label stem `shell` is reserved for terminal_run");
+      // A run its child starts: its owner is the child, and the chat's labels are above it.
+      await owner.start(await flow(ECHO), {});
+      const grandOwner = children.owner({ runId: `${CHAT}-r1`, group: "flows" });
+      await expect(starting(grandOwner, "yian-chat")).rejects.toThrow("reads as `yian-chat`, one of the people");
+      // Before anything is written: no child took an id.
+      expect(children.live().map((child) => child.id)).toEqual(["r1"]);
     },
     TIMEOUT,
   );

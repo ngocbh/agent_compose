@@ -1035,6 +1035,31 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
 - **Statuses.** A status lists open questions as `asks` and calls the children's `beforeToolCall`
   held as `held`. `answer` refuses a held call. It also refuses an answer holding anything that
   reads as a `Message` with an `author` or an action part, whatever type the question declares.
+- **Background calls.** A child's agents may move tool calls to the
+  [background](/agents/#background-calls):
+  - Each pass gives the child's run `background: {people, reserved, onNote}`. Its `people` are
+    `the user`, the owner's label, its people and every label above it, so no call's label reads
+    as theirs. `reserved` comes from the driver's option `background: {reserved}`
+    (`ChildFlowsOptions.background`).
+  - When a call's note lands, the driver runs one more pass, whose take reads it. A note held,
+    refused or taken gets a pass too, which refreshes the status's count. A quiet note of a call
+    still running waits for the child's next pass.
+  - A waiting child's status counts the calls still running as `background`, which the model reads
+    as `2 background calls running`, and its report says `runs 2 background calls`. Once its run
+    has ended, `background` counts the calls its end cancelled and `cancelled` lists their labels;
+    its report names them (`its end cancelled "build 1" and "build 2"`, the first 20, then how many
+    more). A note is no news for a report; the reply it leads to is.
+  - `owner.hold()` holds reports only: notes still reach the child and move it. `holdNotes` on the
+    child's log holds them.
+  - This process lets go of a child's calls (`disposeBackground`) once its run ends, and once
+    `dispose` or `haltAll` has stopped its driver. A child left waiting keeps them open in its log,
+    for its next `advance` to [take up](#after-a-restart). A running child that `dispose` cancels,
+    or one `stop` ends, ends its calls with its run.
+  - A driver stopped mid-pass, as after a note or at its `wakeAt`, ends the calls as any stop of a
+    run does (`why: stop`), even when the child's last status, and so `dispose`'s list, says
+    `waiting`.
+  - The driver doesn't yet pick children back up after a restart, so nothing advances such a child
+    until you do.
 - **Shown once.** An owner remembers what its tools showed, so a group built again for each
   `advance` repeats no reply, and its `wait` waits past what was shown.
 - **Read marks.** The tools of an owner with no inbox mark nothing read, so the host's other

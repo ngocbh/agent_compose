@@ -8,8 +8,9 @@
  * A child moves only when its driver runs a pass (`runFlow`, then `advance`): `advance` refuses a
  * run whose engine still loops, so a second caller would race the first. A delivery reaches a
  * live engine directly or is appended to the log offline; either way the deliverer then nudges
- * the driver, which runs one more pass once the current one ends. Nothing else wakes a waiting
- * run at its `wakeAt`, so between passes the driver sleeps until then.
+ * the driver, which runs one more pass once the current one ends. A note of a child's background
+ * call nudges it too. Nothing else wakes a waiting run at its `wakeAt`, so between passes the
+ * driver sleeps until then.
  *
  * Every status a child publishes carries the replies and memory notes no reader has marked read
  * (`markRead`), so a reader that falls behind loses none; asks are always the run's open ones.
@@ -42,11 +43,11 @@
  * `dispose`, never to the call that started them.
  *
  * Knows about: the run boundary (`runFlow`, `advance`, the deliveries, `pendingCalls`, `inspectRun`,
- * `runLogPath`, the gate's hook, its input intake and library refusal), the run log's records and
- * their reader, input coercion, the waits' `wakeAt` and seqs, the platform's scheduler, folder
- * tidying and warnings, compose, memory's base type, the run events, the host tool API and its
- * errors, the tool registry and the `pending` marker, skills, types and values, and the label
- * checks.
+ * `runLogPath`, the gate's hook, its input intake and library refusal, the background calls'
+ * options and detach), the run log's records and their reader, input coercion, the waits'
+ * `wakeAt` and seqs, the platform's scheduler, folder tidying and warnings, compose, memory's base
+ * type, the run events, the host tool API and its errors, the tool registry and the `pending`
+ * marker, skills, types and values, and the label checks and a run's default people.
  */
 
 import { randomUUID } from "node:crypto";
@@ -62,9 +63,10 @@ import { labelClashes, labelRefusal, labelsAlike } from "./labels.ts";
 import type { ModelAccess } from "./llm_clients/factory.ts";
 import type { Author, MemoryBase } from "./memory/base.ts";
 import { coerceInputs } from "./nodes/binding.ts";
-import { isSystemError, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
+import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
+  type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
   close,
@@ -73,6 +75,7 @@ import {
   type DeliveryOptions,
   type DeliveryRefusal,
   DeliveryRefused,
+  disposeBackground,
   hostInputs,
   inspectRun,
   interrupt,
@@ -82,6 +85,7 @@ import {
   libraryRunMessage,
   loadRecordedFlow,
   type MemoryDrift,
+  type NoteEvent,
   type PendingCall,
   pendingCalls,
   release,
@@ -103,6 +107,7 @@ import {
 } from "./runtime/log.ts";
 import { seqList, wakeAt } from "./runtime/waits.ts";
 import type { Skill } from "./skills/catalog.ts";
+import { DEFAULT_PEOPLE } from "./tools/background.ts";
 import { pending, TAKE, type ToolContext } from "./tools/context.ts";
 import { ReportedToolError } from "./tools/errors.ts";
 import { checkGateText } from "./tools/gate.ts";
@@ -206,6 +211,14 @@ export interface ChildStatus {
   readonly waits?: readonly unknown[];
   /** When a waiting child next wakes by itself, as a record time, or `null` when only a delivery wakes it. */
   readonly wake_at?: string | null;
+  /**
+   * How many of a waiting child's background tool calls still run, each of whose ends reaches its
+   * agent as a note, which moves the child; once its run has ended, how many of them that end
+   * cancelled. Absent for none.
+   */
+  readonly background?: number;
+  /** Once its run has ended, the labels of the background calls that end cancelled, in yield order; absent for none. */
+  readonly cancelled?: readonly string[];
   /** The questions a waiting child asks, each answered by its call id. */
   readonly asks?: readonly { readonly call: string; readonly question: string }[];
   /**
@@ -310,10 +323,18 @@ export interface ChildFlowsOptions {
    * which `start` returns). What it throws is dropped.
    */
   onStatus?: ((status: ChildStatus) => void) | null;
+  /**
+   * The children's background calls: the label stems kept for some tools, as `runFlow`'s
+   * `background.reserved`. Their labels also may not read as `the user`, nor as a child's owner's,
+   * its people's or a label above it.
+   */
+  background?: { readonly reserved?: BackgroundRunOptions["reserved"] } | null;
   /** @internal For tests: the `advance` the drivers call. */
   advance?: typeof advance;
   /** @internal For tests: the `cancel` `stop` and `dispose` call. */
   cancel?: typeof cancel;
+  /** @internal For tests: the `disposeBackground` that detaches a child's background calls. */
+  disposeBackground?: typeof disposeBackground;
 }
 
 /** How `ChildFlowOwner.start` starts a child. */
@@ -763,6 +784,11 @@ const LANDED: ReadonlySet<DeliveryRefusal> = new Set(["ended", "unknown_call", "
 /** The terminal statuses: no pass follows them. */
 const ENDED: ReadonlySet<ChildStatus["status"]> = new Set(["succeeded", "failed", "cancelled"]);
 
+/** `n` background calls, in words. */
+function backgroundCount(n: number): string {
+  return `${n} background call${n === 1 ? "" : "s"}`;
+}
+
 /** Whether `event` ends a node named `reply`, at any depth: what an inbox child says each turn. */
 function isReply(event: RunEvent): event is NodeSucceeded {
   return event instanceof NodeSucceeded && event.nodeId.slice(event.nodeId.lastIndexOf("/") + 1) === "reply";
@@ -809,7 +835,8 @@ interface Wait {
  * The event `status` is for the owner's model, or `null` when it says nothing to act on (a run
  * `running`, or waiting only for a timer with nothing said). The line names the run, then what
  * it now does (asks, with each question's call id, or holds calls for approval; waits for a
- * message on an inbox; succeeded, failed or was cancelled), then what it heard from others
+ * message on an inbox; runs background calls; succeeded, failed or was cancelled, and which
+ * background calls its end cancelled), then what it heard from others
  * (`heard`), what it said and what the host noted about its memories; child text is JSON-quoted,
  * so the line stays one line, and the line is cut at `EVENT_BODY_CHARS` with a note.
  */
@@ -832,7 +859,16 @@ export function childEvent(status: ChildStatus, heard: readonly HeardSend[] = []
         ? `: ${quote(status.note ?? "")}`
         : ` (${failure.code}${failure.node === null ? "" : ` at ${failure.node}`}): ${quote(failure.message)}`,
     ]);
-  } else {
+  }
+  const cancelled = status.cancelled ?? [];
+  if (ENDED.has(status.status) && cancelled.length > 0) {
+    // Past the limit, the rest are counted.
+    const named = cancelled.slice(0, LIST_ITEMS).map(quote);
+    const more = cancelled.length - named.length;
+    const last = more > 0 ? `${more} more` : named.pop()!;
+    clauses.push(["its end cancelled", ` ${named.length > 0 ? `${named.join(", ")} and ${last}` : last}`]);
+  }
+  if (status.status === "waiting") {
     const asks = status.asks ?? [];
     const held = status.held ?? [];
     if (asks.length > 0) clauses.push(["asks", ` ${listed(asks.map((ask) => `(call ${ask.call}): ${quote(ask.question)}`))}`]);
@@ -847,6 +883,7 @@ export function childEvent(status: ChildStatus, heard: readonly HeardSend[] = []
     if (asks.length + held.length === 0 && inbox !== undefined) {
       clauses.push(["waits for a message", ` on inbox ${read(inbox).map(quote).join(" or ")}`]);
     }
+    if (status.background !== undefined) clauses.push(["runs", ` ${backgroundCount(status.background)}`]);
   }
   if (heard.length > 0) {
     // A message's author is who it speaks as; the send's `by`, who made it, is said too when it differs.
@@ -883,16 +920,25 @@ function shownValue(value: unknown): unknown {
 }
 
 /**
- * @internal `status` as the model reads it: its text fields cut, its asks, held calls and waits
- * listed up to `LIST_ITEMS` each (`not_shown` says how many more), without the seq it doesn't need.
+ * @internal `status` as the model reads it: its text fields cut, its asks, held calls, waits and
+ * cancelled calls listed up to `LIST_ITEMS` each (`not_shown` says how many more), its background calls counted in
+ * words (running, or cancelled by its end), without the seq it doesn't need.
  */
 export function shownStatus(status: ChildStatus): Record<string, unknown> {
-  const { seq: _, output, failure, asks, held, replies, note, waits, ...rest } = status;
+  const { seq: _, output, failure, asks, held, replies, note, waits, background, cancelled, ...rest } = status;
   const shown: Record<string, unknown> = { ...rest };
   const more: string[] = [];
+  if (background !== undefined) {
+    const calls = backgroundCount(background);
+    shown["background"] = ENDED.has(status.status) ? `its end cancelled ${calls}` : `${calls} running`;
+  }
   if (waits !== undefined) {
     shown["waits"] = waits.slice(0, LIST_ITEMS);
     if (waits.length > LIST_ITEMS) more.push(`${waits.length - LIST_ITEMS} more waits`);
+  }
+  if (cancelled !== undefined) {
+    shown["cancelled"] = cancelled.slice(0, LIST_ITEMS);
+    if (cancelled.length > LIST_ITEMS) more.push(`${cancelled.length - LIST_ITEMS} more cancelled calls`);
   }
   if (output !== undefined) shown["output"] = shownValue(output);
   if (failure !== undefined) shown["failure"] = { ...failure, message: cutStatusText(failure.message) };
@@ -1425,11 +1471,16 @@ export class ChildFlows {
   /**
    * Stop every child's driver at once, leaving each log as it is, and end a `dispose` that waits
    * on a cancel: it returns with each running child it hadn't cancelled yet as `halted`. For a
-   * host that must stop at once, such as `yian chat` on a second Ctrl-C.
+   * host that must stop at once, such as `yian chat` on a second Ctrl-C. A driver stopped mid-pass
+   * is a stop of its run, which ends the run's background calls; once each driver has stopped, this
+   * process detaches from what calls are left (`disposeBackground`).
    */
   haltAll(): void {
     this.#halting.abort();
-    for (const child of this.#children.values()) child.halt.abort();
+    for (const child of this.#children.values()) {
+      child.halt.abort();
+      void this.#detach(child);
+    }
   }
 
   /** Resolve every waiting `next` call with its child's current status. */
@@ -1618,10 +1669,12 @@ export class ChildFlows {
 
   /**
    * End the parent's hold on its children, by each one's published status: cancel each `running`
-   * one; stop the driver of each `waiting` one, a pass at its `wakeAt` included, leaving its log to
-   * resume; and resolve every waiting `next`. Returns the waiting children, by id, once the
-   * reports being sent are, or `haltAll` is called. Later starts throw, later deliveries change
-   * nothing, and no report is sent.
+   * one; stop the driver of each `waiting` one, a pass at its `wakeAt` or after a note included,
+   * leaving its log to resume; and resolve every waiting `next`. Once a child's driver has stopped,
+   * this process detaches from its background calls (`disposeBackground`): those of a child left
+   * waiting stay open in its log, for its next `advance` to take up; a cancel, or a pass stopped,
+   * ends them instead. Returns the waiting children, by id, once the reports being sent are, or
+   * `haltAll` is called. Later starts throw, later deliveries change nothing, and no report is sent.
    */
   async dispose(): Promise<WaitingChild[]> {
     this.#disposed = true;
@@ -1632,8 +1685,7 @@ export class ChildFlows {
     });
     const move = this.#options.cancel ?? cancel;
     const stopping = [...this.#children.values()].map(async (child) => {
-      if (!this.#driving(child)) return;
-      if (child.status.status === "running") {
+      if (this.#driving(child) && child.status.status === "running") {
         try {
           const cancelled = await Promise.race([move(child.log, this.#deliveryOptions(child)), halted]);
           if (cancelled === "halted") left.push({ run: child.id, kind: "halted", log: child.log });
@@ -1642,17 +1694,36 @@ export class ChildFlows {
           // One that ended meanwhile needs nothing; any other failure leaves the stop to the halt.
           if (!(error instanceof DeliveryRefused)) child.halt.abort();
         }
-      } else {
+      } else if (this.#driving(child)) {
         left.push({ run: child.id, kind: this.#waitKind(child), log: child.log });
         child.halt.abort();
       }
-      // A halt ends the driver's pass; a pass slow to stop isn't waited for once halted.
-      await Promise.race([child.done, halted]);
+      // A halt ends the driver's pass; a pass slow to stop isn't waited for once halted. A child
+      // the driver no longer drives, as a fault stopped it, is let go of too.
+      await Promise.race([this.#detach(child), halted]);
     });
     await Promise.all(stopping);
     await Promise.race([Promise.all([...this.#reports.values()].map((reports) => reports.sending)), halted]);
     this.cancelWaits();
     return left.sort((a, b) => Number(a.run.slice(1)) - Number(b.run.slice(1)));
+  }
+
+  /** Once `child`'s driver has stopped, detach this process from the background calls of its run that are left. */
+  async #detach(child: Child): Promise<void> {
+    await child.done;
+    await this.#letGo(child);
+  }
+
+  /**
+   * Detach this process from `child`'s background calls, which drops their owner and the delivery
+   * options it kept; a failure is the process's warning, as this may outlive the call that asked.
+   */
+  async #letGo(child: Child): Promise<void> {
+    try {
+      await (this.#options.disposeBackground ?? disposeBackground)(child.log);
+    } catch (error) {
+      processWarn(`couldn't detach run ${child.id}'s background calls: ${(error as Error | null)?.message ?? String(error)}`);
+    }
   }
 
   /** @throws {RangeError} When no child has the id. */
@@ -1778,6 +1849,15 @@ export class ChildFlows {
         child.fresh.push({ kind: "reply", text: writeAsText(event.output as Value) });
       }
     };
+    // Its calls' labels may not read as a run's default person, its owner's, its people's or a label
+    // above it: what it heard as an owner.
+    const people = [...DEFAULT_PEOPLE, ...(this.#owners.get(child.runId)?.heard ?? [])];
+    // A note that lands moves it, and a pass after one held, refused or taken refreshes its count;
+    // a quiet note of a call still running waits for its next turn.
+    const onNote = (note: NoteEvent) => {
+      if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);
+    };
+    const background = { people, reserved: this.#options.background?.reserved ?? null, onNote };
     const common = {
       tools: child.tools,
       skills: child.skills,
@@ -1788,6 +1868,7 @@ export class ChildFlows {
       scheduler,
       models,
       beforeToolCall,
+      background,
     };
     try {
       let result = await runFlow(child.flow, { ...inputs, ...child.memory }, {
@@ -1804,6 +1885,8 @@ export class ChildFlows {
       let spent: string | null = null;
       for (;;) {
         for (const drift of result.memoryDrift) child.fresh.push({ kind: "memory", text: memories.drift(drift) });
+        // An ended run's calls are all settled: let go of their owner before the end is told.
+        if (result.status !== "waiting") await this.#letGo(child);
         this.#publish(child, this.#settledStatus(child, result));
         this.#settled(child);
         if (result.status !== "waiting") return;
@@ -1869,7 +1952,11 @@ export class ChildFlows {
 
   /** The status `result` leaves `child` in. */
   #settledStatus(child: Child, result: RunResult): Unnumbered {
-    const base = { run: child.id, log: child.log, at: this.#scan(child) };
+    // A waiting run lists its open background calls; an ended one, those its end cancelled.
+    const listed = result.background;
+    const counted = listed.length === 0 ? {} : { background: listed.length };
+    const named = listed.length === 0 || result.status === "waiting" ? {} : { cancelled: listed.map((call) => call.label) };
+    const base = { run: child.id, log: child.log, at: this.#scan(child), ...counted, ...named };
     if (result.status === "succeeded") return { ...base, status: "succeeded", output: result.output };
     if (result.status === "failed") {
       const failure = result.failure!;
@@ -1983,10 +2070,12 @@ export class ChildFlows {
   /**
    * The send `record` to `child` as its report says it heard it, or `null` when it is no news to
    * the child's owner: the owner's model made it, or the model of the run it reports to, a person
-   * acting through the owner did, or it is a report of the child's own child.
+   * acting through the owner did, it is a report of the child's own child, or a note of one of its
+   * background calls, whose news is the reply it leads to.
    */
   #news(child: Child, record: PoolCommitRecord): HeardSend | null {
     const { by } = record;
+    if (record.background !== null) return null;
     const { owner } = child;
     if (by?.kind === "agent" && by.name === owner.label && by.run === owner.runId) return null;
     if (by?.kind === "agent" && by.run === child.reportTo?.owner.runId) return null;
@@ -2420,7 +2509,9 @@ export class ChildFlowOwner {
    * lets the held ones go. One the owner's run refuses, as it has ended or closed its inbox, is told
    * as refused, and its news is unread again; one that fails otherwise stays with the driver, with a
    * warning, and goes before its child's next report. A report taken back and never sent again
-   * stays read. An owner with no inbox holds nothing.
+   * stays read. An owner with no inbox holds nothing. It holds reports only: the notes of the
+   * children's background calls still reach them and move them (`holdNotes` on a child's log holds
+   * those).
    *
    * @throws What taking a report back throws, other than a refusal (the run has ended, say).
    */
