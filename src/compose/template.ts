@@ -197,7 +197,8 @@ export function readFilling(document: SourceDocument, options: { host?: boolean 
   // A filling needs `fill:`; the host layer's `verbatim:` and `fill:` are each optional.
   for (const key of host ? ["verbatim", "fill"] : ["fill"]) {
     if ((host && !Object.hasOwn(top, key)) || isRecord(top[key])) continue;
-    throw diagnostics.error(`a filling needs \`${key}:\`, a mapping of hole names to values`, {
+    const needs = host ? `the host layer's \`${key}:\` is` : "a filling needs `fill:`,";
+    throw diagnostics.error(`${needs} a mapping of hole names to values`, {
       range: Object.hasOwn(top, key) ? root.rangeOf(key) : root.range,
     });
   }
@@ -379,6 +380,10 @@ const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** The longest plain id, so a default memory's folder, named by it, stays within the OS's limit. */
 const PLAIN_ID_CHARS = 100;
+
+/** The plain-id rule, as messages state it. */
+export const PLAIN_ID_RULE =
+  `letters, digits, '.', '_' and '-', starting with a letter or digit, at most ${PLAIN_ID_CHARS} characters`;
 
 /**
  * Say whether `id` is a plain id: letters, digits, `.`, `_` and `-`, starting with a letter or

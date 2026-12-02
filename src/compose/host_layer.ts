@@ -20,7 +20,10 @@ import {
 } from "../typesys/values.ts";
 import { LoadDiagnostics } from "./helpers/errors.ts";
 import { parseYamlLiteral } from "./source/index.ts";
-import { isPlainId, parseLayer } from "./template.ts";
+import { isPlainId, parseLayer, PLAIN_ID_RULE } from "./template.ts";
+
+/** A byte order mark at the start of a text. */
+const BOM = /^\uFEFF/;
 
 /** The host layer's name: its key in a run's recorded source, and how messages name it. */
 export const FILL_LAYER = "<fill>";
@@ -71,7 +74,7 @@ export function hostFills(options: {
   if (id !== null) {
     if (!isPlainId(id)) {
       throw new YianRangeError(
-        "id must be letters, digits, '.', '_' and '-', starting with a letter or digit, at most 100 characters",
+        `id must be ${PLAIN_ID_RULE}`,
       );
     }
     if (empty) throw new YianRangeError("id names a filled flow; pass fill or fillText with at least one value");
@@ -112,7 +115,7 @@ function refuseRefs(value: Value, where: string): void {
  */
 function checkFillText(fillText: { readonly text: string; readonly label: string }): ValueRecord {
   const diagnostics = new LoadDiagnostics(fillText.label, fillText.text);
-  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(fillText.text.replace(/^\uFEFF/, ""))) {
+  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(fillText.text.replace(BOM, ""))) {
     throw diagnostics.error("fillText is one YAML document, with no `%` directive and no `---` or `...` marker");
   }
   // A key given twice is an error here, never last-wins: `fillText` is `--fill-file`'s text.
@@ -163,7 +166,7 @@ function tooManyFills(limit: number): string {
 /** `text` two spaces in, its BOM dropped and its line breaks LF; a blank line stays blank, and its ending is kept. */
 function indented(text: string): string {
   return text
-    .replace(/^\uFEFF/, "")
+    .replace(BOM, "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => (line === "" ? "" : `  ${line}`))
@@ -182,14 +185,16 @@ function plainOrQuoted(text: string): string {
 
 /**
  * Quote `text` as YAML reads it back exactly: JSON's quoting, which YAML's double quotes read the
- * same, with YAML escapes for what JSON leaves raw and a flow file refuses: DEL, the C1 controls,
- * U+FFFE and U+FFFF.
+ * same, with YAML escapes for what JSON leaves raw and a flow file refuses (DEL, the C1 controls,
+ * U+FFFE and U+FFFF) or a reader of the recorded layer wouldn't see (format characters, the BOM
+ * among them, and the line and paragraph separators).
  */
 function quoted(text: string): string {
-  return JSON.stringify(text).replace(/[\u007F-\u009F\uFFFE\uFFFF]/g, (char) => {
-    const code = char.charCodeAt(0);
+  return JSON.stringify(text).replace(/[\u007F-\u009F\u2028\u2029\uFFFE\uFFFF\p{Cf}]/gu, (char) => {
+    const code = char.codePointAt(0)!;
     const hex = code.toString(16).toUpperCase();
-    return code <= 0xff ? `\\x${hex.padStart(2, "0")}` : `\\u${hex}`;
+    if (code <= 0xff) return `\\x${hex.padStart(2, "0")}`;
+    return code <= 0xffff ? `\\u${hex.padStart(4, "0")}` : `\\U${hex.padStart(8, "0")}`;
   });
 }
 

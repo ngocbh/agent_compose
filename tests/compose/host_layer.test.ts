@@ -49,6 +49,13 @@ describe("writeValue", () => {
     expect(same((document.root.value as Record<string, unknown>)["v"], value)).toBe(true);
   });
 
+  test("format characters, LS, PS and the BOM are written as escapes, so the recorded layer shows them", () => {
+    const value = "a\u00AD\u200B\u2028\u2029\uFEFF\u{E0041}b";
+    const written = writeValue(value);
+    expect(written).toBe('"a\\xAD\\u200B\\u2028\\u2029\\uFEFF\\U000E0041b"');
+    expect(SourceDocument.parseData(`v: ${written}\n`, "<fill>").root.child("v").value).toBe(value);
+  });
+
   test("a value past the limit stops the writer with a load error, which the CLI renders (never a stack trace)", () => {
     const write = () => writeValue(fromHost(["x".repeat(50), "y".repeat(50)], "fill"), 60);
     expect(write).toThrow(LoadError);
@@ -212,6 +219,13 @@ describe("reading the host layer", () => {
     const authored = `id: a\n${LAYER.replace('"Acme {{café}} ${x} $$"', '"Acme"').replace('{k: "{{"}', "{k: x}")}`;
     expect(() => readFilling(parseLayer(authored, "a.yaml"))).toThrow(
       "a filling holds only `id`, `name`, `version`, `template` and `fill`; the key 'verbatim'",
+    );
+  });
+
+  test("a damaged host layer whose verbatim: isn't a mapping says so", () => {
+    const damaged = "template: ./t\nverbatim: 5\n";
+    expect(() => readFilling(parseLayer(damaged, "<fill>", undefined, { host: true }), { host: true })).toThrow(
+      "the host layer's `verbatim:` is a mapping of hole names to values",
     );
   });
 

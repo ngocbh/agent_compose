@@ -968,8 +968,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const ctx = await newLoadCtx(codeRoot, memoryTools);
   const host = hostFills(options);
   // A recorded root of such a name is read as a host layer, so no other root may take it.
-  if (isHostLayer(rootName(sourceLabel))) {
-    throw new LoadDiagnostics(sourceLabel, text).error(`${rootName(sourceLabel)} is the host layer's name; rename the file`);
+  const name = rootName(sourceLabel);
+  if (isHostLayer(name)) {
+    throw new LoadDiagnostics(sourceLabel, text).error(`${name} is the host layer's name; rename the file`);
   }
   const reserved = `${FILL_LAYER} is the host layer's name; rename the file`;
   const rootFile: ReadFile = { text, refs: new Map() };
@@ -982,7 +983,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
           resolvePath(ownDir, path) === join(ownDir, FILL_LAYER)
             ? Promise.reject(fail(reserved))
             : disk(path, fail, named);
-  const key = join(ownDir, rootName(sourceLabel));
+  const key = join(ownDir, name);
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
   const chainOnDisk = diskChain(ctx, ownDir);
   // Without a folder (none given, or `""`), `ownDir` is the working folder, which never holds a
@@ -990,10 +991,15 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const noFolder = (baseDir ?? searchPaths?.[0] ?? "") === "";
   let outer = root;
   if (host !== null) {
-    const noIncludes: IncludeReader = (_path, fail) => Promise.reject(fail("the host layer reads no file"));
-    const text = writeHostLayer(host, rootName(sourceLabel));
-    const key = join(ownDir, FILL_LAYER);
-    outer = { key, label: FILL_LAYER, text, dir: ownDir, includes: noIncludes, file: null, host: true };
+    outer = {
+      key: join(ownDir, FILL_LAYER),
+      label: FILL_LAYER,
+      text: writeHostLayer(host, name),
+      dir: ownDir,
+      includes: (_path, fail) => Promise.reject(fail("the host layer reads no file")),
+      file: null,
+      host: true,
+    };
   }
   const reader: ChainReader = {
     // The host layer's `template:` names the text `loadFlow` was given, never a file on disk.
