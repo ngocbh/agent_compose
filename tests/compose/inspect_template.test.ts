@@ -136,7 +136,8 @@ describe("inspectTemplate, host fills", () => {
   test("a fillText fill is placed in the fill text's own lines", async () => {
     write(EXAMPLE);
     const report = await inspect("acme/sops/triage.yaml", { fillText: { text: "# Acme's tools\ntools: []\n", label: "v.yaml" } });
-    expect(report.holes.find((hole) => hole.name === "tools")!.filledBy).toEqual({ label: "v.yaml", line: 2, column: 1 });
+    const tools = report.holes.find((hole) => hole.name === "tools")!;
+    expect(tools.filledBy).toEqual({ layer: 0, label: "v.yaml", line: 2, column: 1 });
   });
 });
 
@@ -161,5 +162,62 @@ describe("inspectTemplate, a recorded source", () => {
       ["<fill>", "big.yaml"],
       [["who", "<fill>"]],
     ]);
+  });
+});
+
+describe("inspectTemplate, places by position", () => {
+  test("each place holds its layer's index in chain, so a reader never maps a place by its label", async () => {
+    write(EXAMPLE);
+    const report = await inspect("acme/people/kai/sops/triage.yaml");
+    expect(report.host).toBe(false);
+    expect(report.holes.map((hole) => [hole.name, hole.at.layer, hole.filledBy?.layer, hole.verbatim])).toEqual([
+      ["llm", 2, 1, false],
+      ["tools", 2, 0, false],
+      ["company", 2, 1, false],
+    ]);
+  });
+
+  test("a host's fills are layer 0, the host layer's; a value from code is verbatim, fill text is not", async () => {
+    write(EXAMPLE);
+    const fillText = { text: "# Acme's company\ncompany: Acme\n", label: "<fill>" };
+    const report = await inspect("shared/sops/triage.yaml", { fill: { tools: [] }, fillText, id: "acme" });
+    expect(report.host).toBe(true);
+    const filled = report.holes.filter((hole) => hole.name !== "llm");
+    expect(filled.map((hole) => [hole.name, hole.filledBy, hole.verbatim])).toEqual([
+      ["tools", { label: "<fill>", line: 4, column: 3, layer: 0 }, true],
+      // A fill text labelled as the host layer is still told apart: it isn't verbatim.
+      ["company", { label: "<fill>", line: 2, column: 1, layer: 0 }, false],
+    ]);
+  });
+});
+
+describe("inspectTemplate, a recorded source under the host's env", () => {
+  test("a source is read under the env the host passes, as loadFlowSource reads it", async () => {
+    write({ "a/greet.yaml": `${GREET}# ${"x".repeat(2000)}\n` });
+    const filling = "id: ada\ntemplate: ./greet\nfill:\n  who: Ada\n";
+    const flow = await loadFlow(filling, { searchPaths: [join(tmp, "a")], sourceLabel: "ada.yaml", env: NO_ENV });
+    const capped = (name: string) => (name === "YIAN_MAX_INCLUDE_BYTES" ? "1024" : undefined);
+    const error = await loadErrorAsync(publicInspect(flow.source!, { env: capped }));
+    expect(error.message).toContain("is larger than 1024 bytes (YIAN_MAX_INCLUDE_BYTES)");
+    expect((await publicInspect(flow.source!, { env: NO_ENV })).holes[0]!.filledBy!.label).toBe("ada.yaml");
+  });
+
+  test("from a source, a fillText value is placed in the host layer's lines", async () => {
+    write(EXAMPLE);
+    const file = join(tmp, "acme/sops/triage.yaml");
+    const fillText = { text: "# Acme's tools\ntools: []\n", label: "v.yaml" };
+    const flow = await loadFlow(readFileSync(file, "utf8"), { searchPaths: [dirname(file)], sourceLabel: "triage.yaml", env: NO_ENV, fillText });
+    const tools = (await publicInspect(flow.source!, { env: NO_ENV })).holes.find((hole) => hole.name === "tools")!;
+    expect(tools.filledBy).toEqual({ layer: 0, label: "<fill>", line: 4, column: 3 });
+  });
+
+  test("a filling's !include fill reads as its file's text; the flow template's own !include as its path", async () => {
+    write({
+      "g.yaml": 'id: g\nname: g\nnodes:\n  v: !str "{{who}}"\n  p: !include p.md\noutput: ${v.output}\n',
+      "p.md": "prompt\n",
+      "who.md": "Ada\n",
+      "f.yaml": "id: f\ntemplate: ./g\nfill:\n  who: !include who.md\n",
+    });
+    expect((await inspect("f.yaml")).value).toMatchObject({ nodes: { v: "Ada\n", p: "p.md" } });
   });
 });

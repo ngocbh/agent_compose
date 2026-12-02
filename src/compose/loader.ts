@@ -1074,40 +1074,60 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   return checkRoot(flow);
 }
 
-/** Where a hole sits or who filled it: a layer's label, and a 1-based line and column. */
+/**
+ * Where a hole sits or who filled it: the index in `chain` of the layer that holds it, which says
+ * which file it is (a label may be anything), and the label, 1-based line and column shown.
+ */
 export interface Place {
+  readonly layer: number;
   readonly label: string;
   readonly line: number;
   readonly column: number;
+}
+
+/** One hole `inspectTemplate` lists: where it sits, who filled it (null while open), and whether that was verbatim. */
+export interface TemplateHole {
+  readonly name: string;
+  readonly at: Place;
+  readonly filledBy: Place | null;
+  /** Whether a host's value from code (`fill`) filled it, taken as given. */
+  readonly verbatim: boolean;
 }
 
 /** What `inspectTemplate` finds of a flow: its chain, its id, its inputs, its holes and the filled top level. */
 export interface TemplateReport {
   /** Each layer's label, from the outermost (`<fill>` for the host layer) to the base template. */
   readonly chain: readonly string[];
+  /** Whether `chain[0]` is the host layer, which holds a host's fills: from code, verbatim, and `fillText`. */
+  readonly host: boolean;
   /** The id the filled flow takes; null when no layer gives a text id. */
   readonly id: string | null;
   /** Each input the base template declares, with its tag as written; `null` when it has none. */
   readonly inputs: readonly { readonly name: string; readonly tag: string | null }[];
-  /** Each hole of the base template once, in document order (its first place), with who filled it. */
-  readonly holes: readonly { readonly name: string; readonly at: Place; readonly filledBy: Place | null }[];
-  /** The filled top level, as plain data: an open hole reads as `{{name}}`, an `!include` as its path. */
+  /** Each hole of the base template once, in document order (its first place). */
+  readonly holes: readonly TemplateHole[];
+  /**
+   * The filled top level, as plain data: an open hole reads as `{{name}}`, the flow template's own
+   * `!include` as its path, and a filling's `!include` fill as its file's text.
+   */
   readonly value: Value;
 }
 
 /**
  * Read a flow template's chain, or a flow's, without compiling it: from `text` under `loadFlow`'s
  * options (its fills included), reading the chain's files from disk, or from a recorded source as
- * a resume reads it, so a host checks a loaded flow's shape with `inspectTemplate(flow.source)`.
- * It checks what needs no values: the YAML, the holes and their places, each filling's keys, and
- * the chain (files found, pins, cycles, each hole filled once, names known, each filling filling
- * something). A fill from `fillText` is placed in that text's own lines.
+ * `loadFlowSource` reads it, under its `env`, so a host checks a loaded flow's shape with
+ * `inspectTemplate(flow.source)`. It checks what needs no values: the YAML, the holes and their
+ * places, each filling's keys, and the chain (files found, pins, cycles, each hole filled once,
+ * names known, each filling filling something). On a live inspect, a fill from `fillText` is
+ * placed in that text's own lines; from a source, in the host layer's.
  *
  * @throws LoadError for what `yian check` refuses on a flow template.
  * @throws TypeError or RangeError for fill options `loadFlow` refuses.
+ * @throws DefaultsError when a `YIAN_<NAME>` value in `env` isn't accepted.
  */
 export function inspectTemplate(text: string, options?: LoadOptions): Promise<TemplateReport>;
-export function inspectTemplate(source: FlowSource): Promise<TemplateReport>;
+export function inspectTemplate(source: FlowSource, options?: { env?: Env }): Promise<TemplateReport>;
 export async function inspectTemplate(input: string | FlowSource, options: LoadOptions = {}): Promise<TemplateReport> {
   const { env = processEnv } = options;
   return withEnv(env, async () => {
@@ -1133,14 +1153,22 @@ async function readReport(top: Layer, reader: ChainReader): Promise<TemplateRepo
   const fills = gatherFills(chain);
   // The flow template's own text, parsed again with the fills placed, its includes unread.
   const filled = fills.size === 0 ? document : parseSourceDocument(layer.text, layer.label, undefined, undefined, fills);
+  /** Return where `fill` was given, its layer found by its document, never by a label. */
+  const fillPlace = (fill: Fill): Place => {
+    const { label, range } = fillSite(fill);
+    const index = chain.fillings.findIndex((entry) => entry.document === fill.layer);
+    return Object.freeze({ layer: index, label, line: range.startLine, column: range.startCol });
+  };
   const seen = new Set<string>();
-  const holes: TemplateReport["holes"][number][] = [];
+  const holes: TemplateHole[] = [];
   for (const { name, range } of document.holes) {
     if (seen.has(name)) continue;
     seen.add(name);
     const fill = fills.get(name);
-    const at = Object.freeze({ label: layer.label, line: range.startLine, column: range.startCol });
-    holes.push(Object.freeze({ name, at, filledBy: fill === undefined ? null : fillPlace(fill) }));
+    const { startLine: line, startCol: column } = range;
+    const at = Object.freeze({ layer: chain.fillings.length, label: layer.label, line, column });
+    const filledBy = fill === undefined ? null : fillPlace(fill);
+    holes.push(Object.freeze({ name, at, filledBy, verbatim: fill?.verbatim ?? false }));
   }
   const value = document._value;
   const declared = isRecord(value) && isRecord(value["input"]) ? Object.keys(value["input"]) : [];
@@ -1148,17 +1176,12 @@ async function readReport(top: Layer, reader: ChainReader): Promise<TemplateRepo
   const ownId = isRecord(value) && typeof value["id"] === "string" ? value["id"] : null;
   return Object.freeze({
     chain: Object.freeze([...chain.fillings.map((entry) => entry.layer.label), layer.label]),
+    host: top.host === true,
     id: (chain.fillings.length > 0 ? chainIdentity(chain).id : null) ?? ownId,
     inputs: Object.freeze(inputs),
     holes: Object.freeze(holes),
     value: filled.root.value,
   });
-}
-
-/** Return where `fill` was given: its name's place in its layer, or in its own text (`fillSite`). */
-function fillPlace(fill: Fill): Place {
-  const { label, range } = fillSite(fill);
-  return Object.freeze({ label, line: range.startLine, column: range.startCol });
 }
 
 /** The refusal of a root's `template:` when the load names no folder to resolve it from. */
