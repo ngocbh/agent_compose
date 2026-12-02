@@ -1628,7 +1628,7 @@ export async function main(
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
   const { open, lost } = SWEEP_COUNTS;
   const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
-  if (open + lost > 0) write(`crash sweep: skipped ${cuts(open)} with an open background call or an owed note, read ${cuts(lost)} as a lost move`);
+  if (open + lost > 0) write(`crash sweep: read ${cuts(open)} with an open background call or an owed note as a lost note, ${cuts(lost)} as a lost move`);
   return failed > 0 ? 1 : 0;
 }
 
@@ -2365,12 +2365,14 @@ interface Host {
    * yield the log holds and whose time limit will end them.
    */
   endWaiting: () => readonly string[];
-  /** Forget the `ends: waiting` calls still pending, as a cut run's are: none of them ends. */
+  /** Forget the `ends: waiting` calls still pending, as a cut run's are: none of them ends; and the cut. */
   abandon: () => void;
   /** The clock of the host's latest run (`runHooks`), which an `ends: {after}` entry sleeps on. */
   clock: { current: Scheduler | null };
-  /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s. */
+  /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s, or `cut`'s error once it is cut. */
   notes: (handles: readonly string[]) => Promise<void>;
+  /** The run was cut with `error`, which refuses a note's append too: no wait for a note goes on. */
+  cut: (error: unknown) => void;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
   resumeGate: BeforeToolCall | null;
   /** Each call the hook was asked about, in order, as `{tool, call_id, node, source, arguments, attempt, scopes}`. */
@@ -2716,9 +2718,11 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
     const timed = [...timing].filter(({ callId }) => yields.has(callId!));
     return [...ending, ...timed].map(({ callId }) => callId!);
   };
+  let cutWith: { error: unknown } | null = null;
   const notes = async (handles: readonly string[]) => {
     const timeout = Date.now() + 10_000;
     for (let missing = handles; missing.length > 0; missing = handles.filter((handle) => !landed.has(handle))) {
+      if (cutWith !== null) throw cutWith.error;
       if (Date.now() > timeout) throw new CaseFailure(`the end notes of ${missing.join(", ")} never landed`);
       await new Promise<void>((wake) => {
         heard.push(wake);
@@ -2728,7 +2732,11 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   };
   return {
     tools: Object.fromEntries(tools), random, models, inbox, stop, calls, runs, gate, resumeGate, gateCalls, taken, putBack, crashed,
-    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear()), notes, clock,
+    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear(), (cutWith = null)), notes, clock,
+    cut: (error) => {
+      cutWith ??= { error };
+      for (const wake of heard.splice(0)) wake();
+    },
   };
 }
 
@@ -3081,17 +3089,22 @@ async function settle(start: () => Promise<unknown>): Promise<unknown> {
 }
 
 /**
- * Run `start` with every append it makes refused once the log holds record `last`; throw a
- * `CaseFailure` (`at` saying where) unless it rejects with that refusal.
+ * Run `start` with every append it makes to `log` refused once the log holds record `last`, telling
+ * `host` (`Host.cut`), so a wait for a note the cut refused stops; throw a `CaseFailure` (`at`
+ * saying where) unless it rejects with that refusal. Then detach the run's background calls, as a
+ * dead process would: they stop here, and their handles stay open.
  */
-async function cutAt(last: number, start: () => Promise<unknown>, at = ""): Promise<void> {
+async function cutAt(log: string, host: Host, last: number, start: () => Promise<unknown>, at = ""): Promise<void> {
   const refused = new Cut("the conformance runner refused this append");
-  const refuse = (log: RunLog) => {
-    if (log.nextSequence > last) throw refused;
+  const refuse = (runLog: RunLog) => {
+    if (runLog.nextSequence <= last) return;
+    host.cut(refused);
+    throw refused;
   };
   // Scoped to `start` and the async work it starts, so a cut still running after its test timed
   // out can't refuse another test's appends.
   const outcome = await withAppendHook(refuse, () => settle(start));
+  await disposeBackground(log);
   if (outcome === ENDED) throw new CaseFailure(`the run ended before record ${last + 1}${at}`);
   if (outcome !== refused) {
     throw new CaseFailure(`the run raised before record ${last + 1}${at}\n${failureText(outcome)}`);
@@ -3104,13 +3117,15 @@ async function cutAt(last: number, start: () => Promise<unknown>, at = ""): Prom
  * the case says.
  */
 async function cutFirstRun(
+  log: string,
+  host: Host,
   spec: Case,
   start: () => Promise<unknown>,
   stop: { error: ConformanceStop } | null,
 ): Promise<void> {
   const last = get(spec, "crash_after_record");
   if (typeof last === "bigint") {
-    await cutAt(Number(last), start);
+    await cutAt(log, host, Number(last), start);
     return;
   }
   const outcome = await settle(start);
@@ -3327,7 +3342,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
   inbox.armed = true;
   try {
     if (case_["kind"] === "resume") {
-      await cutFirstRun(spec, () => start(), stop);
+      await cutFirstRun(log, scripted, spec, () => start(), stop);
       scripted.abandon();
       // The stop ended the first run; aborted for good, it would stop each later advance at once.
       signal = {};
@@ -3987,16 +4002,18 @@ function agentResults(records: readonly RecordEnvelope[], runId: string): Map<st
 }
 
 /**
- * @internal Return each `k` whose records `0..k` of `records` hold an open background call, or a
- * note a hold withheld that wasn't sent again (an owed one), by the run scan's own fold (never
- * `backgroundOf`, which reads the run's end through `scanStatus`).
+ * @internal Return, for each `k` whose records `0..k` of `records` hold an open background call,
+ * or a note a hold withheld that wasn't sent again (an owed one), the handles of those calls, by
+ * the run scan's own fold (never `backgroundOf`, which reads the run's end through `scanStatus`). A
+ * cut there leaves them to the resume's reconcile.
  */
-export function openBackgroundCuts(records: readonly RecordEnvelope[]): Set<number> {
+export function openBackgroundCuts(records: readonly RecordEnvelope[]): Map<number, string[]> {
   const scan = emptyRunScan();
-  const open = new Set<number>();
+  const open = new Map<number, string[]>();
   for (const envelope of records) {
     foldRunScan(scan, envelope);
-    if ([...scan.background.calls.values()].some((call) => call.state === "open" || call.owed.length > 0)) open.add(envelope.seq);
+    const calls = [...scan.background.calls.values()].filter((call) => call.state === "open" || call.owed.length > 0);
+    if (calls.length > 0) open.set(envelope.seq, calls.map((call) => call.handle));
   }
   return open;
 }
@@ -4009,7 +4026,7 @@ function waitsForNotes(result: RunResult): boolean {
   return result.status === "waiting" && result.waits.every((wait) => wait.tool === "take") && result.background.length === 0;
 }
 
-/** How many cuts the crash sweeps skipped for an open background call, and read as a lost move. */
+/** How many cuts the crash sweeps read as a lost note (an open background call or an owed note), and as a lost move. */
 export const SWEEP_COUNTS = { open: 0, lost: 0 };
 
 /**
@@ -4042,8 +4059,12 @@ export const SWEEP_COUNTS = { open: 0, lost: 0 };
  * script, and keeps only stub script entries of calls it skipped. So does a lost move: a closed call
  * whose first result in the uncut run is a yield, which never moves in the resume. Then the cut
  * agents' model entries the uncut run took before its note still count, and the resume may end
- * `waiting` only at takes, with no background call open. A cut whose prefix holds an open
- * background call is skipped (`openBackgroundCuts`).
+ * `waiting` only at takes, with no background call open. Each cut detaches the cut run's background
+ * calls. One whose prefix holds an open background call or an owed note (`openBackgroundCuts`) is a
+ * lost note: the course changes too, every agent's model entries the uncut run took before the end
+ * note still count, and each such call must settle and owe nothing more (unless a hold stands or
+ * the run ended). The results the resume writes of a reply the cut cut through, but a closed call's
+ * or a built-in's, are the uncut run's.
  */
 export async function crashSweep(
   case_: Case,
@@ -4192,25 +4213,36 @@ export async function crashSweep(
     const released = releases.get(callId) ?? Infinity;
     return seqs.some((seq) => seq > k) || (last !== undefined && !(last < released && released <= k));
   };
+  // Each agent's tool result in the uncut run but a background built-in's, which reads the run's
+  // calls, with the seq of its reply.
+  const replyResults: { seq: number; nodeId: string; step: JsonObject; reply: number }[] = [];
+  const latestReplies = new Map<string, { seq: number; names: Map<unknown, unknown> }>();
+  for (const { record, seq } of uncutRecords) {
+    if (!(record instanceof NodeStepRecord)) continue;
+    const { step, nodeId } = record;
+    if (step["kind"] === "model_call") {
+      const parts = ((step["output"] as JsonObject | null)?.["parts"] ?? []) as JsonObject[];
+      latestReplies.set(nodeId, { seq, names: new Map(parts.map((part) => [part["id"], part["name"]])) });
+    }
+    const reply = latestReplies.get(nodeId);
+    if (step["kind"] !== "tool_result" || reply === undefined || BACKGROUND_TOOL_NAMES.has(reply.names.get(step["call_id"]) as string)) continue;
+    replyResults.push({ seq, nodeId, step, reply: reply.seq });
+  }
   // The run start's last record is the START inputs' commit, the first whose key is its node.
   const inputsCommit = uncutRecords.findIndex(({ kind, record }) => {
     const { nodeId, key } = record as { nodeId?: string; key?: string };
     return kind === "pool_commit" && key === nodeId;
   });
-  // A cut while a background call runs would leave it to a restart; the calls that moved in the uncut run.
+  // A cut while a background call runs or owes a note leaves it to the resume's reconcile; the calls that moved in the uncut run.
   const openCuts = openBackgroundCuts(uncutRecords);
   const moved = new Set([...uncutResults].flatMap(([callId, result]) => (Object.hasOwn(result, "background") ? [callId] : [])));
-  // The seq of each moved call's end note in the uncut run.
-  const noteSeqs = new Map(
-    uncutRecords.flatMap(({ record, seq }) =>
-      record instanceof PoolCommitRecord && record.background !== null && "outcome" in record.background ? [[record.background.handle, seq] as const] : [],
-    ),
-  );
+  // The seq of each moved call's end note in the uncut run, or of the first note it owed and sent again.
+  const noteSeqs = new Map<string, number>();
+  for (const { record, seq } of uncutRecords) {
+    const sent = record instanceof PoolCommitRecord ? record.background : null;
+    if (sent !== null && ("outcome" in sent || "again" in sent) && !noteSeqs.has(sent.handle)) noteSeqs.set(sent.handle, seq);
+  }
   for (let k = 0; k <= count - 2; k += 1) {
-    if (openCuts.has(k)) {
-      SWEEP_COUNTS.open += 1;
-      continue;
-    }
     const at = ` (crash sweep, cut after record ${k})`;
     const log = join(ctx.dir, `sweep-${k}.jsonl`);
     const memories = await caseMemories(spec, join(ctx.dir, `sweep-${k}-memory`), env, flow);
@@ -4222,7 +4254,7 @@ export async function crashSweep(
     const onModule = ({ callId, attempt }: ToolContext) => void (callId !== undefined && moduleCalls.push([callId, attempt]));
     // The uncut run's id, so the runs agree on it when the case gives none.
     const cut = () => runFlow(flow, { ...inputs, ...memories.bind() }, { ...args, ...hooks, runId: uncut.runId });
-    await withModuleCalls(onModule, () => cutAt(k, () => drive(log, scripted, hooks, memories, cut, [...items]), at));
+    await withModuleCalls(onModule, () => cutAt(log, scripted, k, () => drive(log, scripted, hooks, memories, cut, [...items]), at));
     // The cut run's calls of `ends: waiting` entries died with it: the resume's are its own.
     scripted.abandon();
     // A node's commit and its success are written with nothing awaited between them, so a cut
@@ -4274,7 +4306,11 @@ export async function crashSweep(
     // at once with the closer, so the course may change. A released call isn't waited on.
     const lostMove = [...closing].some((callId) => moved.has(callId));
     if (lostMove) SWEEP_COUNTS.lost += 1;
-    const changed = lostMove || [...closing].some((callId) => awaited(callId, k));
+    // The calls open or owing at the cut: the resume's reconcile gives each a quiet lost note, or
+    // sends what it owes, where the uncut run sent its end note.
+    const loose = openCuts.get(k) ?? [];
+    if (loose.length > 0) SWEEP_COUNTS.open += 1;
+    const changed = lostMove || loose.length > 0 || [...closing].some((callId) => awaited(callId, k));
     // The stub, hook and module calls before the resume: the resume's are the ones after.
     const stubsBefore = new Map([...scripted.calls].map(([name, list]) => [name, list.length]));
     const [checksBefore, modulesBefore] = [scripted.gateCalls.length, moduleCalls.length];
@@ -4327,12 +4363,33 @@ export async function crashSweep(
     }
     // The calls the cut left open are closed `crashed`, not made again, and only they.
     const records = readRunLog(log);
+    // Each background call the cut left open settles, once (the run refuses a second settle), and
+    // each owes nothing more, unless a hold of the host's still stands or the run ended: its lost
+    // note, or what it owed, went.
+    const reconciled = emptyRunScan();
+    for (const envelope of records) foldRunScan(reconciled, envelope);
+    const owing = (NOTE_HOLDS.get(log) ?? []).length === 0 && resumed.status === "waiting";
+    for (const handle of loose) {
+      const call = reconciled.background.calls.get(handle)!;
+      if (call.state === "open" || (owing && call.owed.length > 0)) {
+        throw new CaseFailure(`background call ${handle}, left to the resume by the cut, still ${call.state === "open" ? "runs" : "owes a note"}${at}`);
+      }
+    }
     const after = records.slice(k + 1).flatMap(({ record }) => (record instanceof NodeStepRecord ? [record] : []));
     const crashed = after.filter(({ step }) => step["closed"] === "crashed").map(({ nodeId, step }) => [nodeId, step["call_id"] as string] as const);
     const closed = callNames(crashed);
     const expectedClosed = callNames([...open].flatMap(([node, calls]) => [...calls.keys()].map((id) => [node, id] as const)));
     if (closed !== expectedClosed) {
       throw new CaseFailure(`the resume closed [${closed}] crashed, but the cut cut off [${expectedClosed}]${at}`);
+    }
+    // The results the resume writes of a reply the cut cut through are the uncut run's, a yield's
+    // label included, but for the calls it closed: a lost note changes only what comes after.
+    for (const { seq, nodeId, step, reply } of replyResults) {
+      if (seq <= k || reply > k || step["closed"] !== undefined) continue;
+      const again = after.find((each) => each.nodeId === nodeId && each.step["kind"] === "tool_result" && each.step["call_id"] === step["call_id"]);
+      if (again === undefined || again.step["closed"] !== undefined) continue;
+      const shown = ({ step: { output, is_error, background } }: { step: JsonObject }) => [output, is_error, (background as JsonObject | undefined)?.["label"] ?? null];
+      compare(`the result of ${nodeId}'s call ${String(step["call_id"])}${at}`, shown(again) as Value, shown({ step }) as Value);
     }
     // Each resumable call the cut cut off, and the resume didn't close, was sent again: its stub or
     // module ran it, or the hook checked it, with an attempt above 1. A released memory or flow
@@ -4376,12 +4433,15 @@ export async function crashSweep(
         }
       }
     }
-    // A lost move changes only what its note started: the cut nodes' model entries the uncut run
-    // took before that note must still be taken.
+    // A lost move or a lost note changes only what the end note started: the model entries the
+    // uncut run took before that note must still be taken, the cut nodes' for a lost move, every
+    // agent's for a lost note.
     const lostModels = new Set<string>();
-    if (lostMove) {
-      const noteAt = Math.min(...[...closing].filter((callId) => moved.has(callId)).map((callId) => noteSeqs.get(callId) ?? Infinity));
-      for (const node of open.keys()) {
+    if (lostMove || loose.length > 0) {
+      const notes = [...[...closing].filter((callId) => moved.has(callId)), ...loose].map((callId) => noteSeqs.get(callId) ?? Infinity);
+      const noteAt = Math.min(...notes);
+      const nodes = loose.length > 0 ? Object.keys(get(spec, "models", {}) as Case) : [...open.keys()];
+      for (const node of nodes) {
         const label = `host.models.${node}.agent`;
         const total = (get(get(get(spec, "models", {}) as Case, node, {}) as Case, "agent", []) as Value[]).length;
         const before = uncutHost.taken.filter((item) => item.label === label && item.sequence < noteAt).length;
@@ -4410,7 +4470,7 @@ export async function crashSweep(
     if (strong && !changed) {
       compare(`output${at}`, output(resumed, flow), output(uncut, flow), { byValue: true });
       compare(`node outcomes${at}`, outcomes(log), expected);
-    } else if (resumed.status !== uncut.status && !(changed && overran) && !(lostMove && waitsForNotes(resumed))) {
+    } else if (resumed.status !== uncut.status && !(changed && overran) && !((lostMove || loose.length > 0) && waitsForNotes(resumed))) {
       // Without the strong oracle, a resume still ends as the uncut run did.
       throw new CaseFailure(`the resume ${resumed.status}, the uncut run ${uncut.status}${at}`);
     }

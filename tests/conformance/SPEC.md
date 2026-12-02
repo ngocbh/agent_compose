@@ -754,16 +754,23 @@ may make a model call more; and the agent's later scripted requests are compared
 result read as the closer (`content` the closer text, `is_error: true`). A filled secret in the
 uncut run's log or in a resumed log fails the sweep too, as does a memory's folder.
 
-A cut whose prefix of the uncut log holds an open background call (a yield not yet settled, by the
-run scan's fold), or an owed note (one a hold withheld, not yet sent again), is skipped: until a cut
-can let go of a call that moved, a restart there would leave it to the next process, and a hold
-doesn't outlive a cut. A cut that cuts off a call whose first result in the uncut run is a
+A cut detaches the cut run's background calls (`disposeBackground`), as a dead process would:
+they stop, and their handles stay open in the log. A cut whose prefix of the uncut log holds an
+open background call (a yield not yet settled, by the run scan's fold), or an owed note (one a hold
+withheld, not yet sent again), is a **lost note**: the resume's reconcile gives each open call a
+quiet lost note, and sends each owed note again, where the uncut run sent the end note. A hold the
+host took stays, as the host would take it again. The course changes from there, as below: the
+model entries the uncut run took before that end note must be taken, and the resume may end as the
+uncut run did, or `waiting` only at takes with no background call open. Each call the cut left open
+settles, and owes nothing more unless a hold still stands or the run ended. The results the resume
+writes of a reply the cut cut through, but a closed call's or a background built-in's, are the
+uncut run's (output, error, label). A cut that cuts off a call whose first result in the uncut run is a
 yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
 Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
 for a closed call the uncut run waited on, the course changes. Still, the cut agents' model entries
 the uncut run took before that note must be taken, and the resume may end `waiting` only at takes,
-with no background call open. The runner prints how many cuts it skipped and how many it read as a
-lost move.
+with no background call open. The runner prints how many cuts it read as a lost note and how many
+as a lost move.
 
 Every run of a sweep delivers the case's `host.sends` items as the run waits. The uncut run's
 record count after each delivery says which items a cut log holds: the cut run delivers those, and
