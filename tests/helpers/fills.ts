@@ -39,6 +39,10 @@ export const IN_DIRECTIVE =
 export const IN_USES =
   "a fill from code or --fill is data, and {{v}} is in a `uses:` entry, which picks the flow or tool module that runs; fill it from a filling file or --fill-file";
 
+/** The refusal of a host's value at `{{v}}` in a `call:` target. */
+export const IN_CALL =
+  "a fill from code or --fill is data, and {{v}} is in a `call:` target, which picks the def, flow or tool that runs; fill it from a filling file or --fill-file";
+
 /** The refusal of a host's value at `{{v}}` in a `code:` field. */
 export const IN_CODE =
   "a fill from code or --fill is data, and {{v}} is in a `code:` field, which runs as code; fill it from a filling file or --fill-file";

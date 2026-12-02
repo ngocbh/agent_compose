@@ -56,6 +56,8 @@ export interface Layer {
   readonly includes: IncludeReader;
   /** The record of where its refs went, on a live load; null on a replay. */
   readonly file: ReadFile | null;
+  /** Whether it is the host layer (`FILL_LAYER`), read by that layer's rules. */
+  readonly host?: boolean;
 }
 
 /** Reads the file a layer's `template:` ref names. */
@@ -78,6 +80,15 @@ const FILLING_KEYS: readonly string[] = ["id", "name", "version", "template", "f
 
 /** The keys a filling may hold, as messages list them. */
 const FILLING_KEYS_SHOWN = "`id`, `name`, `version`, `template` and `fill`";
+
+/** The keys the host layer may hold, and as messages list them. */
+const HOST_KEYS: readonly string[] = ["id", "template", "verbatim", "fill"];
+const HOST_KEYS_SHOWN = "`id`, `template`, `verbatim` and `fill`";
+
+/** Return how messages show the hole a fill names: in braces when it reads as a hole's name, else quoted. */
+function holeShown(name: string): string {
+  return /^[A-Za-z_]\w*$/.test(name) ? `{{${name}}}` : reprText(name);
+}
 
 /** A filling's `template:` ref: as written, its path, its `@version`, and where it is. */
 export interface TemplateRef {
@@ -108,15 +119,21 @@ export function isFilling(document: SourceDocument): boolean {
  * each `!include` path to its text), then check its keys as a flow file's are: a key YAML reads as
  * no text, or a key written twice, is an error at that key, so no fill, `id` or `template` is
  * ever given twice and the last silently kept. Every reader of a filling's text parses through
- * this.
+ * this. `host` reads the host layer: its `verbatim:` map with the `{{` reader off; `fills` reads a
+ * `fill:` mapping's own text, as a host's fill text is.
  *
  * @throws LoadError located in the text: a `{{` that isn't the escape is the reader's message,
  *   other bad YAML `invalid filling: ...`, and a key problem `keyProblem`'s message.
  */
-export function parseLayer(text: string, label: string, included?: ReadonlyMap<string, string>): SourceDocument {
+export function parseLayer(
+  text: string,
+  label: string,
+  included?: ReadonlyMap<string, string>,
+  options: { host?: boolean; fills?: boolean } = {},
+): SourceDocument {
   let document: SourceDocument;
   try {
-    document = SourceDocument.parseFilling(text, label, included);
+    document = SourceDocument.parseFilling(text, label, included, options);
   } catch (error) {
     if (!(error instanceof SourceSyntaxError)) throw error;
     const message = error instanceof HoleError ? error.message : `invalid filling: ${error.message}`;
@@ -130,11 +147,15 @@ export function parseLayer(text: string, label: string, included?: ReadonlyMap<s
 /**
  * Read `document`, parsed by `parseLayer`, as a filling: `id` (required), `name` and `version`
  * (optional), `template` (a local ref, written as a `uses:` ref is) and `fill` (a mapping with at
- * least one entry), and no other key: a filling changes nothing beyond the holes.
+ * least one entry), and no other key: a filling changes nothing beyond the holes. With `host`, it
+ * is the host layer: `id` (optional), `template` (the root's name, read as written, with no
+ * `@version`), and the fills of `verbatim:`, marked verbatim, then `fill:`, each map optional and
+ * at least one entry between them, no name in both.
  *
  * @throws LoadError at the first problem.
  */
-export function readFilling(document: SourceDocument): Filling {
+export function readFilling(document: SourceDocument, options: { host?: boolean } = {}): Filling {
+  const host = options.host === true;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const root = document.root;
   const value = root._valueView();
@@ -145,10 +166,11 @@ export function readFilling(document: SourceDocument): Filling {
   }
   const top: ValueRecord = value;
   for (const key of Object.keys(top)) {
-    if (!FILLING_KEYS.includes(key)) {
+    if (!(host ? HOST_KEYS : FILLING_KEYS).includes(key)) {
+      const holder = host ? "the host layer" : "a filling";
       throw diagnostics.error(
-        `a filling holds only ${FILLING_KEYS_SHOWN}; the key ${reprText(key)} would change the flow template ` +
-          "beyond its holes",
+        `${holder} holds only ${host ? HOST_KEYS_SHOWN : FILLING_KEYS_SHOWN}; the key ${reprText(key)} would change ` +
+          "the flow template beyond its holes",
         { range: root.keyRangeOf(key) },
       );
     }
@@ -160,7 +182,7 @@ export function readFilling(document: SourceDocument): Filling {
     return value;
   };
   const id = text("id");
-  if (id === null) {
+  if (id === null && !host) {
     throw diagnostics.error("a filling needs `id:`: its filled flow runs, and keeps its default memory, under it", {
       range: root.range,
     });
@@ -172,20 +194,36 @@ export function readFilling(document: SourceDocument): Filling {
       range: Object.hasOwn(top, "template") ? root.rangeOf("template") : root.range,
     });
   }
-  if (!Object.hasOwn(top, "fill") || !isRecord(top["fill"])) {
-    throw diagnostics.error("a filling needs `fill:`, a mapping of hole names to values", {
-      range: Object.hasOwn(top, "fill") ? root.rangeOf("fill") : root.range,
+  // A filling needs `fill:`; the host layer's `verbatim:` and `fill:` are each optional.
+  for (const key of host ? ["verbatim", "fill"] : ["fill"]) {
+    if ((host && !Object.hasOwn(top, key)) || isRecord(top[key])) continue;
+    const needs = host ? `the host layer's \`${key}:\` is` : "a filling needs `fill:`,";
+    throw diagnostics.error(`${needs} a mapping of hole names to values`, {
+      range: Object.hasOwn(top, key) ? root.rangeOf(key) : root.range,
     });
   }
-  if (Object.keys(top["fill"]).length === 0) {
-    throw diagnostics.error("a filling fills at least one hole", { range: root.rangeOf("fill") });
+  const fills = host ? document.fills("verbatim", { verbatim: true }) : new Map<string, Fill>();
+  for (const [name, fill] of document.fills("fill")) {
+    if (fills.has(name)) {
+      const message = `${holeShown(name)} is given both in fill and in fillText; give it once`;
+      throw diagnostics.error(message, { range: fill.at });
+    }
+    fills.set(name, fill);
+  }
+  if (fills.size === 0) {
+    throw diagnostics.error("a filling fills at least one hole", {
+      range: Object.hasOwn(top, "fill") ? root.rangeOf("fill") : root.range,
+    });
   }
   return {
     id,
     name: text("name"),
     version: text("version"),
-    ref: templateRef(written, root.rangeOf("template"), diagnostics),
-    fills: document.fills("fill"),
+    // The host layer's `template:` names only the root `loadFlow` was given, whatever its name.
+    ref: host
+      ? Object.freeze({ written, path: written, version: null, range: root.rangeOf("template") })
+      : templateRef(written, root.rangeOf("template"), diagnostics),
+    fills,
   };
 }
 
@@ -239,7 +277,7 @@ export async function readChain(root: Layer, reader: ChainReader): Promise<Chain
   const fillings: ChainFilling[] = [];
   for (let layer = root; ; ) {
     const document = await parseFillingText(layer);
-    const filling = readFilling(document);
+    const filling = readFilling(document, { host: layer.host });
     fillings.push({ layer, document, filling });
     const diagnostics = LoadDiagnostics.fromDocument(document);
     const shown = fillings.map((entry) => entry.layer.label).join(" -> ");
@@ -287,10 +325,9 @@ export function gatherFills(chain: Chain): Map<string, Fill> {
     for (const [name, fill] of filling.fills) {
       if (!holes.has(name)) {
         // A fill's key may be any text; only a hole's name is shown in braces.
-        const shown = /^[A-Za-z_]\w*$/.test(name) ? `{{${name}}}` : reprText(name);
         const [close] = getCloseMatches(name, open, 1);
         const hint = close === undefined ? "" : `; did you mean {{${close}}}?`;
-        throw diagnostics.error(`${chain.base.layer.label} has no hole ${shown}${hint}`, { range: fill.at });
+        throw diagnostics.error(`${chain.base.layer.label} has no hole ${holeShown(name)}${hint}`, { range: fill.at });
       }
       const first = filled.get(name);
       if (first !== undefined) {
@@ -325,7 +362,8 @@ export function chainIdentity(chain: Chain): FlowIdentity {
  *   `!include` with no path or a NUL in it, or whose file can't be read.
  */
 async function parseFillingText(layer: Layer): Promise<SourceDocument> {
-  const first = parseLayer(layer.text, layer.label);
+  const options = { host: layer.host };
+  const first = parseLayer(layer.text, layer.label, undefined, options);
   if (first.includes.length === 0) return first;
   const diagnostics = LoadDiagnostics.fromDocument(first);
   const texts = new Map<string, string>();
@@ -334,5 +372,24 @@ async function parseFillingText(layer: Layer): Promise<SourceDocument> {
     const fail = (message: string) => diagnostics.error(message, { range: site.range });
     texts.set(site.path, await readIncluded(site, layer.includes, fail));
   }
-  return parseLayer(layer.text, layer.label, texts);
+  return parseLayer(layer.text, layer.label, texts, options);
+}
+
+/** A plain id's characters: letters, digits, `.`, `_` and `-`, starting with a letter or digit. */
+const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The longest plain id, so a default memory's folder, named by it, stays within the OS's limit. */
+const PLAIN_ID_CHARS = 100;
+
+/** The plain-id rule, as messages state it. */
+export const PLAIN_ID_RULE =
+  `letters, digits, '.', '_' and '-', starting with a letter or digit, at most ${PLAIN_ID_CHARS} characters`;
+
+/**
+ * Say whether `id` is a plain id: letters, digits, `.`, `_` and `-`, starting with a letter or
+ * digit, at most 100 characters. A flow's id must be one for its memories to get a default
+ * identity, and the id a host or `--fill-id` gives a filled flow is held to it.
+ */
+export function isPlainId(id: string): boolean {
+  return id.length <= PLAIN_ID_CHARS && PLAIN_ID.test(id);
 }

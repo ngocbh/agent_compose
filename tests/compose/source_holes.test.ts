@@ -536,7 +536,12 @@ describe("codeField", () => {
     [["typedefs", "T", "code"], null],
     [["nodes", "c", "prompt"], null],
     [["nodes", "c", "tools", 0], null],
-  ] as [(string | number)[], "code" | "uses" | null][])("%j: %p", (path, want) => {
+    [["nodes", "k", "call"], "call"],
+    [["nodes", "k", "call", "t"], "call"],
+    [["nodes", "l", "nodes", "k", "call"], "call"],
+    [["defs", "d", "call"], "call"],
+    [["nodes", "k", "input", "call"], null],
+  ] as [(string | number)[], "code" | "uses" | "call" | null][])("%j: %p", (path, want) => {
     expect(codeField(path)).toBe(want);
   });
 });

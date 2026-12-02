@@ -120,6 +120,30 @@ server that doesn't start, a bad `YIAN_*` value, a callback that throws, a log i
 A failure to close the log after a call has done its work, such as a `send` that was appended, is
 only a warning: the call still resolves, so your program doesn't repeat it.
 
+### Fill a flow template
+
+`loadFlow(text, { fill, fillText, id })` fills the holes `text` leaves open, a
+[flow template](/flows/#flow-templates)'s or a filling's, with no filling file:
+
+| Option | What it is |
+|---|---|
+| `fill` | A record of plain values: text, numbers, booleans, null, lists and records. Each is taken as given: neither `{{` nor `${...}` in it is read. A file, inbox or memory ref is a `TypeError` |
+| `fillText` | `{ text, label }`: a YAML mapping of fills, read as a filling's `fill:` is, so a `${...}` in it is read where it lands. One document, no tag, each name once; `label` names it in errors |
+| `id` | The filled flow's id, for its default memory: letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 100 characters. It needs a fill. Without it, the flow takes the id of the file it fills |
+
+A name in both `fill` and `fillText`, a name that is no hole, and fills for a flow with no hole
+open are load errors; a hole left open rejects with `FLOW_TEMPLATE`. A `fill` value is data, so it
+can't fill a hole in a condition, a `code:` field, a `uses:` entry or a `call:` target, nor sit
+inside `${...}`, after a lone `$`, or in an unquoted `call(...)`: give such a value in `fillText`. With no fill and
+no id, `text` loads as it is.
+
+The fills make one more filling, the outermost: yian writes them once as text, at most
+`YIAN_MAX_INCLUDE_BYTES`, and reads that text back. A run records it as its source's root,
+`<fill>`, beside the file it fills, so a resume reads the same values and compiles the same flow.
+On a resume the file it fills is read as a root is, with no size cap and no `codeRoot` check.
+A root named `<fill>` (or `<fill>~1`, ...) is always refused, and while a host fills, so is an
+`!include` of `<fill>` beside the root.
+
 ### `RunResult`
 
 | Field | Holds |

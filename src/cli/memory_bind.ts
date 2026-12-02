@@ -17,6 +17,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { START_ID } from "../compile/model.ts";
 import type { ComposedFlow } from "../compose/build/pipeline.ts";
+import { isPlainId } from "../compose/template.ts";
 import { reprText } from "../diagnostics.ts";
 import { memoryErrorKind, type MemorySession } from "../memory/base.ts";
 import { FileMemory, type FileMemoryOptions } from "../memory/file.ts";
@@ -38,12 +39,6 @@ const PROJECT_KEY_HEX = 8;
 
 /** The most characters of the folder-name part of a project key. */
 const PROJECT_NAME_CHARS = 32;
-
-/** What a flow's `id:` must be for its memories to get a default identity: a plain name. */
-const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/** The longest flow `id:` a default identity takes, so its folder's name stays within the OS's limit. */
-const PLAIN_ID_CHARS = 100;
 
 /** Return the folder the CLI's default memories live in, `~/.yian/memory`, under `home`. */
 export function memoryRoot(home: string): string {
@@ -84,7 +79,7 @@ export function defaultIdentity(
   input: string,
   memoryFlag = true,
 ): string {
-  if (flowId == null || flowId.length > PLAIN_ID_CHARS || !PLAIN_ID.test(flowId)) {
+  if (flowId == null || !isPlainId(flowId)) {
     const instead = memoryFlag ? `or bind \`${input}\` with --memory` : `so \`${input}\` gets a default memory`;
     const plain = "a plain `id:` of at most 100 characters (letters, digits, `.`, `_`, `-`)";
     throw new YianRangeError(`give the flow ${plain} ${instead}`);

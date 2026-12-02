@@ -194,11 +194,12 @@ export function verbatimSyntaxError(name: string, why: VerbatimSyntax): string {
 /**
  * Say which field that holds or picks code `keyPath` reaches, or null for none: `code`, a `code:`
  * whose key follows a node (an entry of a `nodes:` mapping, in a flow body or in a node, at any
- * depth) or a flow body (the top level, or a `defs:` entry, which may be a single-node def); or
- * `uses`, anywhere in an entry of a flow body's `uses:`. It reads keys only, never `kind:`, which
- * may itself be a hole.
+ * depth) or a flow body (the top level, or a `defs:` entry, which may be a single-node def);
+ * `uses`, anywhere in an entry of a flow body's `uses:`; or `call`, anywhere in such a node's or
+ * body's `call:`, which picks the def, flow or tool a `call`, `map` or `loop` node runs. It reads
+ * keys only, never `kind:`, which may itself be a hole.
  */
-export function codeField(keyPath: readonly (string | number)[]): "code" | "uses" | null {
+export function codeField(keyPath: readonly (string | number)[]): "code" | "uses" | "call" | null {
   let place: "body" | "node" | "nodes" | "defs" = "body";
   for (const [index, step] of keyPath.entries()) {
     if (place === "nodes" || place === "defs") {
@@ -209,6 +210,7 @@ export function codeField(keyPath: readonly (string | number)[]): "code" | "uses
     const last = index === keyPath.length - 1;
     // The whole `uses:` is a mapping of names, which a hole's place check refuses.
     if (step === "uses" && place === "body") return last ? null : "uses";
+    if (step === "call") return "call";
     if (last) return step === "code" ? "code" : null;
     if (step === "nodes") place = "nodes";
     else if (step === "defs" && place === "body") place = "defs";
@@ -217,10 +219,13 @@ export function codeField(keyPath: readonly (string | number)[]): "code" | "uses
   return null;
 }
 
-/** The refusal of a host's value at hole `name` in `field`, a `code:` field or a `uses:` entry. */
-export function hostCodeError(name: string, field: "code" | "uses"): string {
-  const where =
-    field === "code" ? "a `code:` field, which runs as code" : "a `uses:` entry, which picks the flow or tool module that runs";
+/** The refusal of a host's value at hole `name` in `field`, a `code:` field, a `uses:` entry or a `call:` target. */
+export function hostCodeError(name: string, field: "code" | "uses" | "call"): string {
+  const where = {
+    code: "a `code:` field, which runs as code",
+    uses: "a `uses:` entry, which picks the flow or tool module that runs",
+    call: "a `call:` target, which picks the def, flow or tool that runs",
+  }[field];
   return `a fill from code or --fill is data, and {{${name}}} is in ${where}; fill it from a filling file or --fill-file`;
 }
 

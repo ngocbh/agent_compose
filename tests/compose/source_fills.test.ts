@@ -15,7 +15,7 @@ import { type Fill, SourceDocument } from "../../src/compose/source/document.ts"
 import { BUILTIN, install } from "../../src/defaults.ts";
 import { SourceRange } from "../../src/diagnostics.ts";
 import { loadError, loadErrorAsync } from "../helpers/declarations.ts";
-import { filled, fillsOf, IN_CODE, IN_DIRECTIVE, IN_USES, loadFilled, P5 } from "../helpers/fills.ts";
+import { filled, fillsOf, IN_CALL, IN_CODE, IN_DIRECTIVE, IN_USES, loadFilled, P5 } from "../helpers/fills.ts";
 
 /** A range's coordinates, for comparing a range of any class. */
 const at = (range: SourceRange | null) => (range === null ? null : [range.startLine, range.startCol, range.endLine, range.endCol]);
@@ -318,6 +318,19 @@ describe("host values at code: fields", () => {
   ])("%s refuses a host's value, which would pick the code that runs; an authored fill fills it", (_, template, lines) => {
     expect(() => filled(template, fillsOf(lines, { verbatim: true }))).toThrow(IN_USES);
     expect(filled(template, fillsOf(lines)).root.child("uses").child("t").value).toStartWith("./x");
+  });
+
+  test.each([
+    ["a call node's whole call:", "nodes:\n  k: {kind: call, call: \"{{v}}\"}\n", "nodes"],
+    ["a call: spliced into", "nodes:\n  k: {kind: call, call: \"x{{v}}\"}\n", "nodes"],
+    ["a call: mapping's value", "nodes:\n  k: {kind: call, call: {t: \"{{v}}\"}}\n", "nodes"],
+    ["a map node's call:", "nodes:\n  m: {kind: map, over: [1], call: \"{{v}}\"}\n", "nodes"],
+    ["a loop node's call:", "nodes:\n  l: {kind: loop, times: 1, call: \"{{v}}\"}\n", "nodes"],
+    ["a single-node def's call:", "defs:\n  d: {kind: call, call: \"{{v}}\"}\nnodes: {}\n", "defs"],
+  ])("%s refuses a host's value, which would pick what runs; an authored fill fills it", (_, body, section) => {
+    const template = `id: f\nname: f\n${body}output: x\n`;
+    expect(() => filled(template, fillsOf("  v: helper\n", { verbatim: true }))).toThrow(IN_CALL);
+    expect(filled(template, fillsOf("  v: helper\n")).root.child(section).value).toBeTruthy();
   });
 
   test("a field named code in a binding is data, so a host's value fills it", () => {
