@@ -473,17 +473,20 @@ lock, before it moves the run:
 
 - **An open call no live owner runs**, because its owner's lease is free (its process exited or
   detached), or because this process's owner no longer runs it (its end note couldn't be sent),
-  **re-attaches** when its tool is resumable and the `advance` gives it: `background_attached`
-  names this process's owner and the next attempt, and the tool runs again with the same
-  `ctx.callId`, `ctx.attempt` one more, and `ctx.background.moved` already aborted. It keeps its
-  label, its first start (so its time limit doesn't start over) and its notes' numbers. Its
-  arguments are the model's, checked again; with a [`beforeToolCall`](#gate-tool-calls) hook the
-  call is asked about again, with `attempt` above 1 and no `scopes`.
-  - A refusal, or arguments that no longer pass, settle it `failed`: its end note says ``The host
-    refused to resume it after a restart: …``, and `onNote` hears `refused` with `reattach: true`.
-  - A hold (`pending()`) can't wait for a call that may have run: it gets a lost note, and
-    `onNote` hears `held` with `reattach: true`. Stop then any work you kept outside the process
-    for its call id.
+  **re-attaches** when its tool is resumable and the `advance` gives it: the notes it owes go
+  first, `background_attached` names this process's owner and the attempt after the one the call
+  moved at, and the tool runs again with the same `ctx.callId`, that `ctx.attempt`, and
+  `ctx.background.moved` already aborted. It keeps its label, its first start (so its time limit
+  doesn't start over) and its notes' numbers. Its arguments are the model's, checked again; with a
+  [`beforeToolCall`](#gate-tool-calls) hook the call is asked about again, with `attempt` above 1
+  and no `scopes`, and a host stop meanwhile is the stop. With no hook, a tool that sets
+  `refuseUngated` isn't run again.
+  - A refusal (the hook's, `refuseUngated`, or arguments that no longer pass) settles it `failed`:
+    its end note says ``The host refused to resume it after a restart: …. How its first run ended
+    is unknown; check before retrying.``
+  - A hold (`pending()`) can't wait for a call that may have run: it gets a lost note.
+  - For both, `onNote` hears `reattach: true`, and its `kind` is the gate's ruling, `refused` or
+    `held`. Stop then any work you kept outside the process for that call id.
   - Any other call gets a quiet **lost note**: an action of the tool `background`, signed by its
     label, keyed `background:<handle>:lost`, saying ``build 1 (handle `…`) is run by no process any
     more: outcome unknown; check before retrying.`` It settles the call `lost`, and `onNote` hears

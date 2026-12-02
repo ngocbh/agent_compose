@@ -420,8 +420,10 @@ validator's output. Keep both free of effects: a checked call may be refused and
 A tool that passes `ctx.callId` to its service as an idempotency key can set `resumable: true`.
 When a crash or a stop cuts off an agent's call to it before the result is recorded, the resumed
 agent sends the call again, with the same `ctx.callId`, instead of telling the model the outcome
-is unknown. A call of it in the background re-attaches after a restart the same way. Leave it
-unset (`false`) for any tool that could act twice.
+is unknown. A call of it in the background re-attaches after a restart the same way; work it keeps
+outside the process may run on when the call is aborted with `BackgroundDetached`, to be found
+again by `ctx.callId` (see [Background calls' lifetime](/embedding/#background-calls-lifetime)).
+Leave it unset (`false`) for any tool that could act twice.
 
 Two options serve the host's check:
 
