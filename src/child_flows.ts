@@ -211,8 +211,9 @@ export interface ChildStatus {
   /** When a waiting child next wakes by itself, as a record time, or `null` when only a delivery wakes it. */
   readonly wake_at?: string | null;
   /**
-   * How many of a waiting child's background tool calls still run; absent when none does. Each
-   * call's end reaches the child's agent as a note, which moves the child.
+   * How many of a waiting child's background tool calls still run, each of whose ends reaches its
+   * agent as a note, which moves the child; once its run has ended, how many of them that end
+   * cancelled. Absent for none.
    */
   readonly background?: number;
   /** The questions a waiting child asks, each answered by its call id. */
@@ -778,6 +779,11 @@ const LANDED: ReadonlySet<DeliveryRefusal> = new Set(["ended", "unknown_call", "
 /** The terminal statuses: no pass follows them. */
 const ENDED: ReadonlySet<ChildStatus["status"]> = new Set(["succeeded", "failed", "cancelled"]);
 
+/** `n` background calls, in words. */
+function backgroundCount(n: number): string {
+  return `${n} background call${n === 1 ? "" : "s"}`;
+}
+
 /** Whether `event` ends a node named `reply`, at any depth: what an inbox child says each turn. */
 function isReply(event: RunEvent): event is NodeSucceeded {
   return event instanceof NodeSucceeded && event.nodeId.slice(event.nodeId.lastIndexOf("/") + 1) === "reply";
@@ -824,7 +830,8 @@ interface Wait {
  * The event `status` is for the owner's model, or `null` when it says nothing to act on (a run
  * `running`, or waiting only for a timer with nothing said). The line names the run, then what
  * it now does (asks, with each question's call id, or holds calls for approval; waits for a
- * message on an inbox; succeeded, failed or was cancelled), then what it heard from others
+ * message on an inbox; succeeded, failed or was cancelled, and how many background calls its end
+ * cancelled), then what it heard from others
  * (`heard`), what it said and what the host noted about its memories; child text is JSON-quoted,
  * so the line stays one line, and the line is cut at `EVENT_BODY_CHARS` with a note.
  */
@@ -847,7 +854,11 @@ export function childEvent(status: ChildStatus, heard: readonly HeardSend[] = []
         ? `: ${quote(status.note ?? "")}`
         : ` (${failure.code}${failure.node === null ? "" : ` at ${failure.node}`}): ${quote(failure.message)}`,
     ]);
-  } else {
+  }
+  if (ENDED.has(status.status) && status.background !== undefined) {
+    clauses.push(["its end cancelled", ` ${backgroundCount(status.background)}`]);
+  }
+  if (status.status === "waiting") {
     const asks = status.asks ?? [];
     const held = status.held ?? [];
     if (asks.length > 0) clauses.push(["asks", ` ${listed(asks.map((ask) => `(call ${ask.call}): ${quote(ask.question)}`))}`]);
@@ -900,13 +911,16 @@ function shownValue(value: unknown): unknown {
 /**
  * @internal `status` as the model reads it: its text fields cut, its asks, held calls and waits
  * listed up to `LIST_ITEMS` each (`not_shown` says how many more), its background calls counted in
- * words, without the seq it doesn't need.
+ * words (running, or cancelled by its end), without the seq it doesn't need.
  */
 export function shownStatus(status: ChildStatus): Record<string, unknown> {
   const { seq: _, output, failure, asks, held, replies, note, waits, background, ...rest } = status;
   const shown: Record<string, unknown> = { ...rest };
   const more: string[] = [];
-  if (background !== undefined) shown["background"] = `${background} background call${background === 1 ? "" : "s"} running`;
+  if (background !== undefined) {
+    const calls = backgroundCount(background);
+    shown["background"] = ENDED.has(status.status) ? `its end cancelled ${calls}` : `${calls} running`;
+  }
   if (waits !== undefined) {
     shown["waits"] = waits.slice(0, LIST_ITEMS);
     if (waits.length > LIST_ITEMS) more.push(`${waits.length - LIST_ITEMS} more waits`);
@@ -1914,7 +1928,9 @@ export class ChildFlows {
 
   /** The status `result` leaves `child` in. */
   #settledStatus(child: Child, result: RunResult): Unnumbered {
-    const base = { run: child.id, log: child.log, at: this.#scan(child) };
+    // A waiting run lists its open background calls; an ended one, those its end cancelled.
+    const background = result.background.length;
+    const base = { run: child.id, log: child.log, at: this.#scan(child), ...(background > 0 ? { background } : {}) };
     if (result.status === "succeeded") return { ...base, status: "succeeded", output: result.output };
     if (result.status === "failed") {
       const failure = result.failure!;
@@ -1932,15 +1948,12 @@ export class ChildFlows {
       tool,
       arguments: args,
     }));
-    // A waiting run lists its open background calls.
-    const background = result.background.length;
     return {
       ...base,
       status: "waiting",
       // A held call is listed apart.
       waits: result.waits.map(({ held: _, ...wait }) => wait),
       wake_at: wakeAt(result.waits),
-      ...(background > 0 ? { background } : {}),
       ...(asks.length > 0 ? { asks } : {}),
       ...(held.length > 0 ? { held } : {}),
     };

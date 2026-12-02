@@ -4117,13 +4117,36 @@ describe("background calls", () => {
   );
 
   test(
-    "a child its owner stops ends its background calls with its run",
+    "a child its owner stops ends its background calls with its run, and its status counts them",
     async () => {
       const { children, owner, build, status } = await movedCall();
       await owner.stop("r1");
-      expect(await settled(children, "r1", status.seq)).toMatchObject({ status: "cancelled" });
+      const stopped = await settled(children, "r1", status.seq);
+      expect(stopped).toMatchObject({ status: "cancelled", background: 1 });
+      expect(shownStatus(stopped)["background"]).toBe("its end cancelled 1 background call");
       const reason = await abortedWith(build);
       expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child whose run ends while its calls run says how many its end cancelled, in its status and its report",
+    async () => {
+      const log = await boss();
+      // One turn, then the run ends with the call still running.
+      const text = BUILDS.replace("times: 4", "times: 1");
+      const { build, status } = await movedCall({ log, text, builds: 2 });
+      expect(status).toMatchObject({ status: "succeeded", output: "started", background: 2 });
+      expect(shownStatus(status)["background"]).toBe("its end cancelled 2 background calls");
+      expect(isBackgroundCancelled(await abortedWith(build))).toBe(true);
+      await until(() => reports(log).length > 0);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 succeeded with output "started"; its end cancelled 2 background calls; said "started"',
+      ]);
+      expect(childEvent({ run: "r2", status: "failed", note: "boom", background: 1, log: "x", seq: 1 })!.text).toBe(
+        'run r2 failed: "boom"; its end cancelled 1 background call',
+      );
     },
     TIMEOUT,
   );

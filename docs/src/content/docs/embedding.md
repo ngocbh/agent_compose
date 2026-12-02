@@ -1043,7 +1043,9 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   - Whatever becomes of a call's note (`onNote`), the driver runs one more pass, whose take reads
     it; but a quiet note of a call still running waits for the child's next pass.
   - A waiting child's status counts the calls still running as `background`, which the model reads
-    as `2 background calls running`. A note is no news for a report; the reply it leads to is.
+    as `2 background calls running`. Once its run has ended, `background` counts the calls its end
+    cancelled, and its status and report say `its end cancelled 2 background calls`. A note is no
+    news for a report; the reply it leads to is.
   - `owner.hold()` holds reports only: notes still reach the child and move it. `holdNotes` on the
     child's log holds them.
   - Once `dispose` or `haltAll` has stopped a child's driver, this process detaches from its calls
