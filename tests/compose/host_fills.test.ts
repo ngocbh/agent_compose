@@ -1,0 +1,171 @@
+/** A host fills a flow template in code, or from fill text, with no filling file; the run records the host layer. */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { flowFingerprint } from "../../src/compile/manifest.ts";
+import { loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
+import { advance, runFlow } from "../../src/run.ts";
+import { readRunLog, RunStartedRecord } from "../../src/runtime/log.ts";
+import { pending } from "../../src/tools/context.ts";
+import { FunctionTool } from "../../src/tools/function_tools.ts";
+import { loadErrorAsync } from "../helpers/declarations.ts";
+import { completeByHand } from "../helpers/inbox_fixtures.ts";
+import { crashAfter, NO_ENV } from "../helpers/run_state_fixtures.ts";
+
+let tmp: string;
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "yian-host-fills-")));
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+const GREET = 'id: greet\nname: greet\ninput:\n  n: !int 1\nnodes:\n  v: !str "Hello {{who}}, ${input.n}"\noutput: ${v.output}\n';
+const load = (options: Parameters<typeof loadFlow>[1]) =>
+  loadFlow(GREET, { searchPaths: [tmp], sourceLabel: "greet.yaml", env: NO_ENV, ...options });
+const output = async (flow: Awaited<ReturnType<typeof loadFlow>>) => (await runFlow(flow, {}, { env: NO_ENV, numWorkers: 0 })).output;
+
+describe("host fills", () => {
+  test("a host's value is data: neither ${...} nor {{ in it is read", async () => {
+    expect(await output(await load({ fill: { who: "Ada ($5, ${x}, {{ y }})" } }))).toBe("Hello Ada ($5, ${x}, {{ y }}), 1");
+  });
+
+  test("a host's value holding a {{ no flow file may hold is data too", async () => {
+    expect(await output(await load({ fill: { who: "{{café}} {{x" } }))).toBe("Hello {{café}} {{x, 1");
+  });
+
+  test("fill text is typed in: its ${...} is read where it lands", async () => {
+    expect(await output(await load({ fillText: { text: 'who: "#${input.n}"\n', label: "acme.yaml" } }))).toBe("Hello #1, 1");
+  });
+
+  test("the host's id names the flow; without one it is the flow template's", async () => {
+    expect((await load({ fill: { who: "A" }, id: "acme_cli" })).compiled.flowId).toBe("acme_cli");
+    expect((await load({ fill: { who: "A" } })).compiled.flowId).toBe("greet");
+  });
+
+  test("no fill and no id loads the text as it is", async () => {
+    const error = await loadErrorAsync(load({ fill: {} }));
+    expect(error.message).toBe("greet.yaml is a flow template; fill who");
+  });
+
+  test.each([
+    ["fills for a flow with no open hole", { fill: { who: "A" } }, "id: f\nname: f\nnodes: {}\noutput: x\n", "greet.yaml has no open hole to fill"],
+    ["a name in both fill and fillText", { fill: { who: "A" }, fillText: { text: "who: B\n", label: "a.yaml" } }, GREET, "{{who}} is given both in fill and in fillText; give it once"],
+    ["a fill for no hole", { fill: { wh: "A" } }, GREET, "greet.yaml has no hole {{wh}}; did you mean {{who}}?"],
+    // Written quoted under `verbatim:`, so it is a name, never a merge key.
+    ["a fill named <<", { fill: { "<<": "A" } }, GREET, "greet.yaml has no hole '<<'"],
+  ])("%s is refused", async (_, options, text, message) => {
+    const error = await loadErrorAsync(loadFlow(text, { searchPaths: [tmp], sourceLabel: "greet.yaml", env: NO_ENV, ...options }));
+    expect(error.message).toBe(message);
+  });
+
+  test("a root named <fill> is refused with fills", async () => {
+    const error = await loadErrorAsync(loadFlow(GREET, { searchPaths: [tmp], sourceLabel: "<fill>", env: NO_ENV, fill: { who: "A" } }));
+    expect(error.message).toBe("<fill> is the host layer's name; rename the file");
+  });
+
+  test("an !include of a file named <fill> beside the root is refused with fills, at the !include", async () => {
+    writeFileSync(join(tmp, "<fill>"), "Hi\n");
+    const text =
+      'id: g\nname: g\nnodes:\n  a:\n    kind: agent\n    system_prompt: "{{who}}"\n    prompt: !include <fill>\n' +
+      "    output: !str\noutput: ${a.output}\n";
+    const error = await loadErrorAsync(loadFlow(text, { searchPaths: [tmp], sourceLabel: "g.yaml", env: NO_ENV, fill: { who: "A" } }));
+    expect(error.message).toBe("<fill> is the host layer's name; rename the file");
+    expect(error.diagnostic.frames[0]!.range.startLine).toBe(7);
+  });
+});
+
+describe("the recorded host layer", () => {
+  test("the source's root is <fill>, its template: ref naming the file it fills", async () => {
+    const flow = await load({ fill: { who: "Ada {{x}}" }, id: "acme_cli" });
+    const source = flow.source!;
+    expect(source.root).toBe("<fill>");
+    expect(source.files["<fill>"]!.refs).toEqual({ "template:./greet": "greet.yaml" });
+    expect(source.files["<fill>"]!.text).toBe('id: acme_cli\ntemplate: ./greet\nverbatim:\n  who: "Ada {{x}}"\n');
+    expect(source.files["greet.yaml"]!.text).toBe(GREET);
+  });
+
+  test("a load from the source reads the same values, id and fingerprint", async () => {
+    const flow = await load({ fill: { who: "Ada ${x} $$" }, fillText: { text: "# none\n", label: "a.yaml" }, id: "acme_cli" });
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+    expect(again.compiled.flowId).toBe("acme_cli");
+    expect(await output(again)).toBe("Hello Ada ${x} $$, 1");
+  });
+
+  test("a recorded <fill> that names a hole twice fails on replay at the second, never last-wins", async () => {
+    const source = (await load({ fill: { who: "Ada" } })).source!;
+    const layer = source.files["<fill>"]!;
+    const damaged = { ...source, files: { ...source.files, "<fill>": { ...layer, text: `${layer.text}  who: "Bob"\n` } } };
+    const error = await loadErrorAsync(loadFlowSource(damaged, { env: NO_ENV }));
+    expect(error.message).toStartWith("duplicate key 'who' (first at line 3)");
+    expect([error.diagnostic.frames[0]!.label, error.diagnostic.frames[0]!.range.startLine]).toEqual(["<fill>", 4]);
+  });
+
+  test("a host-filled flow template over the include cap runs and resumes: its root is read as a root", async () => {
+    // 300 KiB of comment: over YIAN_MAX_INCLUDE_BYTES's default, which caps only what a load reads from disk.
+    const big = `${GREET}# ${"x".repeat(300 * 1024)}\n`;
+    const flow = await loadFlow(big, { searchPaths: [tmp], sourceLabel: "big.yaml", env: NO_ENV, fill: { who: "Ada" } });
+    expect(await output(flow)).toBe("Hello Ada, 1");
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+    expect(await output(again)).toBe("Hello Ada, 1");
+  });
+
+  test("a host-filled root outside the load's code root resumes, as the live load took it", async () => {
+    mkdirSync(join(tmp, "code"));
+    const flow = await load({ fill: { who: "Ada" }, codeRoot: join(tmp, "code") });
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+  });
+});
+
+/** A flow template that waits on the host tool `lookup`, then puts its answer after a filled text hole. */
+const WAITS = 'id: waits\nname: waits\nnodes:\n  ask: {kind: call, call: lookup}\n  v: !str "{{who}}: ${ask.output}"\noutput: ${v.output}\n';
+
+/** A host tool `lookup` whose handler returns `pending()`, so the run waits for it. */
+const lookup = () =>
+  new FunctionTool({
+    name: "lookup",
+    description: "looks something up later",
+    parametersJsonSchema: { type: "object", properties: {} },
+    execute: () => pending(),
+  });
+
+/** The flow the run at `log` recorded, loaded from its source as a resume loads it. */
+async function recorded(log: string) {
+  const started = readRunLog(log).find((envelope) => envelope.record instanceof RunStartedRecord)!.record as RunStartedRecord;
+  return loadFlowSource(started.flow!, { env: NO_ENV });
+}
+
+describe("resuming a host-filled run partway", () => {
+  test("a run that waits resumes with advance, its flow loaded from the recorded host layer", async () => {
+    const log = join(tmp, "wait.jsonl");
+    const tools = { lookup: lookup() };
+    const flow = await loadFlow(WAITS, { searchPaths: [tmp], sourceLabel: "waits.yaml", env: NO_ENV, fill: { who: "Ada ${x} $$" }, id: "acme_cli" });
+    const first = await runFlow(flow, {}, { log, env: NO_ENV, tools, numWorkers: 0 });
+    expect(first.status).toBe("waiting");
+    const again = await recorded(log);
+    expect([flowFingerprint(again.compiled), again.compiled.flowId]).toEqual([flowFingerprint(flow.compiled), "acme_cli"]);
+    completeByHand(log, again, `${first.runId}/ask`, { output: "yes" });
+    // `advance` compiles the flow from the log, as `recorded` does.
+    const result = await advance({ log, tools, env: NO_ENV });
+    expect([result.status, result.output]).toEqual(["succeeded", "Ada ${x} $$: yes"]);
+  });
+
+  test("a run cut before it records its wait resumes from the recorded host layer, then waits", async () => {
+    const tools = { lookup: lookup() };
+    const options = { searchPaths: [tmp], sourceLabel: "waits.yaml", env: NO_ENV, fillText: { text: "who: Bo\n", label: "f.yaml" } };
+    const probe = join(tmp, "probe.jsonl");
+    await runFlow(await loadFlow(WAITS, options), {}, { log: probe, env: NO_ENV, tools, numWorkers: 0 });
+    const k = readRunLog(probe).findIndex((envelope) => envelope.kind === "run_waiting");
+    const log = join(tmp, "crash.jsonl");
+    const flow = await loadFlow(WAITS, options);
+    await crashAfter(k, () => runFlow(flow, {}, { log, env: NO_ENV, tools, numWorkers: 0 }));
+    expect(readRunLog(log).at(-1)!.kind).toBe("node_waiting");
+    expect(flowFingerprint((await recorded(log)).compiled)).toBe(flowFingerprint(flow.compiled));
+    const result = await advance({ log, tools, env: NO_ENV });
+    expect(result.status).toBe("waiting");
+  });
+});

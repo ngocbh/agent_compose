@@ -112,7 +112,9 @@ import {
   type Chain,
   chainIdentity,
   type ChainReader,
+  FILL_LAYER,
   gatherFills,
+  hostFills,
   importedMessage,
   isFilling,
   type Layer,
@@ -120,6 +122,7 @@ import {
   TEMPLATE_REF,
   templateError,
   templateFile,
+  writeHostLayer,
 } from "./template.ts";
 
 /**
@@ -876,7 +879,7 @@ function flowText(text: string): string {
 }
 
 /** The options `loadFlow` takes. */
-interface LoadOptions {
+export interface LoadOptions {
   childResolver?: ChildResolver | null;
   searchPaths?: readonly string[] | null;
   sourceLabel?: string;
@@ -884,6 +887,12 @@ interface LoadOptions {
   codeRoot?: string | null;
   env?: Env;
   memoryTypes?: readonly MemoryClass[];
+  /** Fills from code: a record of plain values, each verbatim (never read for `{{` or `${...}`). */
+  fill?: Readonly<Record<string, unknown>> | null;
+  /** Fills as YAML text, a mapping read as a filling's `fill:` is; `label` names it in errors. */
+  fillText?: { readonly text: string; readonly label: string } | null;
+  /** The filled flow's id, for its default memory; it needs a fill. */
+  id?: string | null;
 }
 
 /**
@@ -920,6 +929,16 @@ interface LoadOptions {
  * @param options.memoryTypes The host's own memory classes, so a flow input can name each by its
  *   contract's type (`j: !TradeJournal`) and a grant is checked against its tools. A class that
  *   implements a built-in contract needs no entry. The flow keeps the list in `memoryTypes`.
+ * @param options.fill Fills for the holes `text` leaves open, a flow template's or a filling's: a
+ *   record of plain values (text, numbers, booleans, null, lists, records), each verbatim, so
+ *   neither `{{` nor `${...}` in it is read. Such a value can't fill a hole in a condition or a
+ *   `code:` field, nor sit inside `${...}`, after a lone `$`, or in an unquoted `call(...)`.
+ * @param options.fillText Fills as YAML text, one mapping read as a filling's `fill:` is: typed in,
+ *   so a `${...}` in it is read where it lands; no tag, each name once, and none in `fill` too.
+ * @param options.id The filled flow's id (a plain id), for its default memory; it needs a fill.
+ *   Without it the flow takes the id of the file the fills fill. The fills make one more layer,
+ *   which the flow's `source` records as its root, `<fill>`, beside the file it fills. With no
+ *   fill and no id, `text` loads as it is.
  * @returns The compiled, validated flow. Its `source` holds `text` under `sourceLabel` and every
  *   file the load read, with where each `uses:` and `!include` path resolved (see `FlowSource`);
  *   it is `null` when a `childResolver` returned a flow without a source (one built in code).
@@ -927,8 +946,10 @@ interface LoadOptions {
  *   offending line when source provenance is available: among them an `llm_config` value a child
  *   flow's agent would inherit before it is known.
  * @throws DefaultsError when a `YIAN_<NAME>` value in `env` isn't accepted.
- * @throws TypeError when `sourceLabel` isn't text, or `memoryTypes` isn't a list of memory
- *   classes with contracts a tag can name.
+ * @throws TypeError when `sourceLabel` isn't text, `memoryTypes` isn't a list of memory classes
+ *   with contracts a tag can name, or a `fill` value is no plain value (a file, inbox or memory ref
+ *   included).
+ * @throws RangeError for an `id` that isn't a plain id, or one with no fill.
  */
 export async function loadFlow(text: string, options: LoadOptions = {}): Promise<ComposedFlow> {
   const { env = processEnv, ...rest } = options;
@@ -946,19 +967,39 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   // folder is, so a root reached through a symlink resolves where a load from its recorded source does.
   const ownDir = await realOr(resolvePath(baseDir ?? searchPaths?.[0] ?? process.cwd()));
   const ctx = await newLoadCtx(codeRoot, memoryTools);
+  const host = hostFills(options);
+  const reserved = `${FILL_LAYER} is the host layer's name; rename the file`;
+  if (host !== null && rootName(sourceLabel) === FILL_LAYER) throw new LoadDiagnostics(sourceLabel, text).error(reserved);
   const rootFile: ReadFile = { text, refs: new Map() };
-  const includes = diskIncludes(ownDir, ctx, rootFile);
+  const disk = diskIncludes(ownDir, ctx, rootFile);
+  // While a host fills, the host layer is keyed `<fill>` beside the root, so no included file may take it.
+  const includes: IncludeReader =
+    host === null
+      ? disk
+      : (path, fail, named) =>
+          resolvePath(ownDir, path) === join(ownDir, FILL_LAYER) ? Promise.reject(fail(reserved)) : disk(path, fail, named);
   const key = join(ownDir, rootName(sourceLabel));
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
-  const disk = diskChain(ctx, ownDir);
+  const chainOnDisk = diskChain(ctx, ownDir);
   // Without a folder (none given, or `""`), `ownDir` is the working folder, which never holds a
   // root's flow template; a deeper filling's `template:` resolves from that filling's own folder.
   const noFolder = (baseDir ?? searchPaths?.[0] ?? "") === "";
+  let outer = root;
+  if (host !== null) {
+    const noIncludes: IncludeReader = (_path, fail) => Promise.reject(fail("the host layer reads no file"));
+    const layer = writeHostLayer(host, rootName(sourceLabel));
+    outer = { key: join(ownDir, FILL_LAYER), label: FILL_LAYER, text: layer, dir: ownDir, includes: noIncludes, file: null, host: true };
+  }
   const reader: ChainReader = {
+    // The host layer's `template:` names the text `loadFlow` was given, never a file on disk.
     template: (from, ref, fail) =>
-      noFolder && from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail),
+      from === outer && host !== null
+        ? Promise.resolve(root)
+        : noFolder && from === root
+          ? Promise.reject(fail(NO_TEMPLATE_FOLDER))
+          : chainOnDisk.template(from, ref, fail),
   };
-  const { document, base, chain } = await parseFlowText(root, reader, ctx.memoryTools.keys());
+  const { document, base, chain } = await parseFlowText(outer, reader, ctx.memoryTools.keys());
   // A resolver replaces the search path, so the flow template's own `system.paths` would be ignored.
   const top = document.root._valueView();
   const system = isRecord(top) && isRecord(top["system"]) ? top["system"] : null;
@@ -988,8 +1029,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
     await checkHostedCode(hosted, document, ctx.codeRoot);
     checkHostedIncludes(hosted, ctx.codeRoot);
   }
+  const hostLayer = host === null ? null : { text: outer.text, ref: chain!.fillings[0]!.filling.ref.written };
   const flow = replaceFlow(loaded, {
-    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir, base === root ? null : base.key),
+    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir, base === root ? null : base.key, hostLayer),
     memoryTypes: Object.freeze([...memoryTypes]),
   });
   return checkRoot(flow);
@@ -1084,8 +1126,9 @@ interface ParsedFlow {
  * them, its includes read from its own folder; a hole still open refuses the load, naming `root`.
  */
 async function parseFlowText(root: Layer, reader: ChainReader, memoryTypes: Iterable<string>): Promise<ParsedFlow> {
-  const first = parseSourceDocument(root.text, root.label);
-  if (!isFilling(first)) {
+  // The host layer is a filling whose `verbatim:` values may hold any `{{`, so only its own reader reads it.
+  const first = root.host === true ? null : parseSourceDocument(root.text, root.label);
+  if (first !== null && !isFilling(first)) {
     const document = await parseIncluding(root.text, root.label, root.includes, memoryTypes, { first });
     return { document, base: root, chain: null };
   }
@@ -1295,7 +1338,8 @@ export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
  * Return the key of the file `source`'s file `from` records under `ref` (`include:<path>` or
  * `template:<ref>`), never read from disk; `named` is how messages name it, and `naming` how they
  * speak of naming it. As when it was read from disk, its key must be inside `source.codeRoot`
- * when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`.
+ * when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`; a `root`, the text a host
+ * gave `loadFlow`, which no load read from disk, is held to neither.
  */
 function recordedFile(
   source: FlowSource,
@@ -1304,6 +1348,7 @@ function recordedFile(
   fail: (message: string) => LoadError,
   named: string,
   naming: Naming = INCLUDED,
+  root = false,
 ): string {
   const refs = source.files[from]!.refs;
   // A host may build a source by hand, its ref naming no file.
@@ -1311,6 +1356,7 @@ function recordedFile(
     throw fail(`${named} is not among the recorded files; record it under ${naming.owner}'s \`${ref}\` ref`);
   }
   const key = refs[ref]!;
+  if (root) return key;
   if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
     throw fail(outsideRoot(named, naming));
   }
@@ -1366,22 +1412,28 @@ async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Pr
   return loadFlowFile(document, sourceResolver(source, base.key, ctx), null, ctx, base.dir, null, identity);
 }
 
-/** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
+/**
+ * Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. A
+ * file named `<fill>` (`<fill>~1`, ... beside another) is a host layer.
+ */
 function sourceLayer(source: FlowSource, key: string, label: string): Layer {
   const text = flowText(source.files[key]!.text);
   const dir = resolvePath(source.dir, dirname(key));
-  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null };
+  const host = /^<fill>(~\d+)?$/.test(basename(key));
+  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null, host };
 }
 
 /**
  * Return the reader of `template:` refs in `source`, through the filling's `refs` (`recordedFile`).
  * A file is labelled by its key, its path from the root's folder, as the live load labelled it.
+ * The file a host layer's `template:` names is the root `loadFlow` was given, read as a root is:
+ * no code-root check and no size cap.
  */
 function sourceChain(source: FlowSource): ChainReader {
   return {
     async template(from, ref, fail) {
       const named = templateFile(ref.path);
-      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, named, TEMPLATE);
+      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, named, TEMPLATE, from.host === true);
       return sourceLayer(source, key, key);
     },
   };
@@ -1423,7 +1475,8 @@ interface SourceNode {
  * The root's path is `<real ownDir>/<file name of sourceLabel>`, as is any source's root; a label
  * with no file name (`""`, `.`, `..`, `/`) gives `<flow>`. A host child is recorded in the refs of
  * the file whose `uses:` named it: `hostedUnder`, the flow template's real path, for a filled flow,
- * where a resume looks; else the root's.
+ * where a resume looks; else the root's. A `hostLayer` is the source's root, `<fill>` beside the
+ * root's file, which its `template:` ref `ref` names.
  *
  * @returns The source, or `null` when a host child has none (it was built in code).
  */
@@ -1434,6 +1487,7 @@ async function flowSource(
   sourceLabel: string,
   ownDir: string,
   hostedUnder: string | null,
+  hostLayer: { readonly text: string; readonly ref: string } | null,
 ): Promise<FlowSource | null> {
   const dir = await realOr(ownDir);
   const fromDisk = new Map<string, SourceNode>();
@@ -1454,7 +1508,9 @@ async function flowSource(
     if (!(child instanceof ComposedFlow) || child.source === null) return null;
     naming.refs.set(ref, sourceNodes(child.source));
   }
-  return sourceOf(root, dir, ctx.codeRoot);
+  if (hostLayer === null) return sourceOf(root, dir, ctx.codeRoot);
+  const refs = new Map([[TEMPLATE_REF + hostLayer.ref, root]]);
+  return sourceOf({ path: join(dir, FILL_LAYER), text: hostLayer.text, refs }, dir, ctx.codeRoot);
 }
 
 /** Return the file name a root labelled `label` is keyed by: `<flow>` for one with none (`""`, `.`, `..`, `/`). */
