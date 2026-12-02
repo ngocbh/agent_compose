@@ -4008,6 +4008,99 @@ describe("background calls", () => {
     TIMEOUT,
   );
 
+  /**
+   * The driver with `BUILDS` started as `r1`, its agent granted `build` and `stall`: once the owner's
+   * model said "go", the agent moved a call of `build`, and its call of `stall` holds the pass until
+   * the run's signal aborts.
+   */
+  async function midTurn() {
+    const build = slowTool({ wait: 0 });
+    const { promise: stalled, resolve: stalling } = Promise.withResolvers<void>();
+    const stall = tool({
+      name: "stall",
+      description: "Stall.",
+      parameters: { type: "object", properties: {} },
+      execute: (_args, ctx) => {
+        stalling();
+        return new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true }));
+      },
+    });
+    const model = new ScriptedModel([callReply(["build", {}, "c1"]), callReply(["stall", {}, "s1"]), textReply("done")], XAI);
+    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED) });
+    const owner = chat(children);
+    const text = BUILDS.replace("tools: [build]", "tools: [build, stall]");
+    const started = await owner.start(await flow(text), {}, { tools: { build: build.tool, stall } });
+    await settled(children, "r1");
+    await owner.message("r1", "m", "go");
+    await stalled;
+    return { children, owner, build, log: started.log };
+  }
+
+  /** Why `build`'s first call was aborted, once it was. */
+  async function abortedWith(build: ReturnType<typeof slowTool>): Promise<unknown> {
+    const { signal } = build.calls[0]!.ctx;
+    await until(() => signal.aborted);
+    return signal.reason;
+  }
+
+  test(
+    "dispose detaches a resting child's background calls, which stay open in its log for a later advance",
+    async () => {
+      const { children, build, log } = await movedCall();
+      expect(await children.dispose()).toEqual([{ run: "r1", kind: "inbox", log }]);
+      expect(await abortedWith(build)).toBeInstanceOf(BackgroundDetached);
+      expect(backgroundCalls(log).map((call) => [call.label, call.state, call.live])).toEqual([["build 1", "open", false]]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "haltAll detaches a resting child's background calls too",
+    async () => {
+      const { children, build, log } = await movedCall();
+      children.haltAll();
+      expect(await abortedWith(build)).toBeInstanceOf(BackgroundDetached);
+      expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["open", false]]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child haltAll stops mid-pass cancels its background calls, as a host stop does",
+    async () => {
+      const { children, build, log } = await midTurn();
+      children.haltAll();
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "stop"]);
+      await until(() => inspectRun(log).background[0]?.outcome === "cancelled");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a running child that dispose cancels ends its background calls with its run",
+    async () => {
+      const { children, build, log } = await midTurn();
+      expect(await children.dispose()).toEqual([]);
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
+      expect(inspectRun(log).status).toBe("cancelled");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child its owner stops ends its background calls with its run",
+    async () => {
+      const { children, owner, build, status } = await movedCall();
+      await owner.stop("r1");
+      expect(await settled(children, "r1", status.seq)).toMatchObject({ status: "cancelled" });
+      const reason = await abortedWith(build);
+      expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
+    },
+    TIMEOUT,
+  );
+
   test(
     "a pass whose only change is a settled background note sends no report",
     async () => {

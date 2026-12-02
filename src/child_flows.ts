@@ -71,6 +71,7 @@ import {
   close,
   complete,
   type ConsoleHook,
+  disposeBackground,
   type DeliveryOptions,
   type DeliveryRefusal,
   DeliveryRefused,
@@ -1440,11 +1441,16 @@ export class ChildFlows {
   /**
    * Stop every child's driver at once, leaving each log as it is, and end a `dispose` that waits
    * on a cancel: it returns with each running child it hadn't cancelled yet as `halted`. For a
-   * host that must stop at once, such as `yian chat` on a second Ctrl-C.
+   * host that must stop at once, such as `yian chat` on a second Ctrl-C. A driver stopped mid-pass
+   * is a stop of its run, which ends the run's background calls; once each driver has stopped, this
+   * process detaches from what calls are left (`disposeBackground`).
    */
   haltAll(): void {
     this.#halting.abort();
-    for (const child of this.#children.values()) child.halt.abort();
+    for (const child of this.#children.values()) {
+      child.halt.abort();
+      void this.#detach(child);
+    }
   }
 
   /** Resolve every waiting `next` call with its child's current status. */
@@ -1633,10 +1639,12 @@ export class ChildFlows {
 
   /**
    * End the parent's hold on its children, by each one's published status: cancel each `running`
-   * one; stop the driver of each `waiting` one, a pass at its `wakeAt` included, leaving its log to
-   * resume; and resolve every waiting `next`. Returns the waiting children, by id, once the
-   * reports being sent are, or `haltAll` is called. Later starts throw, later deliveries change
-   * nothing, and no report is sent.
+   * one; stop the driver of each `waiting` one, a pass at its `wakeAt` or after a note included,
+   * leaving its log to resume; and resolve every waiting `next`. Once a child's driver has stopped,
+   * this process detaches from its background calls (`disposeBackground`): those of a child left
+   * waiting stay open in its log, for its next `advance` to take up; a cancel, or a pass stopped,
+   * ends them instead. Returns the waiting children, by id, once the reports being sent are, or
+   * `haltAll` is called. Later starts throw, later deliveries change nothing, and no report is sent.
    */
   async dispose(): Promise<WaitingChild[]> {
     this.#disposed = true;
@@ -1662,12 +1670,25 @@ export class ChildFlows {
         child.halt.abort();
       }
       // A halt ends the driver's pass; a pass slow to stop isn't waited for once halted.
-      await Promise.race([child.done, halted]);
+      await Promise.race([this.#detach(child), halted]);
     });
     await Promise.all(stopping);
     await Promise.race([Promise.all([...this.#reports.values()].map((reports) => reports.sending)), halted]);
     this.cancelWaits();
     return left.sort((a, b) => Number(a.run.slice(1)) - Number(b.run.slice(1)));
+  }
+
+  /**
+   * Once `child`'s driver has stopped, detach this process from the background calls of its run
+   * that are left; a failure is a warning.
+   */
+  async #detach(child: Child): Promise<void> {
+    try {
+      await child.done;
+      await disposeBackground(child.log);
+    } catch (error) {
+      warn(`couldn't detach run ${child.id}'s background calls: ${(error as Error | null)?.message ?? String(error)}`);
+    }
   }
 
   /** @throws {RangeError} When no child has the id. */
