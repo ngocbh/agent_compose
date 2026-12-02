@@ -227,6 +227,10 @@ filled), or to `{ok: false, errors}`. Each error is `{input, message}` in the wo
 refuses or fails with; `input` is `null` for an assert. It opens nothing, so `runFlow` can still
 refuse two memory instances with one identity, and an `llm_config` value that reads an input.
 
+When your program binds the memories only after the check, say once a person approves the start,
+pass `memoriesBoundLater: true`: a memory input left out then counts as bound, and the asserts
+still run.
+
 ## Keep runs on disk
 
 A run with a `log` writes every step to that file, so it can survive a crash, wait for days, and

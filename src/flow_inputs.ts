@@ -55,6 +55,12 @@ export type InputCheck =
 export interface CheckInputsOptions {
   /** The environment whose `YIAN_*` values the check reads, as `runFlow`'s `env`. */
   env?: Env | null;
+  /**
+   * `true` when the host binds the flow's memory inputs after the check: a memory input left out
+   * counts as bound, as one given does, so it isn't refused as unbound and the asserts still run.
+   * Default `false`.
+   */
+  memoriesBoundLater?: boolean;
 }
 
 /**
@@ -161,7 +167,7 @@ function sortedKeys(schema: JsonObject): JsonObject {
  * memory instance as a run checks it before it opens it (its type, and one item type for one
  * instance), required inputs, values that don't fit their types, defaults that don't fit theirs,
  * and the flow's `asserts:` on its inputs. Nothing is opened, so two instances with one identity
- * are left to the run.
+ * are left to the run. With `options.memoriesBoundLater`, a memory input left out isn't refused.
  *
  * @param inputs The object `runFlow` would be given, memory instances included.
  * @param options See `CheckInputsOptions`.
@@ -184,7 +190,8 @@ export async function checkInputs(
     const taken = takeInputs(flow, inputs, errors);
     const refused = new Set(errors.map((error) => error.input));
     checkMemories(flow, inputs, refused, errors);
-    const record = bindStart(flow, inputs, taken, refused, errors);
+    const later = options.memoriesBoundLater ?? false;
+    const record = bindStart(flow, inputs, taken, refused, later, errors);
     if (errors.length === 0) await checkAsserts(flow, record, errors);
     if (errors.length > 0) return { ok: false, errors };
     const checked: ValueRecord = {};
@@ -276,13 +283,15 @@ function checkMemories(
 /**
  * Bind START over the `taken` inputs as a run's START binds them, each input on its own so every
  * one that fails is named, and return the bound record. An input in `refused` isn't bound, nor is a
- * memory input `inputs` gives: the run binds the value it records when it opens the memory.
+ * memory input `inputs` gives, or any memory input when the host binds them `later`: the run binds
+ * the value it records when it opens the memory.
  */
 function bindStart(
   flow: ComposedFlow,
   inputs: Readonly<Record<string, unknown>>,
   taken: Readonly<Record<string, unknown>>,
   refused: ReadonlySet<string | null>,
+  later: boolean,
   errors: InputError[],
 ): ValueRecord {
   const compiled = flow.compiled;
@@ -296,7 +305,8 @@ function bindStart(
   const options = { types: start.types, labels: start.bindingLabels, declared: poolDeclaredTypes(compiled) };
   const record: ValueRecord = {};
   for (const param of start.params ?? []) {
-    if (refused.has(param.name) || (isMemoryType(param.contract!.type) && Object.hasOwn(inputs, param.name))) continue;
+    const memory = isMemoryType(param.contract!.type);
+    if (refused.has(param.name) || (memory && (later || Object.hasOwn(inputs, param.name)))) continue;
     try {
       const bound = bindParams([param], wiring, pool, options);
       if (Object.hasOwn(bound, param.name)) setField(record, param.name, bound[param.name]!);
