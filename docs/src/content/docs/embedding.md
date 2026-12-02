@@ -227,6 +227,10 @@ filled), or to `{ok: false, errors}`. Each error is `{input, message}` in the wo
 refuses or fails with; `input` is `null` for an assert. It opens nothing, so `runFlow` can still
 refuse two memory instances with one identity, and an `llm_config` value that reads an input.
 
+When your program binds the memories only after the check, say once a person approves the start,
+pass `memoriesBoundLater: true`: a memory input left out then counts as bound, and the asserts
+still run.
+
 ## Keep runs on disk
 
 A run with a `log` writes every step to that file, so it can survive a crash, wait for days, and
@@ -938,16 +942,19 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   1. `resolve` finds the flow the call names. Throw a `ReportedToolError` for one it may not start,
      and for a `content` it doesn't run: otherwise the draft is dropped and `flow` runs.
   2. A library is refused.
-  3. The inputs are checked as the run's start checks them. An Inbox input is never given, and a
-     memory input is the host's to bind (`memories.bind`). No message in them may carry an `author`
-     or an action part; a user message is signed with the owner's label.
+  3. No memory input may be given, as the host binds it (`memories.bind`), and no message may
+     carry an `author` or an action part. A user message is signed with the owner's label. Then
+     [`checkInputs`](#check-inputs-before-a-run) checks the signed inputs as the run will, with the
+     driver's `env` and `memoriesBoundLater`. An approved start can't fail at START on the inputs
+     given, except on an `llm_config` value that reads an input.
   4. `approve` returns `null` to let it start, or why not.
   5. The owner starts it.
 
-  A library, a refused approval or a start that fails returns `not started: <why>`. Bad inputs are
-  an error the model reads, `bad inputs: <why>`, as is what `resolve` throws. `description` begins
-  the tool's description, so say there what `flow` names. A crash-cut start isn't sent again, since
-  it may have started.
+  A library, a refused approval, a check that can't be made (a bad `YIAN_*` value, say) or a start
+  that fails returns `not started: <why>`. Bad inputs are an error the model reads,
+  `bad inputs: <why>` with each reason the run gives, one per line when there are several. What
+  `resolve` throws is an error the model reads too. `description` begins the tool's description, so
+  say there what `flow` names. A crash-cut start isn't sent again, since it may have started.
 - **Approve.** `<group>_approve` takes `run`, `call` (a call in the status's `held`), `decision`
   (`approve` or `refuse`) and an optional `reason`: at most 1000 characters, with no control
   characters but line breaks and tabs. `approve` releases the call with the reason as its note.

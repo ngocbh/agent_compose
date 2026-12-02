@@ -299,6 +299,33 @@ test("checkInputs keeps a memory's instance as given and opens nothing; an inbox
   });
 });
 
+test("checkInputs with memoriesBoundLater takes a memory left out as bound, so the asserts still run", async () => {
+  const flow = await loadFlow(`id: later
+name: later
+input:
+  lessons: !FileMemory
+  n: !int
+asserts:
+  - n > 0
+${BODY}`);
+  const later = { memoriesBoundLater: true, env: NO_ENV };
+  expect(await checkInputs(flow, { n: "1" }, later)).toEqual({ ok: true, inputs: { n: 1n } });
+  const assert = { input: null, message: "node '__start__' post-assert failed: n > 0" };
+  expect(await checkInputs(flow, { n: 0 }, later)).toEqual({ ok: false, errors: [assert] });
+  // The run, with the instance its host binds, starts and fails alike.
+  expect(await runOutcome(flow, { n: 1, lessons: new FakeMemory() }, {})).toMatchObject({ started: true });
+  expect(await runOutcome(flow, { n: 0, lessons: new FakeMemory() }, {})).toMatchObject({ reason: assert.message });
+  // A memory given is checked as before, and one left out without the option is unbound.
+  expect(await checkInputs(flow, { n: 1, lessons: "notes.md" }, later)).toEqual({
+    ok: false,
+    errors: [{ input: "lessons", message: "memory `lessons` is bound to a MemoryBase instance, not a value" }],
+  });
+  expect(await checkInputs(flow, { n: 0 })).toEqual({
+    ok: false,
+    errors: [{ input: "lessons", message: "required input 'lessons' is unbound" }],
+  });
+});
+
 test("checkInputs reads a record's keys in the order the run does", async () => {
   const flow = await loadFlow(`id: order
 name: order
