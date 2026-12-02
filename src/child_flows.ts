@@ -830,8 +830,8 @@ interface Wait {
  * The event `status` is for the owner's model, or `null` when it says nothing to act on (a run
  * `running`, or waiting only for a timer with nothing said). The line names the run, then what
  * it now does (asks, with each question's call id, or holds calls for approval; waits for a
- * message on an inbox; succeeded, failed or was cancelled, and how many background calls its end
- * cancelled), then what it heard from others
+ * message on an inbox; runs background calls; succeeded, failed or was cancelled, and how many
+ * background calls its end cancelled), then what it heard from others
  * (`heard`), what it said and what the host noted about its memories; child text is JSON-quoted,
  * so the line stays one line, and the line is cut at `EVENT_BODY_CHARS` with a note.
  */
@@ -873,6 +873,7 @@ export function childEvent(status: ChildStatus, heard: readonly HeardSend[] = []
     if (asks.length + held.length === 0 && inbox !== undefined) {
       clauses.push(["waits for a message", ` on inbox ${read(inbox).map(quote).join(" or ")}`]);
     }
+    if (status.background !== undefined) clauses.push(["runs", ` ${backgroundCount(status.background)}`]);
   }
   if (heard.length > 0) {
     // A message's author is who it speaks as; the send's `by`, who made it, is said too when it differs.

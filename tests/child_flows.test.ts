@@ -3982,6 +3982,10 @@ describe("background calls", () => {
       const { children, build, status } = await movedCall({ builds: 2, replies });
       expect(status).toMatchObject({ status: "waiting", background: 2 });
       expect(shownStatus(status)["background"]).toBe("2 background calls running");
+      expect(childEvent(status)).toMatchObject({
+        text: 'run r1 waits for a message on inbox "m"; runs 2 background calls; said "started"',
+        card: { verb: "waits for a message", body: 'on inbox "m"; runs 2 background calls; said "started"' },
+      });
       build.finish("one");
       const one = await settled(children, "r1", status.seq);
       expect([one.background, shownStatus(one)["background"]]).toEqual([1, "1 background call running"]);
@@ -4003,7 +4007,7 @@ describe("background calls", () => {
       await settled(children, "r1", status.seq);
       await until(() => reports(log).length > 1);
       expect(reports(log).map((each) => each.text)).toEqual([
-        'run r1 waits for a message on inbox "m"; said "started"',
+        'run r1 waits for a message on inbox "m"; runs 1 background call; said "started"',
         'run r1 waits for a message on inbox "m"; said "got it"',
       ]);
     },
@@ -4018,7 +4022,7 @@ describe("background calls", () => {
       const { children, owner, build, model, status } = await movedCall({ log, more: { onReport: (report) => void told.push(report) } });
       await until(() => reports(log).length > 0);
       const hold = await owner.hold();
-      expect(hold.taken.map((each) => each.text)).toEqual(['run r1 waits for a message on inbox "m"; said "started"']);
+      expect(hold.taken.map((each) => each.text)).toEqual(['run r1 waits for a message on inbox "m"; runs 1 background call; said "started"']);
       build.finish("done");
       // The note still moves the child, and the report of the reply it leads to is held.
       expect(await settled(children, "r1", status.seq)).toMatchObject({ status: "waiting", replies: ["got it"] });
@@ -4028,7 +4032,7 @@ describe("background calls", () => {
       await hold.release();
       await until(() => reports(log).length > 2);
       expect(reports(log).slice(1).map((each) => each.text)).toEqual([
-        'run r1 waits for a message on inbox "m"; said "started"',
+        'run r1 waits for a message on inbox "m"; runs 1 background call; said "started"',
         'run r1 waits for a message on inbox "m"; said "got it"',
       ]);
     },
