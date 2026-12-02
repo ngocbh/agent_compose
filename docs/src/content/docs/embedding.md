@@ -133,8 +133,8 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 
 A name in both `fill` and `fillText`, a name that is no hole, and fills for a flow with no hole
 open are load errors; a hole left open rejects with `FLOW_TEMPLATE`. A `fill` value is data, so it
-can't fill a hole in a condition, a `code:` field or a `uses:` entry, nor sit inside `${...}`,
-after a lone `$`, or in an unquoted `call(...)`: give such a value in `fillText`. With no fill and
+can't fill a hole in a condition, a `code:` field, a `uses:` entry or a `call:` target, nor sit
+inside `${...}`, after a lone `$`, or in an unquoted `call(...)`: give such a value in `fillText`. With no fill and
 no id, `text` loads as it is.
 
 The fills make one more filling, the outermost: yian writes them once as text, at most

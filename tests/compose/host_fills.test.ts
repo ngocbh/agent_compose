@@ -12,6 +12,7 @@ import { readRunLog, RunStartedRecord } from "../../src/runtime/log.ts";
 import { pending } from "../../src/tools/context.ts";
 import { FunctionTool } from "../../src/tools/function_tools.ts";
 import { loadErrorAsync } from "../helpers/declarations.ts";
+import { IN_CALL } from "../helpers/fills.ts";
 import { completeByHand } from "../helpers/inbox_fixtures.ts";
 import { crashAfter, NO_ENV } from "../helpers/run_state_fixtures.ts";
 
@@ -47,6 +48,14 @@ describe("host fills", () => {
   test("no fill and no id loads the text as it is", async () => {
     const error = await loadErrorAsync(load({ fill: {} }));
     expect(error.message).toBe("greet.yaml is a flow template; fill who");
+  });
+
+  test("a host's value can't pick what a call: runs; fill text, typed in, can", async () => {
+    const text = 'id: g\nname: g\ndefs:\n  helper:\n    nodes:\n      v: !str hi\n    output: ${v.output}\nnodes:\n  k:\n    kind: call\n    call: {{v}}\noutput: ${k.output}\n';
+    const options = { searchPaths: [tmp], sourceLabel: "g.yaml", env: NO_ENV };
+    const error = await loadErrorAsync(loadFlow(text, { ...options, fill: { v: "helper" } }));
+    expect(error.message).toBe(IN_CALL);
+    expect(await output(await loadFlow(text, { ...options, fillText: { text: "v: helper\n", label: "f.yaml" } }))).toBe("hi");
   });
 
   test.each([

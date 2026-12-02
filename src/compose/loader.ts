@@ -929,8 +929,9 @@ export interface LoadOptions {
  *   implements a built-in contract needs no entry. The flow keeps the list in `memoryTypes`.
  * @param options.fill Fills for the holes `text` leaves open, a flow template's or a filling's: a
  *   record of plain values (text, numbers, booleans, null, lists, records), each verbatim, so
- *   neither `{{` nor `${...}` in it is read. Such a value can't fill a hole in a condition or a
- *   `code:` field, nor sit inside `${...}`, after a lone `$`, or in an unquoted `call(...)`.
+ *   neither `{{` nor `${...}` in it is read. Such a value can't fill a hole in a condition, a
+ *   `code:` field, a `uses:` entry or a `call:` target, nor sit inside `${...}`, after a lone `$`,
+ *   or in an unquoted `call(...)`.
  * @param options.fillText Fills as YAML text, one mapping read as a filling's `fill:` is: typed in,
  *   so a `${...}` in it is read where it lands; no tag, each name once, and none in `fill` too.
  * @param options.id The filled flow's id (a plain id), for its default memory; it needs a fill.
