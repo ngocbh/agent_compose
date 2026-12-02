@@ -125,6 +125,7 @@ import {
   writeEngineTrace,
 } from "./render.ts";
 import {
+  checkFillId,
   cliLayer,
   defaultRunsDir,
   ensureProviderKeys,
@@ -132,8 +133,10 @@ import {
   loadFlowAt,
   loadFlowFile,
   NotUtf8Error,
+  parseFills,
   preflightKeys,
   readFlowText,
+  resumedFillId,
 } from "./startup.ts";
 import { cells, columnsOf, rowsOf } from "./cells.ts";
 import { showForTerminal } from "./sanitize.ts";
@@ -634,18 +637,20 @@ export const CHAT_INBOX = "owner_messages";
 export const CHAT_QUEUE = "queued";
 
 /**
- * Reject a flow file or fresh-only options on `--resume`, a fresh run without a flow file, and a
- * `--log` path that already exists or whose folder doesn't. Absent options are `undefined`;
- * `inputValues` is empty when no `--input` is given.
+ * Reject a flow file or fresh-only options on `--resume`, a fresh run without a flow file, a
+ * malformed fill flag, and a `--log` path that already exists or whose folder doesn't. Absent
+ * options are `undefined`; `inputValues` is empty when no `--input` is given.
  *
  * Run before input files are read, prompts are shown, or provider configuration is resolved.
  *
  * @throws {UsageError} When `resume` is given with `flow` (the resume runs the flow the log
- *   recorded), or with `--input`, `--inputs`, `--provider`, `--model`, `--embedding` or `--log`
- *   (each one given is named, in that order); when neither `flow` nor `resume` is given; when a
- *   directory entry, even a dangling symlink, exists at `log`; or when `log`'s folder is missing
- *   (`folder does not exist: <folder>`) or isn't a folder (`not a folder: <folder>`). A folder
- *   that can't be checked for another reason is left to the log's creation to report.
+ *   recorded), or with `--input`, `--inputs`, `--fill`, `--fill-file`, `--provider`, `--model`,
+ *   `--embedding` or `--log` (each one given is named, in that order); when neither `flow` nor
+ *   `resume` is given; as `checkFillId` and `parseFills` do; for a fresh run's `--fill-id` with
+ *   neither `--fill` nor `--fill-file`; when a directory entry, even a dangling symlink, exists at
+ *   `log`; or when `log`'s folder is missing (`folder does not exist: <folder>`) or isn't a folder
+ *   (`not a folder: <folder>`). A folder that can't be checked for another reason is left to the
+ *   log's creation to report.
  */
 export function validateRunLogOptions(options: {
   flow?: string | undefined;
@@ -656,9 +661,13 @@ export function validateRunLogOptions(options: {
   embedding?: string | undefined;
   log?: string | undefined;
   resume?: string | undefined;
+  fill?: readonly string[] | undefined;
+  fillFile?: string | undefined;
+  fillId?: string | undefined;
 }): void {
-  const { flow, inputValues, inputs, provider, model, embedding, log, resume } = options;
+  const { flow, inputValues, inputs, provider, model, embedding, log, resume, fill = [], fillFile, fillId } = options;
   if (resume === undefined && flow === undefined) throw new UsageError("Missing argument 'FLOW'.");
+  checkFillId(fillId);
   if (resume !== undefined) {
     // An edited flow file means a new run, so a resume never reads one.
     if (flow !== undefined) {
@@ -667,6 +676,8 @@ export function validateRunLogOptions(options: {
     const conflicts: string[] = [];
     if (inputValues.length > 0) conflicts.push("--input");
     if (inputs !== undefined) conflicts.push("--inputs");
+    if (fill.length > 0) conflicts.push("--fill");
+    if (fillFile !== undefined) conflicts.push("--fill-file");
     if (provider !== undefined) conflicts.push("--provider");
     if (model !== undefined) conflicts.push("--model");
     if (embedding !== undefined) conflicts.push("--embedding");
@@ -675,6 +686,10 @@ export function validateRunLogOptions(options: {
       throw new UsageError(`Invalid value: --resume cannot be combined with ${conflicts.join(", ")}`);
     }
     return;
+  }
+  parseFills(fill);
+  if (fillId !== undefined && fill.length === 0 && fillFile === undefined) {
+    throw new UsageError("Invalid value: --fill-id names a filled flow; give --fill or --fill-file too");
   }
   if (log === undefined) return;
   if (lexists(log)) throw logExists(log);
@@ -755,6 +770,12 @@ export interface RunOptions {
   /** The `--embedding provider/model` a new VectorDB memory is made with. */
   embedding?: string | undefined;
   json: boolean;
+  /** The `--fill K=V` flags. */
+  fill?: readonly string[] | undefined;
+  /** The `--fill-file` path. */
+  fillFile?: string | undefined;
+  /** The `--fill-id` given. */
+  fillId?: string | undefined;
 }
 
 /**
@@ -1307,9 +1328,11 @@ async function startRun(
       const message = "this run is a yian chat's; yian run --resume can't continue it";
       return setupFailed(new YianRangeError(message));
     }
+    const mismatch = resumedFillId(options.fillId, recorded);
+    if (mismatch !== null) return setupFailed(new YianRangeError(mismatch));
     flow = recorded;
   } else {
-    const loaded = await loadFlowFile(flowPath!, io, { engineTrace });
+    const loaded = await loadFlowFile(flowPath!, io, { engineTrace, fills: options });
     if (loaded instanceof Diagnostic) return fail(loaded);
     flow = loaded;
   }

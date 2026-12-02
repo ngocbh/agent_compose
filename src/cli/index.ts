@@ -105,6 +105,25 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
           help: "A JSON file of inputs.",
         },
         {
+          name: "fill",
+          type: "string",
+          multiple: true,
+          metavar: "K=V",
+          help: "Fill a flow template's hole with text, taken as given (repeatable).",
+        },
+        {
+          name: "fill-file",
+          type: "string",
+          path: { exists: true, dir: false, readable: true },
+          help: "A YAML file of fills for a flow template's holes.",
+        },
+        {
+          name: "fill-id",
+          type: "string",
+          metavar: "ID",
+          help: "The filled flow's id, for its default memory; needs a fill.",
+        },
+        {
           name: "inbox",
           type: "string",
           help:
@@ -200,6 +219,9 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
             memory: o["memory"] as string[],
             embedding: o["embedding"] as string | undefined,
             json: o["json"] === true,
+            fill: o["fill"] as string[],
+            fillFile: o["fill-file"] as string | undefined,
+            fillId: o["fill-id"] as string | undefined,
           },
           io,
         );

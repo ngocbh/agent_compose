@@ -1,0 +1,17 @@
+# `--fill k=v` fills a flow template's hole with text taken as given: neither `${...}` nor `$$` in it is read.
+kind: cli
+flow: |
+  id: greet
+  name: greet
+  input:
+    n: !int 1
+  nodes:
+    msg: !str "Hello {{who}}, ${input.n}"
+  output: ${msg.output}
+args: [run, flow.yaml, -w, "0", --log, run.jsonl, --json, --fill, "who=Ada ($$5, ${x})"]
+expect:
+  exit: 0
+  json:
+    format: yian.cli.v1
+    status: succeeded
+    output: "Hello Ada ($$5, ${x}), 1"
