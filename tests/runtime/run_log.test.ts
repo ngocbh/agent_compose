@@ -228,6 +228,23 @@ test("a schema-40 log, whose run start records a tool with no background, is ref
   expectUnlocked(file);
 });
 
+test("a host layer's template: ref and a filling's need no schema of their own: the source reads back as recorded", () => {
+  const flow = {
+    root: "<fill>",
+    dir: "/flows",
+    codeRoot: null,
+    files: {
+      "<fill>": { text: 'template: ./acme\nverbatim:\n  who: "Ada"\n', refs: { "template:./acme": "acme.yaml" } },
+      "acme.yaml": { text: "id: acme\ntemplate: ./t@1\nfill: {x: 1}\n", refs: { "template:./t@1": "t.yaml" } },
+      "t.yaml": { text: 'id: t\nname: t\nnodes:\n  v: !str "{{who}} {{x}}"\noutput: ${v.output}\n', refs: {} },
+    },
+  };
+  const start = new RunStartedRecord({ flowFingerprint: DIGEST, startWiringOverride: {}, effectiveLlmByStaticPath: {}, numWorkers: 0, flow });
+  const back = decodeRecord(encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "run", 0, start, AT)));
+  expect(back.schema).toBe(SCHEMA_VERSION);
+  expect((back.record as RunStartedRecord).flow).toEqual(flow);
+});
+
 test.each<[number, string]>([
   [7, "unsupported run-record schema: 7"],
   [8, "unsupported run-record schema: 8"],
