@@ -236,6 +236,7 @@ import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, readWait, recorded
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, type BackgroundContext, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, GATE_FAILED_TEXT, gatedCall, gateRuling, isToolSource, type ToolSource } from "./tools/gate.ts";
+import type { FunctionTool } from "./tools/function_tools.ts";
 import {
   checkVisibleNames,
   expandGrants,
@@ -252,6 +253,7 @@ import {
 import { startToolModule } from "./tools/module_thread.ts";
 import {
   checkModuleListing,
+  listedBackground,
   moduleKey,
   moduleScope,
   recordedModuleScope,
@@ -657,21 +659,58 @@ export async function holdNotes(log: string): Promise<NoteHold> {
 /**
  * Detach this process from the background calls it runs of the run at `log`, or of every run for
  * `null` (the default), as a host does before it exits: each is aborted with `BackgroundDetached`,
- * an end that comes later is dropped, and no more of its notes go, owed ones included. Nothing is
- * appended, so the calls stay open in the log. A later segment here starts afresh. Detaching is no
- * stop: aborting a run's `signal` ends its calls instead. It never throws for a log that is gone,
+ * an end that comes later is dropped, no more of its notes go, owed ones included, and the tool
+ * module threads kept for such calls close. Nothing is appended, so the calls stay open in the log.
+ * A later segment here starts afresh. Detaching is no stop: aborting a run's `signal` ends its
+ * calls instead. It never throws for a log that is gone, or whose name is too long for any file,
  * since a teardown shouldn't: that log is named by its absolute path.
  */
 export async function disposeBackground(log: string | null = null): Promise<void> {
-  if (log === null) return BACKGROUND.detach(null);
-  const locator = resolve(log);
-  let key = locator;
-  try {
-    key = realpathSync(locator);
-  } catch (error) {
-    if (!isMissingPath(error)) throw error;
+  let key: string | null = null;
+  if (log !== null) {
+    key = resolve(log);
+    try {
+      key = realpathSync(key);
+    } catch (error) {
+      if (!isMissingPath(error) && (error as { code?: unknown }).code !== "ENAMETOOLONG") throw error;
+    }
   }
   await BACKGROUND.detach(key);
+  // Their calls are aborted, and nothing waits for their ends.
+  const logs = key === null ? [...KEPT_MODULES.keys()] : [key];
+  const kept = logs.flatMap((each) => [...(KEPT_MODULES.get(each)?.values() ?? [])]);
+  for (const each of logs) KEPT_MODULES.delete(each);
+  await closeThreads(kept);
+}
+
+/**
+ * The tool module threads kept past their segment for the background calls they run, by the run
+ * log's real path, then by `keptKey`. The run's next segment here takes its thread back; one no
+ * segment holds closes once its last background call returns, or a grace after the calls it still
+ * runs were all stopped, or as this process detaches from the run (`disposeBackground`).
+ */
+const KEPT_MODULES = new Map<string, Map<string, StartedToolModule>>();
+
+/** A run log as kept module threads are held by: its real path, and the run in it. */
+interface RunLogIdentity {
+  readonly key: string;
+  readonly runId: string;
+}
+
+/**
+ * The key a kept thread is held by under its log: its run, its module's real path and the code
+ * root it was started under, so a new run at the log's path, or another root, never takes it.
+ */
+const keptKey = (runId: string, path: string, codeRoot: string | null): string => JSON.stringify([runId, path, codeRoot]);
+
+/** Take the thread kept under `key` for the log at `log` (its real path), dropping the log's map once empty. */
+function takeKept(log: string, key: string): StartedToolModule | undefined {
+  const kept = KEPT_MODULES.get(log);
+  const module = kept?.get(key);
+  if (module === undefined) return undefined;
+  kept!.delete(key);
+  if (kept!.size === 0) KEPT_MODULES.delete(log);
+  return module;
 }
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
@@ -759,22 +798,23 @@ async function reconcileCalls(
 
 /**
  * Return how the open background call `call` of the run in `state`, which no live owner runs, is
- * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it,
- * is resumable and declares `background:`, its recorded arguments (yian's `wait` left out) pass the
- * tool's checks, and the host's gate, asked again (`attempt` one more, no scopes), lets it run; the
- * call then runs again under its handle with `moved` aborted, timed from its first start. A gate
- * that refuses it, or arguments that fail, refuse it; a gate that holds it, or a tool that can't
- * resume, leave it lost. A gate that throws or gives no decision refuses it, with a warning.
+ * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it
+ * (`backgroundGrants`), is resumable and declares `background:`, its recorded arguments (yian's
+ * `wait` left out) pass the tool's checks, and the host's gate, asked again (`attempt` one more, no
+ * scopes), lets it run; the call then runs again under its handle with `moved` aborted, timed from
+ * its first start. A gate that refuses it, or arguments that fail, refuse it; a gate that holds it,
+ * or a tool that can't resume, leave it lost. A gate that throws or gives no decision refuses it,
+ * with a warning.
  */
-async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, tools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
+async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, runTools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
   const lost = { lost: true, held: false } as const;
   const args = state.reattach.get(call.handle);
   const node = staticNodes(state.flow).find(([path]) => path === staticPathOf(call.node))?.[1];
   if (args === undefined || node === undefined || !node.allowsBackgroundTools()) return lost;
-  const granted = expandGrants(node.grantedTools(), tools.scopes()).find((each) => each.visible === call.tool);
+  const { tools, granted: all } = backgroundGrants(node, runTools);
+  const granted = all.find((each) => each.visible === call.tool);
   if (granted === undefined) return lost;
-  const ref = { group: granted.group, name: granted.tool };
-  const tool = tools.resolve([ref])[0]!;
+  const { ref, tool } = granted;
   const shown = recordedBackground(tool, state.runDefaults);
   if (!tool.resumable || shown === null) return lost;
   const read = readWait(args, shown);
@@ -980,7 +1020,8 @@ function idleRun(
 /**
  * Close what a run call opened and hand the run on, whatever fails.
  *
- * 1. Servers close, then tool module threads, then memory sessions. None rejects
+ * 1. Servers close, then tool module threads (but those with background calls, kept for the run's
+ *    next segment), then memory sessions. None rejects
  *    (`closeRunServers`, `closeRunModules`, `RunMemories.close`): a memory's close error is noted on
  *    `primary`, else warned. Only log close errors are noted below.
  * 2. Then, in one synchronous step: the next idle entry is built (after every await, so it holds
@@ -994,6 +1035,8 @@ function idleRun(
 async function closeAndRelease(parts: {
   servers: readonly McpServer[];
   modules: readonly StartedToolModule[];
+  /** The run log, for whose next segment a module thread with background calls is kept. */
+  log?: RunLogIdentity | null;
   memories: RunMemories | null;
   authority: RunLog | null;
   primary: { error: unknown } | null;
@@ -1009,7 +1052,7 @@ async function closeAndRelease(parts: {
     else noteCleanup(pending.error, error, `${operation} also raised`);
   };
   await closeRunServers(parts.servers);
-  await closeRunModules(parts.modules);
+  await closeRunModules(parts.modules, parts.log ?? null);
   // A memory that fails to close can't change what the run recorded: it is noted on the call's
   // error, or else warned, as a host's other failed cleanups are, and never thrown.
   for (const { identity, error } of (await parts.memories?.close()) ?? []) {
@@ -1357,14 +1400,26 @@ function checkBackgroundLog(flow: CompiledFlow): void {
 function checkBackgroundLabels(flow: CompiledFlow, tools: ToolSet, labels: BackgroundLabels): void {
   for (const [, node] of staticNodes(flow)) {
     if (!node.allowsBackgroundTools()) continue;
-    for (const granted of expandGrants(node.grantedTools(), tools.scopes())) {
-      const tool = tools.resolve([{ group: granted.group, name: granted.tool }])[0]!;
-      const background = tool.background ?? null;
-      if (background === null) continue;
-      const refusal = toolLabelRefusal(background.label ?? granted.visible, granted.visible, labels);
+    for (const { visible, tool } of backgroundGrants(node, tools).granted) {
+      const refusal = toolLabelRefusal(tool.background!.label ?? visible, visible, labels);
       if (refusal !== null) throw new YianRangeError(refusal);
     }
   }
+}
+
+/**
+ * Return the tools `node`'s model is granted that declare `background:`, each by the name the model
+ * sees, with the ref it resolves by, and the tool set they resolve in: the node's tool modules'
+ * stand-ins first, then the run's `tools`, as its live loop resolves them.
+ */
+function backgroundGrants(node: Node, tools: ToolSet): { tools: ToolSet; granted: { visible: string; ref: ToolRef; tool: FunctionTool }[] } {
+  const own = tools.withNodeScope(moduleScope(node.toolModules(), tools));
+  const granted = expandGrants([...node.grantedTools(), ...node.moduleGrants()], own.scopes()).map(({ visible, group, tool: name }) => {
+    const ref = { group, name };
+    return { visible, ref, tool: own.resolve([ref])[0]! };
+  });
+  // `??`: a tool built by an older copy of yian has no `background` field.
+  return { tools: own, granted: granted.filter(({ tool }) => (tool.background ?? null) !== null) };
 }
 
 /**
@@ -1754,6 +1809,7 @@ async function startRun(
   let primary: { error: unknown } | null = null;
   let runHold: RunHold | null = null;
   let keep: () => IdleRun | null = () => null;
+  let logKey: RunLogIdentity | null = null;
   try {
     if (log === null) checkBackgroundLog(flow.compiled);
     runServers = await openRunServers(unopened, signal);
@@ -1847,7 +1903,7 @@ async function startRun(
       skills: recordedSkills(flow.compiled, skills),
       tools: recordedTools(flow.compiled, runTools, runDefaults),
       toolGroups: recordedToolGroups(flow.compiled, runTools),
-      toolModules: recordedToolModules(flow.compiled, runTools),
+      toolModules: recordedToolModules(flow.compiled, runTools, runDefaults),
       yianVersion: VERSION,
       gated: gate !== null,
     });
@@ -1867,6 +1923,7 @@ async function startRun(
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
       const key = join(realpathSync(dirname(locator)), basename(locator));
+      logKey = { key, runId: canonicalRunId };
       // `create` was exclusive, so an entry under this path is stale.
       runHold = hold(key, null);
       const opened = authority as JsonlRunLog;
@@ -1906,6 +1963,7 @@ async function startRun(
     await closeAndRelease({
       servers: runServers,
       modules: runModules,
+      log: logKey,
       memories,
       authority,
       primary,
@@ -1987,7 +2045,7 @@ function recordedToolGroups(flow: CompiledFlow, tools: ToolSet): Record<string, 
  * a one-export alias names. A TOOL node's module isn't recorded, as a host tool a TOOL node calls
  * isn't: no request is rebuilt from it.
  */
-function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string, RecordedTool[]> {
+function recordedToolModules(flow: CompiledFlow, tools: ToolSet, defaults: Defaults): Record<string, RecordedTool[]> {
   const recorded = new Map<string, Map<string, RecordedTool>>();
   for (const [, node] of staticNodes(flow)) {
     const granted = new Set(node.moduleGrants().map((grant) => (grant.kind === "name" ? grant.name : grant.group)));
@@ -1997,10 +2055,12 @@ function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string,
       const { exportName } = splitModuleRef(ref);
       const module = recorded.get(key) ?? new Map<string, RecordedTool>();
       recorded.set(key, module);
-      for (const { name, description, parametersJsonSchema, resumable } of listing.tools) {
+      for (const listed of listing.tools) {
+        const { name, description, parametersJsonSchema, resumable } = listed;
         if (exportName !== null && name !== exportName) continue;
-        // A module's tools run in the foreground: a segment closes its threads when it ends.
-        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background: null });
+        // Only whether the tool has a hook is recorded.
+        const background = recordedBackground({ background: listedBackground(listed, () => ({})) }, defaults);
+        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background });
       }
     }
   }
@@ -2247,6 +2307,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     let keep: () => IdleRun | null = () => null;
     // The run's state while the segment is set up, before its engine runs.
     let settingUp: RunState | null = null;
+    // The run log, once the segment opens its modules.
+    let identity: RunLogIdentity | null = null;
     try {
       authority = openLog(locator, clock, runHold.idle);
       const opened = authority;
@@ -2324,7 +2386,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       // Skills need no server, so a changed one is refused before any server starts.
       checkRecordedSpecs("skills", start.skills, recordedSkills(flow.compiled, skills));
       runServers = await openRunServers(unopened, signal);
-      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal);
+      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal, (identity = { key, runId: opened.runId }));
       const runTools = runToolSet(tools, { context, modules: runModules, completesCalls, gate });
       const hostTypes = memoryTypeTools(flow.memoryTypes);
       checkToolGrants(flow.compiled, runTools);
@@ -2334,7 +2396,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
       checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools, state.runDefaults));
       checkRecordedToolGroups(start.toolGroups, recordedToolGroups(flow.compiled, runTools));
-      checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools));
+      checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools, state.runDefaults));
       const reopened = await RunMemories.reopen(
         memoryBound,
         recordedMemories,
@@ -2388,6 +2450,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       await closeAndRelease({
         servers: runServers,
         modules: runModules,
+        log: identity,
         memories,
         authority,
         primary,
@@ -4445,7 +4508,7 @@ function typeLabel(type: Type | null): string {
  * a request's tool list for some grants, expanded as the live loop expands them but over the node
  * scope's specs (its memories' recorded tools, the flows it grants and its tool modules' recorded
  * tools) and the groups and tools the run recorded (`null` when a grant names no recorded tool),
- * a recorded tool that declares `background:` with yian's `wait` for a background agent; and the
+ * a tool that declares `background:` with yian's `wait` for a background agent; and the
  * node scope of some tool modules, their recorded tools found by their key relative to
  * `dir`, the root flow's folder (`null` for none).
  */
@@ -4476,13 +4539,13 @@ function recordedGrants(
       throw error;
     }
     const specOf = (tool: GrantedTool) => {
+      let spec: LocalToolSpec;
       if (tool.scope < scopes.length - 1) {
         const specs = tool.group === null ? own.tools : own.groups.get(tool.group)!;
-        const { name, description, parameters } = specs.find((spec) => spec.name === tool.tool)!;
-        return new ToolSpec({ name, description, parameters });
-      }
-      if (!Object.hasOwn(state.recordedTools, tool.key)) return null;
-      const { name, description, parameters, background } = state.recordedTools[tool.key]!;
+        spec = specs.find((each) => each.name === tool.tool)!;
+      } else if (Object.hasOwn(state.recordedTools, tool.key)) spec = state.recordedTools[tool.key]!;
+      else return null;
+      const { name, description, parameters, background = null } = spec;
       const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
       return new ToolSpec({ name, description, parameters: shown });
     };
@@ -5820,6 +5883,7 @@ async function openRunModules(
   modules: readonly ReachedModule[],
   codeRoot: string | null,
   signal: AbortSignal | null,
+  log: RunLogIdentity | null = null,
 ): Promise<StartedToolModule[]> {
   signal?.throwIfAborted();
   const stops = modules.map(() => new AbortController());
@@ -5828,12 +5892,14 @@ async function openRunModules(
       const stop = stops[index]!.signal;
       try {
         const both = signal === null ? stop : AbortSignal.any([signal, stop]);
-        const { thread, listing } = await startToolModule(path, key, both, codeRoot);
+        const kept = log === null ? undefined : takeKept(log.key, keptKey(log.runId, path, codeRoot));
+        kept?.thread.keep(false);
+        const { thread, listing } = kept ?? (await startToolModule(path, key, both, codeRoot));
         const started = { path, key, thread, listing };
         try {
           checkModuleListing(key, listing, { group, exports });
         } catch (error) {
-          await closeRunModules([started]);
+          await closeRunModules([started], log);
           throw error;
         }
         return started;
@@ -5851,13 +5917,41 @@ async function openRunModules(
     // A stop after the last module started.
     signal?.throwIfAborted();
   } catch (error) {
-    await closeRunModules(started);
+    await closeRunModules(started, log);
     throw error;
   }
   return started;
 }
 
-/** Terminate the run's tool module threads together; never rejects. */
-async function closeRunModules(modules: readonly StartedToolModule[]): Promise<void> {
+/**
+ * Close a segment's tool module threads together; never rejects. With the run's `log`, a thread
+ * that runs background calls is kept for the run's next segment here instead
+ * (`KEPT_MODULES`), and closes once it serves nothing more, or runs only calls their owner stopped
+ * that outlast `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (`released`), unless a segment holds it again
+ * then.
+ */
+async function closeRunModules(modules: readonly StartedToolModule[], log: RunLogIdentity | null = null): Promise<void> {
+  const closing: StartedToolModule[] = [];
+  for (const module of modules) {
+    if (log === null || module.thread.movedCalls === 0) {
+      closing.push(module);
+      continue;
+    }
+    const key = keptKey(log.runId, module.path, module.thread.codeRoot);
+    KEPT_MODULES.set(log.key, (KEPT_MODULES.get(log.key) ?? new Map<string, StartedToolModule>()).set(key, module));
+    module.thread.keep(true);
+    // A call stopped by its owner (its time limit, a cancel, the run's end) whose tool ignores the
+    // stop has the grace to return, as an `onYield` hook has to answer.
+    void module.thread.released(current().backgroundYieldGraceSeconds * 1000).then(() => {
+      if (KEPT_MODULES.get(log.key)?.get(key) !== module) return;
+      takeKept(log.key, key);
+      void closeThreads([module]);
+    });
+  }
+  await closeThreads(closing);
+}
+
+/** Terminate the threads of `modules` together; never rejects. */
+async function closeThreads(modules: readonly StartedToolModule[]): Promise<void> {
   await Promise.allSettled(modules.map(({ thread }) => thread.terminate()));
 }

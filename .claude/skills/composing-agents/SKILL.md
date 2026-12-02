@@ -267,8 +267,8 @@ output:
   the listed ones, each shown as `billing_<def>` and needing a `description:`. See
   [Flows as tools](https://yian.readthedocs.io/agents/#flows-as-tools). A tool module's alias
   grants its tools the same way (`crm`, `{crm: [lookup]}`), or one export by its alias.
-- **`background_tools: true` lets an agent's host tools that declare `background:` run in the
-  background.** It needs a `steer_inbox:` of `Inbox(Message)` (or another type a `Message` fits),
+- **`background_tools: true` lets an agent's host and module tools that declare `background:` run
+  in the background.** It needs a `steer_inbox:` of `Inbox(Message)` (or another type a `Message` fits),
   isn't allowed in a flow granted as a tool, and the run needs a log. The model may pass each such
   tool a `wait` in seconds (0 moves the call at once). A call still running after its `wait`, or
   when a steer or an interrupt lands, moves to the background: the model reads "still running",

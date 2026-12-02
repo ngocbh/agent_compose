@@ -100,6 +100,7 @@ import {
   type AdvanceOptions,
   advance,
   type BackgroundCallInfo,
+  backgroundCalls,
   type BackgroundRunOptions,
   type NoteEvent,
   type NoteHold,
@@ -600,8 +601,8 @@ function checkStop(stop: Value | undefined): void {
  * `cancel_background: true`, `interrupt(run, inbox, {cancelBackground: true})`), each optionally
  * with `after`, `{cancel_background}` items (`cancelBackground(run, inbox)`; with `handles`, the
  * run's yields by place in the log), `{complete, output}` or `{complete, error}` items, and
- * `{release, note}` items (`note` optional), optionally with `after`. Any item may say who makes
- * it (`by`, a mapping).
+ * `{release, note}` items (`note` optional), optionally with `after`, and `{touch}` items (a file
+ * name the runner creates in the case's folder). Any item may say who makes it (`by`, a mapping).
  */
 function checkSends(value: Value | undefined, kind: Kind): void {
   if (!Array.isArray(value)) throw new Error("`host.sends` must be a list");
@@ -651,10 +652,11 @@ function checkSends(value: Value | undefined, kind: Kind): void {
       (fields === "complete,error" && completes && typeof (item as Case)["error"] === "string") ||
       (fields === "hold_notes" && (item as Case)["hold_notes"] === true) ||
       (fields === "release_notes" && (item as Case)["release_notes"] === true) ||
+      (fields === "touch" && typeof (item as Case)["touch"] === "string" && /^(?!\.\.?$)[^\\/]+$/.test((item as Case)["touch"] as string)) ||
       (releases && (!Object.hasOwn(item as Case, "after") || isMapping((item as Case)["after"]))));
     if (!valid) {
       throw new Error(
-        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, until: now? | cancel_background: true?}, {cancel_background, handles?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
+        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, until: now? | cancel_background: true?}, {cancel_background, handles?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true}, {release_notes: true} or {touch: <file name>}, each with an optional `by` mapping; " +
           "`hold: true` marks an item sent while the run waits that isn't followed by an advance",
       );
     }
@@ -2374,6 +2376,11 @@ interface Host {
   clock: { current: Scheduler | null };
   /** Resolve once the end note of each of `handles` landed (`onNote`); a `CaseFailure` after 10 s, or `cut`'s error once it is cut. */
   notes: (handles: readonly string[]) => Promise<void>;
+  /**
+   * Resolve once the next end note lands, while a background call of the run runs in this process
+   * (at once when none does); a `CaseFailure` after 10 s, or `cut`'s error once it is cut.
+   */
+  nextNote: () => Promise<void>;
   /** The run was cut with `error`, which refuses a note's append too: no wait for a note goes on. */
   cut: (error: unknown) => void;
   /** With a `resume.gate` mapping, the resume's hook, from its scripts; else `null`. */
@@ -2705,10 +2712,12 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
   const releaseLocks = () => {
     for (const lock of locks.splice(0)) lock.release();
   };
+  let landings = 0;
   const onNote = (note: NoteEvent) => {
     // A note a call sends while it runs isn't its end.
     if (note.kind === "note") return;
     landed.add(note.handle);
+    landings += 1;
     for (const wake of heard.splice(0)) wake();
   };
   const background: BackgroundRunOptions = { ...(get(spec, "background", {}) as BackgroundRunOptions), onNote };
@@ -2722,20 +2731,30 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
     return [...ending, ...timed].map(({ callId }) => callId!);
   };
   let cutWith: { error: unknown } | null = null;
-  const notes = async (handles: readonly string[]) => {
+  /** Wait until `done()` holds; a `CaseFailure` saying `what` never landed after 10 s, or the cut's error. */
+  const until = async (done: () => boolean, what: () => string) => {
     const timeout = Date.now() + 10_000;
-    for (let missing = handles; missing.length > 0; missing = handles.filter((handle) => !landed.has(handle))) {
+    while (!done()) {
       if (cutWith !== null) throw cutWith.error;
-      if (Date.now() > timeout) throw new CaseFailure(`the end notes of ${missing.join(", ")} never landed`);
+      if (Date.now() > timeout) throw new CaseFailure(`${what()} never landed`);
       await new Promise<void>((wake) => {
         heard.push(wake);
         setTimeout(wake, 100);
       });
     }
   };
+  const notes = (handles: readonly string[]) => {
+    const missing = () => handles.filter((handle) => !landed.has(handle));
+    return until(() => missing().length === 0, () => `the end notes of ${missing().join(", ")}`);
+  };
+  const nextNote = () => {
+    const before = landings;
+    const running = backgroundCalls(log).some((call) => call.state === "open" && call.live);
+    return running ? until(() => landings > before, () => "the note after a touch") : Promise.resolve();
+  };
   return {
     tools: Object.fromEntries(tools), random, models, inbox, stop, calls, runs, gate, resumeGate, gateCalls, taken, putBack, crashed,
-    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear(), (cutWith = null)), notes, clock,
+    check, sent, release: releaseLocks, background, endWaiting, abandon: () => (ended.clear(), timing.clear(), (cutWith = null)), notes, nextNote, clock,
     cut: (error) => {
       cutWith ??= { error };
       for (const wake of heard.splice(0)) wake();
@@ -3235,10 +3254,21 @@ function placed<T>(items: readonly T[], place: bigint, what: string): T {
 /** The note holds `{hold_notes: true}` items took, by log, which `{release_notes: true}` releases. */
 const NOTE_HOLDS = new Map<string, NoteHold[]>();
 
+/** The file a `touch` item makes, beside the run's log at `log`. */
+const touched = (log: string, item: Case) => join(dirname(log), item["touch"] as string);
+
+/** Remove the files the case's `touch` items make beside the log at `log`, so no run of it finds another's. */
+function untouch(spec: Case, log: string): void {
+  for (const item of get(spec, "sends", []) as Case[]) {
+    if (Object.hasOwn(item, "touch")) rmSync(touched(log, item), { force: true });
+  }
+}
+
 /** Deliver the `host.sends` item `item`, one sent while the run waits, to the run at `log`, made by its `by`. */
 async function deliver(log: string, item: Case, env: Env): Promise<void> {
   const options = { env, by: get(item, "by", null) as Author | null };
-  if (Object.hasOwn(item, "hold_notes")) NOTE_HOLDS.set(log, [...(NOTE_HOLDS.get(log) ?? []), await holdNotes(log)]);
+  if (Object.hasOwn(item, "touch")) writeFileSync(touched(log, item), "");
+  else if (Object.hasOwn(item, "hold_notes")) NOTE_HOLDS.set(log, [...(NOTE_HOLDS.get(log) ?? []), await holdNotes(log)]);
   else if (Object.hasOwn(item, "release_notes")) await NOTE_HOLDS.get(log)?.pop()?.release();
   else if (Object.hasOwn(item, "close")) await close(log, item["close"] as string, options);
   else if (Object.hasOwn(item, "withdraw")) {
@@ -3266,15 +3296,16 @@ async function deliver(log: string, item: Case, env: Env): Promise<void> {
  * While the run waits, end the calls of `ends: waiting` entries whose yields the log holds
  * (`host.endWaiting`) and, when any ended, wait for their notes and move the run on with `step`;
  * else take the next of `items` and `put` it, then move the run on unless the item holds (`hold:
- * true`). `result` `null` is a run that waits for its next item before it moves. Return the run's
- * last result.
+ * true`). After a `touch` item, while a background call of the run runs here, it first waits for
+ * the next note to land. `result` `null` is a run that waits for its next item before it moves.
+ * Return the run's last result.
  */
 async function moveOn(
   result: RunResult | null,
   items: Case[],
   put: (item: Case) => Promise<void>,
   step: () => Promise<RunResult>,
-  host: Pick<Host, "endWaiting" | "notes">,
+  host: Pick<Host, "endWaiting" | "notes" | "nextNote">,
 ): Promise<RunResult | null> {
   while (result === null || result.status === "waiting") {
     const ending = result === null ? [] : host.endWaiting();
@@ -3285,7 +3316,10 @@ async function moveOn(
     }
     if (items.length === 0) break;
     const item = items.shift()!;
+    // Armed before the touch, so a note that lands at once counts.
+    const noted = Object.hasOwn(item, "touch") ? host.nextNote() : null;
     await put(item);
+    await noted;
     // A held item leaves the run waiting, so the next item lands on the same wait.
     if (item["hold"] !== true) result = await step();
   }
@@ -3346,6 +3380,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
   // A run must not end waiting when it was given items to send while it waits, or an empty list.
   const waitingSends = Object.hasOwn(spec, "sends") && (sends.length > 0 || all.length === 0);
   inbox.armed = true;
+  untouch(spec, log);
   try {
     if (case_["kind"] === "resume") {
       await cutFirstRun(log, scripted, spec, () => start(), stop);
@@ -4129,6 +4164,7 @@ export async function crashSweep(
       sizes.push(nextSequence(log));
     };
     const step = () => advance({ ...advanceArgs, ...hooks, ...(binds ? { memory: memories.bind() } : {}) });
+    untouch(spec, log);
     return (await moveOn(await start(), rest, put, step, host))!;
   };
   const uncutLog = join(ctx.dir, "sweep.jsonl");
@@ -4348,6 +4384,7 @@ export async function crashSweep(
       const put = async (item: Case) => {
         if (!skips(item)) await deliver(log, item, env);
       };
+      untouch(spec, log);
       resumed = (await withModuleCalls(onModule, async () => moveOn(waits ? null : await step(), rest, put, step, scripted)))!;
       undelivered = rest.filter((item) => !skips(item));
     } catch (error) {

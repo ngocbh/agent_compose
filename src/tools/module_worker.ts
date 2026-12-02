@@ -18,7 +18,11 @@
  * and keeps the validator's output here, by the check's id, until the host releases it: an output
  * may be any value, which the copy would flatten. A call runs its tool's `execute` on that output,
  * else on the call's own copy of the arguments, with a context of the call's fields, whose `signal`,
- * `interrupted` and `steered` the host aborts by message, and calls interleave. A call checked on an
+ * `interrupted` and `steered` the host aborts by message, and calls interleave. A call in background
+ * mode gets `ctx.background` there: the host aborts its `moved`, its progress and notes go to the
+ * host, and the host asks its tool's `onYield` with its arguments and context. A stop that ends a
+ * background call has yian's reason (`BackgroundCancelled`, `BackgroundTimedOut`,
+ * `BackgroundDetached`), rebuilt here by name. A call checked on an
  * earlier thread of the module, which exited, is checked again here, and its output kept as its check's. The output
  * validator runs on a result the host checked. Each validator's return is read as the registry reads it; values the host takes are
  * taken in by host intake here (so a class instance is refused before the copy flattens it), and a
@@ -29,7 +33,7 @@
  * request the code that made it runs for (an `AsyncLocalStorage` store, which promises and timers
  * keep), or with none during the import.
  *
- * Knows about: tools/context, tools/errors, tools/function_tools, events' types, defaults,
+ * Knows about: tools/background, tools/context, tools/errors, tools/function_tools, events' types, defaults,
  * diagnostics, typesys and `node:*`.
  */
 
@@ -44,7 +48,8 @@ import type { ConsoleMethod } from "../events.ts";
 import { packFiles, type Thrown, thrownOf, tooDeepToCopy, unpackFiles } from "../typesys/crossing.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { fromHost, jsTypeName, rejectDeepNesting, TypeCheckError } from "../typesys/values.ts";
-import { isPending, ToolContext } from "./context.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut, isBackgroundEnd, type ToolBackground } from "./background.ts";
+import { type BackgroundContext, isPending, ToolContext } from "./context.ts";
 import { type ToolErrorKind, toolErrorKinds } from "./errors.ts";
 import { FunctionTool, isFunctionTool, type StandardIssue, tool, type ToolOptions } from "./function_tools.ts";
 
@@ -83,34 +88,59 @@ export interface ToolModuleCall {
   readonly attempt: number;
   readonly runId: string;
   readonly node: string;
+  /**
+   * The call's handle when it runs in background mode, which its context there then gets, and
+   * whether it has moved already; else `null`.
+   */
+  readonly background: { readonly handle: string; readonly moved: boolean } | null;
 }
+
+/**
+ * Why the host stopped a call, which the thread rebuilds as its signal's reason: a background
+ * call's end by name, or `null` for any other stop.
+ */
+export type CrossedReason =
+  | { readonly name: "cancelled"; readonly why: BackgroundCancelWhy }
+  | { readonly name: "timed_out"; readonly seconds: number }
+  | { readonly name: "detached" }
+  | null;
 
 /**
  * A message the host posts: a request for the module's listing, a check of a tool's arguments or
  * its result, or a call of one of its tools, each with its id and the caller's `current()`; the
- * stop, the interrupt or the steer of the open call `id`; or the release of the output check `id`
- * kept.
+ * stop (with its reason), the interrupt, the steer or the move of the open call `id`; a request
+ * `id` for the answer of the open call `call`'s `onYield`; the release of the output check `id`
+ * kept; or the answer to the call's note `id`.
  */
 export type ToolModuleRequest =
   | { readonly kind: "list"; readonly id: number; readonly defaults: Defaults }
   | ({ readonly kind: "check"; readonly id: number; readonly defaults: Defaults } & ToolModuleCheck)
   | ({ readonly kind: "output"; readonly id: number; readonly defaults: Defaults } & ToolModuleCheck)
   | ({ readonly kind: "call"; readonly id: number; readonly defaults: Defaults } & ToolModuleCall)
-  | { readonly kind: "abort"; readonly id: number }
+  | { readonly kind: "abort"; readonly id: number; readonly reason?: CrossedReason }
   | { readonly kind: "interrupt"; readonly id: number }
   | { readonly kind: "steer"; readonly id: number }
-  | { readonly kind: "release"; readonly id: number };
+  | { readonly kind: "moved"; readonly id: number }
+  | { readonly kind: "yield"; readonly id: number; readonly call: number }
+  | { readonly kind: "release"; readonly id: number }
+  | { readonly kind: "noted"; readonly id: number; readonly sent: boolean; readonly reason?: string };
 
 /**
  * A thread's reply to a request: the listing; a passed check of the arguments, saying whether the
  * call is safe to run beside others and whether the validator's output was kept; a validator's
  * issues, or why its return isn't a Standard Schema result; a call's result or the output
- * validator's, a packed yian value; a call's pending marker; what a tool or a validator threw, with
+ * validator's, a packed yian value; a call's `backgroundEnd()` texts; an `onYield` hook's answer,
+ * or that its call has ended; a call's pending marker; what a tool, a hook or a validator threw, with
  * its tool error kinds and, when transient, its `retryAfter`; why a result was refused; or why the
  * request failed (the import threw). A call whose check ran on an earlier thread is checked again
  * first, so its reply may be a check's.
  */
 export type ToolModuleReply = { readonly id: number } & ReplyBody;
+
+/** What a call in background mode posts as it runs: its latest progress, or a note (numbered `note`) to answer. */
+export type ToolModuleBackground =
+  | { readonly background: "progress"; readonly id: number; readonly text: string }
+  | { readonly background: "note"; readonly id: number; readonly note: number; readonly text: string; readonly quiet: boolean };
 
 /**
  * One `console` call of the module's code, as the thread posts it: its method, its arguments as
@@ -135,6 +165,9 @@ type ReplyBody =
   | { readonly as: "issues"; readonly issues: readonly CrossedIssue[] }
   | { readonly as: "nonstandard"; readonly message: string }
   | { readonly as: "result"; readonly value: unknown }
+  | { readonly as: "end"; readonly reply: string; readonly note: string }
+  | { readonly as: "yielded"; readonly value: unknown }
+  | { readonly as: "ended" }
   | { readonly as: "pending" }
   | {
       readonly as: "thrown";
@@ -155,7 +188,14 @@ export interface ListedTool {
   readonly hasParametersValidator: boolean;
   readonly hasOutputValidator: boolean;
   readonly hasIsConcurrencySafe: boolean;
+  /** Its `background:` option without its hook, or `null` when it declares none. */
+  readonly background: ListedBackground | null;
+  /** Whether its `background:` option has an `onYield` hook, which runs on the thread. */
+  readonly hasOnYield: boolean;
 }
+
+/** A tool's checked `background:` option as its thread lists it: its numbers and label. */
+export type ListedBackground = Omit<ToolBackground, "onYield">;
 
 /** A module's named exports as its thread lists them, each list in export-name order. */
 export interface ToolModuleListing {
@@ -169,7 +209,7 @@ export interface ToolModuleListing {
 /** The keys a plain-object tool may hold: the fields of `tool()`'s options. */
 const OPTION_KEYS: readonly string[] = [
   "name", "description", "parameters", "parametersJsonSchema", "output", "outputJsonSchema",
-  "execute", "isConcurrencySafe", "resumable", "gateTarget", "refuseUngated",
+  "execute", "isConcurrencySafe", "resumable", "gateTarget", "refuseUngated", "background",
 ] satisfies (keyof ToolOptions)[];
 
 /** The options only a host tool may set: a run's stand-in for a module's tool carries neither. */
@@ -296,6 +336,8 @@ export function listToolModule(
     else if (outcome instanceof FunctionTool) tools.set(name, outcome);
     else refused.push({ name, message: outcome.refused });
   }
+  // The hook can't cross; the host asks the thread for its answer.
+  const unhooked = ({ onYield: _, ...rest }: ToolBackground): ListedBackground => rest;
   const listed = [...tools.values()].map((each) => ({
     name: each.name,
     description: each.description,
@@ -305,6 +347,8 @@ export function listToolModule(
     hasParametersValidator: each.parametersValidator !== null,
     hasOutputValidator: each.outputValidator !== null,
     hasIsConcurrencySafe: each.isConcurrencySafe !== null,
+    background: each.background === null ? null : unhooked(each.background),
+    hasOnYield: each.background?.onYield != null,
   }));
   return { listing: { tools: listed, refused, others }, tools };
 }
@@ -426,24 +470,13 @@ async function outputReply(
 }
 
 /**
- * Return the reply to a call of `tool` with `args`: its result taken in, as a yian value, or why
- * it was refused; that it returned a pending marker; or what `execute` threw.
+ * Return the reply to a call of `tool` with `args` and its context `ctx`: its result taken in, as a
+ * yian value, or why it was refused; that it returned a pending marker; a `backgroundEnd()`'s
+ * texts; or what `execute` threw. `defaults` are the call's `current()`.
  *
  * @param head The export, as messages name it.
  */
-async function callReply(
-  head: string,
-  tool: FunctionTool,
-  args: unknown,
-  call: ToolModuleCall & { readonly defaults: Defaults },
-  signal: AbortSignal,
-  interrupted: AbortSignal,
-  steered: AbortSignal,
-): Promise<ReplyBody> {
-  const { callId, attempt, runId, node } = call;
-  // The host's app object can't cross a thread.
-  const fields = { callId, attempt, toolName: call.tool, runId, node, context: undefined };
-  const ctx = new ToolContext({ ...fields, signal, interrupted, steered });
+async function callReply(head: string, tool: FunctionTool, args: unknown, ctx: ToolContext, defaults: Defaults): Promise<ReplyBody> {
   let result: unknown;
   try {
     result = await tool.execute(args as Record<string, unknown>, ctx);
@@ -451,9 +484,17 @@ async function callReply(
     return thrownReply(error);
   }
   // Another call may have installed its values while this one ran.
-  install(call.defaults);
+  install(defaults);
   if (isPending(result)) return { as: "pending" };
+  if (isBackgroundEnd(result)) return { as: "end", reply: result.reply, note: result.note };
   return takenIn(result === undefined ? null : result, `${head} result`);
+}
+
+/** Return the reason a stop the host made `crossed` aborts a call's signal with: yian's own for a background call's end, else none. */
+function reasonOf(crossed: CrossedReason | undefined): Error | undefined {
+  if (crossed == null) return undefined;
+  if (crossed.name === "cancelled") return new BackgroundCancelled(crossed.why);
+  return crossed.name === "timed_out" ? new BackgroundTimedOut(crossed.seconds) : new BackgroundDetached();
 }
 
 /** Return the reply holding `value` taken in as a yian value, or why intake refused it, naming it as `where`. */
@@ -509,8 +550,14 @@ export function serveToolModule(port: MessagePort, data: ToolModuleData): void {
   let first: number | null = null;
   /** The tools of the first listing, by export name, which calls run. */
   let tools: ReadonlyMap<string, FunctionTool> | null = null;
-  /** Each open call's stop, interrupt and steer, which the host aborts by message, by request id. */
-  const calls = new Map<number, Readonly<Record<"stop" | "interrupted" | "steered", AbortController>>>();
+  /**
+   * Each open call's stop, interrupt, steer and move, which the host aborts by message, and its
+   * tool, arguments and context once it runs, which its `onYield` is asked with; by request id.
+   */
+  const calls = new Map<number, OpenCall>();
+  /** Each note a call sent that the host hasn't answered yet, by its number. */
+  const notes = new Map<number, (answer: { sent: boolean; reason?: string }) => void>();
+  let lastNote = 0;
   /** Each validator's output a check kept for its calls, by the check's request id, until the host releases it. */
   const kept = new Map<number, unknown>();
   // Building or posting a reply can throw (a getter on a thrown error, a value the clone
@@ -525,28 +572,45 @@ export function serveToolModule(port: MessagePort, data: ToolModuleData): void {
   // The listener keeps the port referenced for the thread's life, unlike a CODE thread's.
   port.on("message", (request: ToolModuleRequest) => {
     if (request.kind === "abort") {
-      calls.get(request.id)?.stop.abort();
+      calls.get(request.id)?.stop.abort(reasonOf(request.reason));
       return;
     }
-    if (request.kind === "interrupt") {
-      calls.get(request.id)?.interrupted.abort();
-      return;
-    }
-    if (request.kind === "steer") {
-      calls.get(request.id)?.steered.abort();
+    if (request.kind === "interrupt" || request.kind === "steer" || request.kind === "moved") {
+      calls.get(request.id)?.[SIGNALS[request.kind]].abort();
       return;
     }
     if (request.kind === "release") {
       kept.delete(request.id);
       return;
     }
+    if (request.kind === "noted") {
+      const { id, kind: _, ...answer } = request;
+      notes.get(id)?.(answer);
+      notes.delete(id);
+      return;
+    }
+    if (request.kind === "yield") {
+      const started = calls.get(request.call)?.started.promise ?? Promise.resolve(null);
+      // Answered once the call runs: its hook gets its arguments and context.
+      void serving.run(request.call, async () => {
+        const running = await started;
+        const onYield = running?.tool.background?.onYield ?? null;
+        if (running === null || onYield === null || !calls.has(request.call)) return reply(request.id, () => ({ as: "ended" }));
+        try {
+          const value: unknown = await onYield(running.args as Record<string, unknown>, running.ctx);
+          reply(request.id, () => ({ as: "yielded", value }));
+        } catch (error) {
+          reply(request.id, () => thrownReply(error));
+        }
+      });
+      return;
+    }
     const { id, defaults } = request;
     first ??= id;
-    // Made now, so a stop, an interrupt or a steer that arrives before the import ends still reaches the call.
-    const open =
-      request.kind === "call"
-        ? { stop: new AbortController(), interrupted: new AbortController(), steered: new AbortController() }
-        : null;
+    // Made now, so a stop, an interrupt, a steer or a move that arrives before the import ends still reaches the call.
+    const controllers = () => ({ stop: new AbortController(), interrupted: new AbortController(), steered: new AbortController(), moved: new AbortController() });
+    const open: OpenCall | null = request.kind === "call" ? { ...controllers(), started: Promise.withResolvers() } : null;
+    if (open !== null && request.kind === "call" && request.background?.moved === true) open.moved.abort();
     if (open !== null) calls.set(id, open);
     install(defaults);
     // Started outside every request's store, so no request takes what the import prints.
@@ -583,8 +647,14 @@ export function serveToolModule(port: MessagePort, data: ToolModuleData): void {
               if (read.as !== "value") return read;
               args = read.value;
             }
-            const { stop, interrupted, steered } = open!;
-            return await callReply(head, tool, args, request, stop.signal, interrupted.signal, steered.signal);
+            const { callId, attempt, runId, node } = request;
+            const signals = { signal: open!.stop.signal, interrupted: open!.interrupted.signal, steered: open!.steered.signal };
+            const background = request.background === null ? null : backgroundContext(request.background.handle, id, open!.moved.signal);
+            // The host's app object can't cross a thread.
+            const fields = { callId, attempt, toolName: request.tool, runId, node, context: undefined, background };
+            const ctx = new ToolContext({ ...fields, ...signals });
+            open!.started.resolve({ tool, args, ctx });
+            return await callReply(head, tool, args, ctx, request.defaults);
           },
           (error: unknown): ReplyBody => ({
             as: "failed",
@@ -595,7 +665,35 @@ export function serveToolModule(port: MessagePort, data: ToolModuleData): void {
           (body) => reply(id, () => body),
           (error: unknown) => reply(id, () => thrownReply(error)),
         )
-        .finally(() => calls.delete(id)),
+        .finally(() => {
+          calls.get(id)?.started.resolve(null);
+          calls.delete(id);
+        }),
     );
   });
+  /**
+   * Return the context of call `id` in background mode under `handle`: its progress and notes go
+   * to the host, and each note resolves with the host's answer.
+   */
+  function backgroundContext(handle: string, id: number, moved: AbortSignal): BackgroundContext {
+    return {
+      handle,
+      moved,
+      progress: (text) => port.postMessage({ background: "progress", id, text: String(text) } satisfies ToolModuleBackground),
+      note: (text, options) =>
+        new Promise((answer) => {
+          const note = ++lastNote;
+          notes.set(note, answer);
+          port.postMessage({ background: "note", id, note, text: String(text), quiet: options?.quiet === true } satisfies ToolModuleBackground);
+        }),
+    };
+  }
+}
+
+/** The signal of an open call each message from the host aborts. */
+const SIGNALS = { interrupt: "interrupted", steer: "steered", moved: "moved" } as const;
+
+/** An open call on the thread: what aborts its signals, and what its `onYield` is asked with once it runs, or `null` once it ended first. */
+interface OpenCall extends Readonly<Record<"stop" | "interrupted" | "steered" | "moved", AbortController>> {
+  readonly started: PromiseWithResolvers<{ readonly tool: FunctionTool; readonly args: unknown; readonly ctx: ToolContext } | null>;
 }

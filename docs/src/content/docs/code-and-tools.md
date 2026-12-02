@@ -289,8 +289,8 @@ Ada
 
 A named export is a tool when it is a `tool()` value, or a plain object with an `execute`
 function: `tool()`'s options (`name`, `description`, `parameters`, `execute`, and optionally
-`output`, `isConcurrencySafe` and `resumable`; see [Host tools](/agents/#host-tools)). Every
-other export, and `default`, is ignored.
+`output`, `isConcurrencySafe`, `resumable` and `background`; see [Host tools](/agents/#host-tools)
+and [Background calls](/agents/#background-calls)). Every other export, and `default`, is ignored.
 
 - A tool's `name` must equal its export's name.
 - A plain object missing a field, holding a mistyped one or a key `tool()` doesn't take (such as
@@ -321,10 +321,15 @@ other export, and `default`, is ignored.
 Loading a flow and `yian check` never import a module; they check that its file exists. Each run
 start and each resume (each `advance`, for a host) imports the modules the flow's nodes reach,
 each once, on a thread of its own, and lists their tools. The threads end when the run ends,
-stops or waits.
+stops or waits, but for a thread running a call that moved to the background: it is kept, the
+run's next segment in this process uses it again, and it ends once its last such call returns, or
+when the host [detaches](/embedding/#background-calls-lifetime) the run's calls. A call stopped
+by its time limit, a cancel or the run's end has `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) to
+return; then its thread ends all the same, and it never keeps the process alive meanwhile.
 
 - A module's top-level code runs at every start and resume, so keep it cheap and free of side
-  effects.
+  effects. A kept thread is used again in its process without importing the module again, so a
+  change to the module shows only once a fresh thread starts.
 - One thread serves every call to its module, interleaved; a call that blocks the thread stalls
   only that module's calls.
 - The thread is **not a sandbox**, as CODE's worker isn't. Under a code root, what it imports
@@ -353,6 +358,12 @@ checked call may be refused or held and never run.
   [`interrupted`](/embedding/#tools-and-skills) and [`steered`](/embedding/#tools-and-skills),
   which a stop, an interrupt and a waiting steer abort on the thread.
   `ctx.context` is `undefined`: the host's app object can't reach the thread.
+- A call in background mode gets `ctx.background` (`handle`, `moved`, `progress`, `note`) on the
+  thread, and the tool's `onYield` runs there too; `ctx.backgroundCalls` is `null`. A module needs
+  no import of yian for them: a call ended in the background is aborted with yian's reason, which
+  carries `Symbol.for("yian.backgroundCancelled")`, `"yian.backgroundTimedOut"` or
+  `"yian.backgroundDetached"` as `true`, and `{ [Symbol.for("yian.backgroundEnd")]: true, reply,
+  note }` is `backgroundEnd()`.
 - What `console` prints during a call goes where the calling node's console goes: printed, or to
   a host's [`onConsole`](/embedding/#runflow-options). Lines printed at import, or after the call
   ended, go to the process's `console`.
@@ -388,3 +399,8 @@ may have run.
 The next call starts a fresh thread, which imports the module again. When that import fails or
 outlasts the timeout, or the module's tools differ from the ones the run started with, the call
 and every later one fail their nodes with `tool.module_restart`, until the run is resumed.
+
+A call in the background whose process exits, or detaches, stops with its thread. A resumable
+module tool's call [re-attaches](/embedding/#after-a-restart) at the run's next `advance`, on a
+fresh thread: work the tool keeps outside the process may run on when the call is aborted with
+`BackgroundDetached`, to be found again by `ctx.callId`.

@@ -472,7 +472,8 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 ```
 
 - `disposeBackground(log?)` detaches this process from the run's calls: each is aborted with a
-  `BackgroundDetached`, an end that comes later is dropped, and no more of its notes go. Nothing is
+  `BackgroundDetached`, an end that comes later is dropped, no more of its notes go, and the
+  [tool module](/code-and-tools/#when-a-module-runs) threads kept for them end. Nothing is
   appended, so the calls stay open, as after a crash, until the run's next `advance`
   [reconciles](#after-a-restart) them. A call a segment still running here moves afterwards is
   detached as it moves. It never throws for a log that is gone. A resumable tool that keeps its

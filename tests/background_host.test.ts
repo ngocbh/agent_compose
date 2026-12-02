@@ -1696,12 +1696,13 @@ test("a lease that can't be probed reads its owner as not alive, with one warnin
   }
 });
 
-test("disposeBackground of a log that is gone detaches its calls all the same, and of one never owned does nothing", async () => {
+test("disposeBackground of a log that is gone detaches its calls all the same, and of one never owned, or one no file can be, does nothing", async () => {
   const { log, build } = await movedCallWithNotes();
   rmSync(log);
   await disposeBackground(log);
   expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
   await disposeBackground(join(dirname(log), "never.jsonl"));
+  await disposeBackground(join(dirname(log), `${"n".repeat(300)}.jsonl`));
 });
 
 /** The background sends of the run log at `log`, as `[key, background]`. */

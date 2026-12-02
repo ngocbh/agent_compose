@@ -330,6 +330,11 @@ A case can't hold code, so its host is declared under `host`.
   waiting when the items run out fails the case. More forms of a send item:
   - `{hold_notes: true}` calls `holdNotes(log)` and keeps the hold; `{release_notes: true}`
     releases the last hold kept, so its owed notes are sent. Both are sent while the run waits.
+  - `{touch: <file name>}` (a plain name, not `.` or `..`) creates that empty file in the case's
+    folder, beside the run's log, while the run waits, as an outside event a tool module's tool
+    may wait for. When a background call of the run runs in the runner's process, the runner then
+    waits for the next note to land before it moves the run on. Each run of the case, the uncut and cut runs of a sweep and each resume included, starts
+    with the case's `touch` files deleted, so no run finds another's.
   - `{withdraw: <name>, sends: [<n>, ...]}` calls `withdraw(log, inbox, {events})` with the seqs
     of the run's sends at those places: the sends to any inbox, in log order, `0` the first (a
     place past them fails the case). So a crash sweep's resume, which moves the seqs, withdraws
