@@ -44,6 +44,7 @@ import type { ConsoleMethod } from "../events.ts";
 import { packFiles, type Thrown, thrownOf, tooDeepToCopy, unpackFiles } from "../typesys/crossing.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { fromHost, jsTypeName, rejectDeepNesting, TypeCheckError } from "../typesys/values.ts";
+import type { ToolBackground } from "./background.ts";
 import { isPending, ToolContext } from "./context.ts";
 import { type ToolErrorKind, toolErrorKinds } from "./errors.ts";
 import { FunctionTool, isFunctionTool, type StandardIssue, tool, type ToolOptions } from "./function_tools.ts";
@@ -155,7 +156,14 @@ export interface ListedTool {
   readonly hasParametersValidator: boolean;
   readonly hasOutputValidator: boolean;
   readonly hasIsConcurrencySafe: boolean;
+  /** Its `background:` option without its hook, or `null` when it declares none. */
+  readonly background: ListedBackground | null;
+  /** Whether its `background:` option has an `onYield` hook, which runs on the thread. */
+  readonly hasOnYield: boolean;
 }
+
+/** A tool's checked `background:` option as its thread lists it: its numbers and label. */
+export type ListedBackground = Omit<ToolBackground, "onYield">;
 
 /** A module's named exports as its thread lists them, each list in export-name order. */
 export interface ToolModuleListing {
@@ -169,7 +177,7 @@ export interface ToolModuleListing {
 /** The keys a plain-object tool may hold: the fields of `tool()`'s options. */
 const OPTION_KEYS: readonly string[] = [
   "name", "description", "parameters", "parametersJsonSchema", "output", "outputJsonSchema",
-  "execute", "isConcurrencySafe", "resumable", "gateTarget", "refuseUngated",
+  "execute", "isConcurrencySafe", "resumable", "gateTarget", "refuseUngated", "background",
 ] satisfies (keyof ToolOptions)[];
 
 /** The options only a host tool may set: a run's stand-in for a module's tool carries neither. */
@@ -296,6 +304,8 @@ export function listToolModule(
     else if (outcome instanceof FunctionTool) tools.set(name, outcome);
     else refused.push({ name, message: outcome.refused });
   }
+  // The hook can't cross; the host asks the thread for its answer.
+  const unhooked = ({ onYield: _, ...rest }: ToolBackground): ListedBackground => rest;
   const listed = [...tools.values()].map((each) => ({
     name: each.name,
     description: each.description,
@@ -305,6 +315,8 @@ export function listToolModule(
     hasParametersValidator: each.parametersValidator !== null,
     hasOutputValidator: each.outputValidator !== null,
     hasIsConcurrencySafe: each.isConcurrencySafe !== null,
+    background: each.background === null ? null : unhooked(each.background),
+    hasOnYield: each.background?.onYield != null,
   }));
   return { listing: { tools: listed, refused, others }, tools };
 }

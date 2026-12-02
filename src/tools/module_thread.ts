@@ -463,6 +463,8 @@ const LISTED_OPTIONS: Readonly<Record<keyof ListedTool, string>> = {
   hasOutputValidator: "output",
   resumable: "resumable",
   hasIsConcurrencySafe: "isConcurrencySafe",
+  background: "background",
+  hasOnYield: "background",
 };
 
 /**

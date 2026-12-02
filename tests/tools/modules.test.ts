@@ -37,6 +37,8 @@ function listed(name: string): ListedTool {
     hasParametersValidator: false,
     hasOutputValidator: false,
     hasIsConcurrencySafe: false,
+    background: null,
+    hasOnYield: false,
   };
 }
 

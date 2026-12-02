@@ -632,6 +632,7 @@ test.each([
   ["a tool's description changed", restarting("changed"), "export 'ok' changed its `description` since the module was first imported"],
   ["a tool's parameters changed", restarting().replace('type: "object"', 'type: "object", required: ["id"]'), "export 'exit' changed its `parameters` since the module was first imported"],
   ["a tool gained isConcurrencySafe", restarting().replace('execute: () => "ok"', 'isConcurrencySafe: () => true, execute: () => "ok"'), "export 'ok' changed its `isConcurrencySafe` since the module was first imported"],
+  ["a tool gained background", restarting().replace('execute: () => "ok"', 'background: { wait: 0 }, execute: () => "ok"'), "export 'ok' changed its `background` since the module was first imported"],
   ["a tool is new", restarting() + calling("extra", "execute: () => 1"), "export 'extra' is a new tool since the module was first imported"],
   ["a tool is gone", calling("exit", "execute: () => process.exit(2)"), "export 'ok' is no longer a tool since the module was first imported"],
 ])("a fresh thread fails the request for good, and every later one, when %s", async (_name, source, why) => {

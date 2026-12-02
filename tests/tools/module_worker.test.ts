@@ -89,6 +89,8 @@ export const place = { name: "place", description: "Place it.", parameters: chec
       hasParametersValidator: false,
       hasOutputValidator: false,
       hasIsConcurrencySafe: true,
+      background: null,
+      hasOnYield: false,
     },
     {
       name: "place",
@@ -99,9 +101,24 @@ export const place = { name: "place", description: "Place it.", parameters: chec
       hasParametersValidator: true,
       hasOutputValidator: true,
       hasIsConcurrencySafe: false,
+      background: null,
+      hasOnYield: false,
     },
   ]);
   expect([...tools.keys()]).toEqual(["lookup", "place"]);
+});
+
+test("a module tool's background is listed without its hook, with whether it has onYield", async () => {
+  const namespace = await imported(`export const build = { name: "build", description: "Build.", ${PARAMS}, execute: () => "ok",
+  background: { wait: 0, timeLimit: null, onYield: () => ({ label: "make 1" }) } };
+${plain("plain")}`);
+
+  const { listing } = listToolModule(namespace, "crm.ts");
+
+  expect(listing.tools.map((tool) => [tool.name, tool.background, tool.hasOnYield])).toEqual([
+    ["build", { wait: 0, timeLimit: null, label: null }, true],
+    ["plain", null, false],
+  ]);
 });
 
 test("a plain object's execute and isConcurrencySafe run with the module's own object as this", async () => {
