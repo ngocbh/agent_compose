@@ -1,6 +1,7 @@
 /** Flow templates on the command line: `yian run` and `yian check` refuse one, naming its holes, and `yian run` runs a filling. */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,12 +113,24 @@ describe("the fill flags", () => {
     expect(stderr).not.toContain("    at ");
   });
 
-  test("--fill-id with a --fill-file that fills nothing is a usage error at its flag, never a stack trace", async () => {
-    writeFileSync(join(tmp, "none.yaml"), "# no fills yet\n");
-    const { code, stderr } = await run("--fill-file", join(tmp, "none.yaml"), "--fill-id", "acme");
-    expect(code).toBe(2);
-    expect(stderr).toContain(`Invalid value: --fill-id names a filled flow, and --fill-file ${join(tmp, "none.yaml")} fills nothing`);
-    expect(stderr).not.toContain("    at ");
+  test.each([[[]], [["--fill-id", "acme"]], [["--fill", "who=A"]]])(
+    "a --fill-file that fills nothing (comments only) is a usage error at its flag, with %j too",
+    async (more) => {
+      writeFileSync(join(tmp, "none.yaml"), "# no fills yet\n");
+      const { code, stderr } = await run("--fill-file", join(tmp, "none.yaml"), ...more);
+      expect(code).toBe(2);
+      expect(stderr).toContain(`Invalid value for --fill-file: '${join(tmp, "none.yaml")}' fills no hole; give at least one fill`);
+      expect(stderr).not.toContain("    at ");
+    },
+  );
+
+  test("a --fill-file that is no regular file is a usage error, read without waiting on it", async () => {
+    execFileSync("mkfifo", [join(tmp, "fifo")]);
+    for (const path of [join(tmp, "fifo"), "/dev/zero"]) {
+      const { code, stderr } = await run("--fill-file", path);
+      expect(code).toBe(2);
+      expect(stderr).toContain(`Invalid value for --fill-file: '${path}' is not a regular file`);
+    }
   });
 });
 
@@ -141,14 +154,14 @@ describe("yian run with fills", () => {
     writeFileSync(join(tmp, "bad.yaml"), new Uint8Array([0xff, 0xfe, 0x00]));
     const { code, stderr } = await run("--fill-file", join(tmp, "bad.yaml"));
     expect(code).toBe(2);
-    expect(stderr).toContain(`Invalid value for --fill-file: ${join(tmp, "bad.yaml")} is not UTF-8 text`);
+    expect(stderr).toContain(`Invalid value for --fill-file: '${join(tmp, "bad.yaml")}' is not UTF-8 text`);
   });
 
   test("a --fill-file over YIAN_MAX_INCLUDE_BYTES is a usage error at its flag, never a stack trace", async () => {
     writeFileSync(join(tmp, "big.yaml"), `who: ${"x".repeat(40)}\n`);
     const { code, stderr } = await runWith({ YIAN_MAX_INCLUDE_BYTES: "16" }, "--fill-file", join(tmp, "big.yaml"));
     expect(code).toBe(2);
-    expect(stderr).toContain(`Invalid value for --fill-file: ${join(tmp, "big.yaml")} is larger than 16 bytes (YIAN_MAX_INCLUDE_BYTES)`);
+    expect(stderr).toContain(`Invalid value for --fill-file: '${join(tmp, "big.yaml")}' is larger than 16 bytes (YIAN_MAX_INCLUDE_BYTES)`);
     expect(stderr).not.toContain("    at ");
   });
 

@@ -19,12 +19,12 @@ import { LoadError } from "../compose/helpers/errors.ts";
 import { loadFlow, type LoadOptions } from "../compose/loader.ts";
 import { hostFills } from "../compose/host_layer.ts";
 import { isPlainId } from "../compose/template.ts";
-import { current, type Env } from "../defaults.ts";
+import { current, type Env, withEnv } from "../defaults.ts";
 import { Diagnostic, reprText } from "../diagnostics.ts";
 import { AuthError } from "../llm_clients/auth/index.ts";
 import { type Connection, connectionCredentials, connectionSnapshot } from "../llm_clients/connection.ts";
 import { coerceInputs } from "../nodes/binding.ts";
-import { homeDir, isSystemError, syncFolder } from "../platform.ts";
+import { homeDir, isSystemError, readRegularFile, type RegularFileHead, syncFolder } from "../platform.ts";
 import { hostInputs, libraryRunMessage, runLogPath, runStartLlm } from "../run.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import { printStyled, renderDiagnostic, writeEngineTrace } from "./render.ts";
@@ -74,44 +74,37 @@ export function checkFillId(fillId: string | undefined): void {
 
 /**
  * Return `loadFlow`'s fill options for the flags: `--fill` as text by name, `--fill-file`'s text
- * labelled with its path as given, and `--fill-id`. The file is held to `YIAN_MAX_INCLUDE_BYTES`,
- * as a file an `!include` reads: the host layer holds its text whole.
+ * labelled with its path as given, and `--fill-id`. The file is read as an `!include`'s is: a
+ * regular file, never waited on, of at most `YIAN_MAX_INCLUDE_BYTES` (read under `env`), as
+ * UTF-8 text. Like a filling, it must fill at least one hole.
  *
- * @throws {UsageError} For a `--fill-file` that can't be read, is larger than the cap, or isn't
- *   UTF-8 text, and for `--fill-id` when the fills fill nothing.
+ * @throws {UsageError} For a `--fill-file` that can't be read, isn't a regular file, is larger than
+ *   the cap, isn't UTF-8 text, or fills no hole.
  * @throws {LoadError} For a `--fill-file` that isn't one plain YAML mapping of fills.
  */
-export function fillOptions(fills: CliFills): Pick<LoadOptions, "fill" | "fillText" | "id"> {
+export async function fillOptions(fills: CliFills, env: Env): Promise<Pick<LoadOptions, "fill" | "fillText" | "id">> {
   const pairs = fills.fill ?? [];
   let fillText: { text: string; label: string } | null = null;
   const path = fills.fillFile;
   if (path !== undefined) {
-    let bytes: Uint8Array;
+    const refused = (why: string) => new UsageError(`Invalid value for --fill-file: ${reprText(path)} ${why}`);
+    const limit = withEnv(env, () => current().maxIncludeBytes);
+    let head: RegularFileHead | null;
     try {
-      bytes = readFileSync(path);
+      head = await readRegularFile(path, limit);
     } catch (error) {
       if (!isSystemError(error)) throw error;
-      throw new UsageError(`Invalid value for --fill-file: ${path} can't be read (${error.code})`);
+      throw refused(`can't be read (${error.code})`);
     }
-    // The defaults in effect are `io.env`'s: `main` runs every handler under them.
-    const limit = current().maxIncludeBytes;
-    if (bytes.length > limit) {
-      throw new UsageError(
-        `Invalid value for --fill-file: ${path} is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES)`,
-      );
-    }
+    if (head === null) throw refused("is not a regular file");
+    if (head.bytes.length > limit) throw refused(`is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES)`);
     try {
-      fillText = { text: decodeFlowText(bytes, path), label: path };
+      fillText = { text: decodeFlowText(head.bytes, path), label: path };
     } catch (error) {
       if (!(error instanceof NotUtf8Error)) throw error;
-      throw new UsageError(`Invalid value for --fill-file: ${path} is not UTF-8 text`);
+      throw refused("is not UTF-8 text");
     }
-    // Comments alone fill nothing, so `loadFlow` would refuse the id as a host's mistake.
-    if (fills.fillId !== undefined && pairs.length === 0 && hostFills({ fillText }) === null) {
-      throw new UsageError(
-        `Invalid value: --fill-id names a filled flow, and --fill-file ${path} fills nothing; give a fill`,
-      );
-    }
+    if (hostFills({ fillText }) === null) throw refused("fills no hole; give at least one fill");
   }
   return { fill: pairs.length === 0 ? null : parseFills(pairs), fillText, id: fills.fillId ?? null };
 }
@@ -182,7 +175,7 @@ export async function loadFlowAt(
   fills: CliFills = NO_FILLS,
 ): Promise<ComposedFlow> {
   const searchPaths = [dirname(realpathSync(path))];
-  return loadFlow(text, { searchPaths, sourceLabel: basename(path), env, ...fillOptions(fills) });
+  return loadFlow(text, { searchPaths, sourceLabel: basename(path), env, ...(await fillOptions(fills, env)) });
 }
 
 /**
