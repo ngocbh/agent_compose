@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -214,6 +214,22 @@ test("--fill-id names the default memory folder", async () => {
   expect(await main(["run", path, "-w", "0", "--log", join(tmp, "m.jsonl"), "--fill", "who=A", "--fill-id", "acme_cli"], io), stderr()).toBe(0);
   const location = defaultLocation(join(tmp, "home"), defaultIdentity(projectFolder(path), "acme_cli", "notes", false), "FileMemory");
   expect(existsSync(location), stderr()).toBe(true);
+});
+
+test("yian memory erase lists a --fill run among the runs that used the memory", async () => {
+  const path = join(tmp, "notes.yaml");
+  writeFileSync(
+    path,
+    "id: notes\nname: notes\ninput:\n  notes: !FileMemory\nnodes:\n  add:\n    kind: call\n    call: {notes: append}\n" +
+      '    input: {path: MEMORY.md, text: "{{line}}"}\noutput: ${add.output.path}\n',
+  );
+  mkdirSync(join(tmp, "home"));
+  const run = testIo();
+  expect(await main(["run", path, "-w", "0", "--quiet", "--fill", "line=my PIN 4321"], run.io), run.stderr()).toBe(0);
+  const location = defaultLocation(join(tmp, "home"), defaultIdentity(projectFolder(path), "notes", "notes", false), "FileMemory");
+  const erase = testIo();
+  expect(await main(["memory", "erase", "--at", location, "MEMORY.md", "--yes", "--json"], erase.io), erase.stderr()).toBe(0);
+  expect(JSON.parse(erase.stdout()).runs).toEqual([expect.objectContaining({ status: "succeeded" })]);
 });
 
 describe("yian run's chat with fills", () => {

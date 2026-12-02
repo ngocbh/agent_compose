@@ -14,6 +14,7 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -30,7 +31,8 @@ import { END_ID, START_ID } from "../../src/compile/model.ts";
 import { Failure } from "../../src/diagnostics.ts";
 import * as platform from "../../src/platform.ts";
 import { openSqlite, withWarnings } from "../../src/platform.ts";
-import { loadFlow } from "../../src/compose/loader.ts";
+import { recordedMemories } from "../../src/cli/memory_bind.ts";
+import { loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
 import { FileMemory } from "../../src/memory/file.ts";
 import {
   inspectRun,
@@ -53,7 +55,7 @@ import {
 } from "../../src/runtime/run_index.ts";
 import { WaitsState } from "../../src/runtime/waits.ts";
 import { BRANCH, CALL, ranToEnd, replayLog, UNREACHABLE, withChat, yieldIntoLog } from "../helpers/background_flows.ts";
-import { requiredEndFlow } from "../helpers/run_state_fixtures.ts";
+import { NO_ENV, requiredEndFlow } from "../helpers/run_state_fixtures.ts";
 import { DEADLINE, runStart, sleepWait, send as sendTo, takeWait as takeWaitOn, WAIT_LOGS } from "./wait_logs.ts";
 import {
   InboxClosedRecord,
@@ -165,6 +167,52 @@ async function memoryRun(runs: string, runId: string): Promise<void> {
   );
   const lessons = new FileMemory({ root: join(runs, "..", `${runId}-memory`), id: "t/lessons" });
   const result = await runFlow(flow, { lessons }, { log: runLogPath(runs, runId), runId, env: () => undefined });
+  expect(result.status).toBe("succeeded");
+}
+
+/** A memory value's form, as a START commit records one. */
+const MEMORY_FORM = {
+  memory: {
+    identity: "t/lessons",
+    type: "FileMemory",
+    settings: {},
+    version: "v",
+    recall: { text: "", cut: null, hint: null },
+    tools: [],
+  },
+};
+
+/** A flow template whose memory input `lessons` takes the text `{{word}}, {{name}}`; `cfg` is plain data. */
+const MEMO =
+  "id: memo\nname: memo\ninput:\n  lessons: !FileMemory\n  cfg: !object\nnodes:\n  add:\n    kind: call\n" +
+  '    call: {lessons: append}\n    input: {path: MEMORY.md, text: "{{word}}, {{name}}"}\noutput: ${add.output.path}\n';
+
+/**
+ * Write `MEMO` as `memo.yaml` in a fresh folder, with its fillings: `one.yaml` fills both holes,
+ * `company.yaml` fills `word`, and `person.yaml` fills `name` over it. Return the folder's real path.
+ */
+function filledFlows(): string {
+  const dir = realpathSync(mkdtempSync(join(tmp, "filled-")));
+  writeFileSync(join(dir, "memo.yaml"), MEMO);
+  writeFileSync(join(dir, "one.yaml"), "id: one\ntemplate: ./memo\nfill: {word: hi, name: Ada}\n");
+  writeFileSync(join(dir, "company.yaml"), "id: company\ntemplate: ./memo\nfill: {word: hi}\n");
+  writeFileSync(join(dir, "person.yaml"), "id: person\ntemplate: ./company\nfill: {name: Ada}\n");
+  return dir;
+}
+
+/** Load `dir`'s file `name` as `yian run` loads one, with a host's `fill` when one is given. */
+function loadAt(dir: string, name: string, fill: Record<string, string> | null = null) {
+  return loadFlow(readFileSync(join(dir, name), "utf8"), { baseDir: dir, sourceLabel: name, env: NO_ENV, fill });
+}
+
+/**
+ * Run `flow` as `runId` in `runs`, its memory `lessons` bound to a FileMemory of identity
+ * `t/lessons`, and its `cfg` given a memory value's form as plain data.
+ */
+async function filledRun(runs: string, runId: string, flow: Awaited<ReturnType<typeof loadFlow>>): Promise<void> {
+  const lessons = new FileMemory({ root: join(runs, "..", `${runId}-memory`), id: "t/lessons" });
+  const inputs = { lessons, cfg: MEMORY_FORM };
+  const result = await runFlow(flow, inputs, { log: runLogPath(runs, runId), runId, env: NO_ENV });
   expect(result.status).toBe("succeeded");
 }
 
@@ -974,6 +1022,56 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     }
     updateRunIndex(runs);
     expect(readRunIndex(runs)[0]!.memories).toEqual([{ input: "lessons", identity: "t/lessons", type: "FileMemory" }]);
+  });
+
+  test("a run of a filling, a layered filling or a host-filled flow template lists the memories its flow template declares; a replay and a rebuild agree", async () => {
+    const runs = freshRuns();
+    const dir = filledFlows();
+    await filledRun(runs, "one", await loadAt(dir, "one.yaml"));
+    await filledRun(runs, "person", await loadAt(dir, "person.yaml"));
+    await filledRun(runs, "host", await loadAt(dir, "memo.yaml", { word: "hi", name: "Ada" }));
+    await filledRun(runs, "host-company", await loadAt(dir, "company.yaml", { name: "Ada" }));
+    updateRunIndex(runs);
+    const rows = readRunIndex(runs);
+    const lessons = [{ input: "lessons", identity: "t/lessons", type: "FileMemory" }];
+    // A host-filled run is listed under the file its host layer fills.
+    expect(Object.fromEntries(rows.map((row) => [row.runId, [row.flow, row.memories]]))).toEqual({
+      one: [join(dir, "one.yaml"), lessons],
+      person: [join(dir, "person.yaml"), lessons],
+      host: [join(dir, "memo.yaml"), lessons],
+      "host-company": [join(dir, "company.yaml"), lessons],
+    });
+    // A resume loads each run's flow from its log, and reads the same memories from its start.
+    for (const { runId } of rows) {
+      const log = join(runs, runId, "log.jsonl");
+      const again = await loadFlowSource((readRunLog(log)[0]!.record as RunStartedRecord).flow!, { env: NO_ENV });
+      expect(Object.fromEntries(recordedMemories(again, log))).toEqual({ lessons: "t/lessons" });
+    }
+    rmSync(join(runs, "index.sqlite"));
+    updateRunIndex(runs);
+    expect(readRunIndex(runs)).toEqual(rows);
+  });
+
+  test("a recorded chain whose template: refs loop lists no memories, and the update ends", () => {
+    const runs = freshRuns();
+    const files = {
+      "a.yaml": { text: "id: a\ntemplate: ./b\nfill: {x: 1}\n", refs: { "template:./b": "b.yaml" } },
+      "b.yaml": { text: "id: b\ntemplate: ./a\nfill: {y: 1}\n", refs: { "template:./a": "a.yaml" } },
+    };
+    writeRun(runs, "run-1", (log) => {
+      log.append(
+        new RunStartedRecord({
+          flowFingerprint: "a".repeat(64),
+          startWiringOverride: {},
+          effectiveLlmByStaticPath: {},
+          numWorkers: 0,
+          flow: { root: "a.yaml", dir: "/flows", codeRoot: null, files },
+        }),
+      );
+      log.append(new PoolCommitRecord(START_ID, START_ID, { kind: "object", value: { lessons: MEMORY_FORM } }));
+    });
+    updateRunIndex(runs);
+    expect(readRunIndex(runs).map((row) => [row.flow, row.memories])).toEqual([["/flows/a.yaml", []]]);
   });
 
   test("an index of version 6, which has no memories column, is rebuilt with them", async () => {
