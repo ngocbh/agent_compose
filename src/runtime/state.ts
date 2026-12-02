@@ -1860,7 +1860,9 @@ function interruptNames(
   // Leaving no Stop (until now, or for a turn that is over), an interrupt naming no one would
   // change nothing.
   if ((until === "now" || startedBy !== null) && named.length === 0) return null;
-  return { named, unopened: running === null ? [] : named.filter((nodeId) => bound.includes(nodeId)) };
+  // A reader a resume queued again starts after the record, so it is named plainly, as offline.
+  const unopened = running === null ? [] : named.filter((nodeId) => bound.includes(nodeId) && state.inFlight.has(nodeId));
+  return { named, unopened };
 }
 
 /** The seq of `nodeId`'s first start, unsettled; `Infinity` when it hasn't started. */

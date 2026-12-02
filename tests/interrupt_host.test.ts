@@ -1140,6 +1140,56 @@ test("an offline interrupt of a crashed run names both its readers in flight, so
   expect(model.requests).toHaveLength(0);
 });
 
+test.each([1, 0])(
+  "a live press during a resume (%d workers) names plainly a reader still queued again; a crash at any record after it ends the same",
+  async (workers) => {
+    const flow = await loadFlow(TWO_READERS);
+    const script = () => new ScriptedModel([callReply(["slow", {}, "c1"]), callReply(["slow", {}, "c2"]), textReply("P"), textReply("Q")], CONFIG);
+    const ok = tool({ name: "slow", description: "Slow.", parameters: { type: "object", properties: {} }, resumable: true, execute: () => "ok" });
+    const drive = (log: string, model: ScriptedModel, slow: typeof ok) => ({ env, log, tools: { slow }, models: serving(model), runId: "r" });
+    const whole = freshLog();
+    await runFlow(flow, {}, { ...drive(whole, script(), ok), numWorkers: 2 });
+    const calls = kinds(whole).flatMap((kind, index) => (kind === "model_call" ? [index] : []));
+    /** Resume a run both readers crashed in, pressing Esc from p's resent call while q waits its turn; cut at `cut`. */
+    const life = async (cut: number | null) => {
+      const log = freshLog();
+      await crashAfter(calls[1]! + 1, () => runFlow(flow, {}, { ...drive(log, script(), ok), numWorkers: 2 }));
+      const after: string[] = [];
+      let pressed: Promise<unknown> | null = null;
+      const pressing = tool({
+        name: "slow",
+        description: "Slow.",
+        parameters: { type: "object", properties: {} },
+        resumable: true,
+        execute: async (_args, ctx) => {
+          if (pressed !== null) after.push(`${ctx.attempt > 1 && ctx.interrupted.aborted ? "resend" : "fresh"} ${ctx.callId}`);
+          else await (pressed = interrupt(log, "m", { env }));
+          return "ok";
+        },
+      });
+      const model = new ScriptedModel([textReply("A"), textReply("B")], CONFIG);
+      const options = { ...drive(log, model, pressing), numWorkers: workers };
+      if (cut !== null) await crashAfter(cut, () => advance(options)).catch(() => {});
+      const done = await advance(options);
+      return { log, done, after, press: await pressed, requests: model.requests.length };
+    };
+    const uncut = await life(null);
+    expect(uncut.press).toMatchObject({ nodes: ["p", "q"] });
+    expect(stopsAt(uncut.log)).toEqual([["p", "q"]]);
+    expect((readRunLog(uncut.log).find(({ record }) => record instanceof InterruptedRecord)!.record as InterruptedRecord).unopened).toEqual([]);
+    // q's call the crash cut is sent again under the interrupt, as a resumable call is, and sees it.
+    expect([uncut.done.status, uncut.done.output, uncut.after, uncut.requests]).toEqual(["succeeded", "-/-", ["resend r/q/1/0"], 0]);
+    const records = readRunLog(uncut.log).length;
+    const pressAt = readRunLog(uncut.log).findIndex(({ record }) => record instanceof InterruptedRecord);
+    for (let k = pressAt + 1; k <= records; k++) {
+      const cut = await life(k);
+      expect([cut.done.status, cut.done.output, cut.requests], `cut at ${k}`).toEqual(["succeeded", "-/-", 0]);
+      expect(cut.after.filter((each) => !each.startsWith("resend ")), `cut at ${k}`).toEqual([]);
+    }
+  },
+  120_000,
+);
+
 /** `w` pends `hold`, waiting, while `r`, beside it, calls `slow`; both read steer inbox `m`. */
 const WAIT_AND_RUN = `
 id: wait_and_run
