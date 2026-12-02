@@ -1596,7 +1596,7 @@ test("a cancelled run lists the background calls its end cancelled; a waiting ru
   expect([result.status, result.background.map((call) => [call.handle, call.outcome, call.live])]).toEqual(["cancelled", [[H, "cancelled", false]]]);
 });
 
-test("backgroundCalls lists open, owed, held and withdrawn calls, and whether each owner is alive", async () => {
+test("backgroundCalls lists open and owed calls, and whether each owner's lease is held; a held end that went is no longer listed", async () => {
   const build = slowTool({ wait: 0 });
   const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("started")], CONFIG);
   const { log } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
@@ -1606,9 +1606,10 @@ test("backgroundCalls lists open, owed, held and withdrawn calls, and whether ea
   await until(() => settled(log, H1));
   expect(backgroundCalls(log).map((call) => [call.handle, call.state, call.live])).toEqual([[H1, "owed", true], [H2, "open", true]]);
   await hold.release();
-  await until(() => backgroundCalls(log)[0]!.state === "held"); // its held end went after all
+  await until(() => inspectRun(log).background[0]!.state === "held"); // its held end went after all
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state])).toEqual([[H2, "open"]]);
   await disposeBackground(log);
-  expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["held", false], ["open", false]]);
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["held", false], ["open", false]]);
   expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // nothing left behind
 });
 
@@ -1645,4 +1646,24 @@ test("an owner keeps its lease while it owes a note: a lone call that ended unde
   await until(() => inspectRun(log).background[0]!.state === "held");
   expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["held", false]]);
   expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+});
+
+test("once the run ends, a call that still owes its note reads held, and backgroundCalls lists nothing", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("bye")], CONFIG);
+  const { log, env, drive } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const H = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  build.finish("built"); // it ends under the hold: settled held, its end owed
+  await until(() => settled(log, H));
+  expect(backgroundCalls(log).map((call) => call.state)).toEqual(["owed"]);
+  await send(log, "m", userText("last"), { env });
+  const result = await advance(drive); // the hold still stands as the run ends
+  expect([result.status, result.background]).toEqual(["succeeded", []]);
+  expect(inspectRun(log).background.map((call) => [call.state, call.delivered])).toEqual([["held", "held"]]);
+  const flow = await loadRecordedFlow(log, { env });
+  expect(inspectRun(log, { flow, env }).background.map((call) => call.state)).toEqual(["held"]);
+  expect(backgroundCalls(log)).toEqual([]); // an ended run has nothing left to mind
+  await hold.release(); // its note can never go now
+  await until(() => readdirSync(dirname(log)).every((name) => !name.includes(".bg-")));
 });

@@ -448,11 +448,13 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 - An owner sees a record that settles its call, a cancel or the run's end made by another process,
   within `YIAN_BACKGROUND_WATCH_SECONDS` (1 s): while it has open calls and isn't moving the run, it
   reads the log's new records. It reads the run's end only while no process holds the log.
-- `backgroundCalls(log)` lists the calls a host must still mind, in yield order: `state` `open`;
-  `owed` while a note of it is owed (a hold withheld it, or it ended while held); `held` once a held
-  end went after all; `withdrawn` when your `withdraw` took its end. `live` says whether its
-  owner's lease is held. It reads the log only and writes nothing. `inspectRun(log).background`
-  gives every call of the run, `settled` ones too.
+- A call's `state` is `open` until it settles; then `owed` while a note of it is owed (a hold
+  withheld it, or it ended while held); `held` once a held end went after all, or once the run
+  ended with a note still owed, which can never go now; `withdrawn` when your `withdraw` took its
+  end; else `settled`. `live` says whether its owner's lease is held.
+- `backgroundCalls(log)` lists the calls a host must still mind, in yield order: those `open`,
+  `owed` or `withdrawn`, and none once the run ended. It reads the log only and writes nothing.
+  `inspectRun(log).background` gives every call of the run.
 - A later process doesn't pick up the calls of one that exited or detached yet: they stay open, and
   their owed notes owed, until `cancelBackground` settles them.
 

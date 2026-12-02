@@ -476,8 +476,8 @@ export interface BackgroundCallInfo {
   readonly startedAt: number;
   /**
    * `open` until it settles; then `owed` while a note of it is owed (a hold withheld it, or it
-   * ended while held), `held` once a held end went after all, `withdrawn` when a host took its end,
-   * else `settled`.
+   * ended while held), `held` once a held end went after all, or once the run ended with a note of
+   * it still owed, which can never go now; `withdrawn` when a host took its end; else `settled`.
    */
   readonly state: "open" | "owed" | "held" | "withdrawn" | "settled";
   /** How it ended; `null` while open. */
@@ -491,12 +491,16 @@ export interface BackgroundCallInfo {
   readonly live: boolean;
 }
 
-/** Return `calls` as the host sees them, each `live` when its owner's lease beside the log at `key` (its real path) is held. */
-function callInfos(calls: Iterable<BackgroundCall>, key: string | null): BackgroundCallInfo[] {
+/**
+ * Return `calls`, of a run that `ended` or not, as the host sees them, each `live` when its owner's
+ * lease beside the log at `key` (its real path) is held.
+ */
+function callInfos(calls: Iterable<BackgroundCall>, key: string | null, ended: boolean): BackgroundCallInfo[] {
   return [...calls].map((call) => {
     const { handle, inbox, tool, label, node, owner, startedAt, outcome, delivered, owed } = call;
     let state: BackgroundCallInfo["state"] = call.state;
-    if (state === "settled" && owed.length > 0) state = "owed";
+    // Once the run ended, an owed note can never go: the call's end was held for good.
+    if (state === "settled" && owed.length > 0) state = ended ? "held" : "owed";
     else if (state === "settled" && (delivered === "held" || delivered === "withdrawn")) state = delivered;
     const live = key !== null && isLocked(leasePath(key, owner));
     return { handle, inbox, tool, label, node, owner, startedAt, state, outcome, delivered, live };
@@ -3479,17 +3483,16 @@ export function inspectRun(
     wakeAt: waiting ? wakeAt(waits) : null,
     unread: ended ? [] : unreadSends(waits, source.senders),
     closedInboxes: ended ? [] : closedInboxes(waits),
-    background: callInfos(source.background, realpathSync(resolve(log))),
+    background: callInfos(source.background, realpathSync(resolve(log)), ended),
   };
 }
 
 /**
  * List the background calls of the run at `log` a host must still mind, in yield order: those open,
- * those that owe a note, and those whose end a hold held or a host took (`BackgroundCallInfo.state`
- * `open`, `owed`, `held` or `withdrawn`), each `live` when a process holds its owner's lease. Reads
- * the log without its lock and writes nothing. A call still open when the records end the run
- * reads as its end cancelled it, and isn't listed; as `inspectRun` without a flow, a run whose END
- * succeeded while a node was still ready reads as ended.
+ * those that owe a note, and those whose end a host took (`BackgroundCallInfo.state` `open`, `owed`
+ * or `withdrawn`), each `live` when a process holds its owner's lease; none once the run ended.
+ * Reads the log without its lock and writes nothing. As `inspectRun` without a flow, a run whose
+ * END succeeded while a node was still ready reads as ended.
  *
  * @param options.maxLineBytes The most bytes a line may hold, as `iterRunRecords` takes it.
  * @throws Error (code `ENOENT`) when `log` doesn't exist, and `iterRunRecords`' errors.
@@ -3497,7 +3500,10 @@ export function inspectRun(
 export function backgroundCalls(log: string, options: { maxLineBytes?: number | null } = {}): readonly BackgroundCallInfo[] {
   const scan = emptyRunScan();
   for (const envelope of streamedEnvelopes(log, options.maxLineBytes ?? null)) foldRunScan(scan, envelope);
-  return callInfos(backgroundOf(scan), realpathSync(resolve(log))).filter((call) => call.state !== "settled");
+  const status = scanStatus(scan);
+  if (status === "succeeded" || status === "failed" || status === "cancelled") return [];
+  const minded = ["open", "owed", "withdrawn"];
+  return callInfos(backgroundOf(scan), realpathSync(resolve(log)), false).filter((call) => minded.includes(call.state));
 }
 
 /** The inboxes of `waits` that are closed, by name. */
@@ -5490,7 +5496,7 @@ function resultFromState(
   const unread = new Map(unreadEvents(state.waits));
   const calls = [...state.background.calls.values()];
   // The calls the run's end cancelled, which the host tells the person of.
-  const ended = { unread, background: callInfos(calls.filter((call) => call.why === "run_end"), key) };
+  const ended = { unread, background: callInfos(calls.filter((call) => call.why === "run_end"), key, true) };
   if (terminal instanceof RunSucceeded) {
     return new RunResult({ ...common, status: "succeeded", output: copyValue(terminal.output as Value), ...ended });
   }
@@ -5499,7 +5505,7 @@ function resultFromState(
   }
   if (terminal instanceof RunCancelled) return new RunResult({ ...common, status: "cancelled", ...ended });
   if (terminal === null && state.waits.waiting.size > 0) {
-    const background = callInfos(calls.filter((call) => call.state === "open"), key);
+    const background = callInfos(calls.filter((call) => call.state === "open"), key, false);
     return new RunResult({ ...common, status: "waiting", waits: waitInfos(state.waits), background });
   }
   throw new Error("engine returned without deriving a terminal run result");
