@@ -33,6 +33,6 @@ export { SourceCatalog } from "./catalog.ts";
 export type { FillPart, OccurrencePath, ScalarSource, TaggedNode, TypedInclude } from "./common.ts";
 export { FillRange, HoleError, SourceAccessError, SourceSyntaxError } from "./common.ts";
 export { SourceCursor } from "./cursor.ts";
-export type { Fill, IncludedValues, IncludeSite, NonTextKey, RepeatedKey } from "./document.ts";
-export { includeExample, includeTag, parseYamlLiteral, SourceDocument } from "./document.ts";
+export type { Fill, FillShown, IncludedValues, IncludeSite, NonTextKey, RepeatedKey } from "./document.ts";
+export { fillSite, includeExample, includeTag, parseYamlLiteral, SourceDocument } from "./document.ts";
 export { readPlainScalar } from "./literals.ts";

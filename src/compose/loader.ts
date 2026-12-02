@@ -999,6 +999,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
       includes: (_path, fail) => Promise.reject(fail("the host layer reads no file")),
       file: null,
       host: true,
+      ...(host.fillText === null ? {} : { fillText: host.fillText }),
     };
   }
   const reader: ChainReader = {

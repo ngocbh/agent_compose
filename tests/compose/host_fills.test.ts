@@ -60,7 +60,7 @@ describe("host fills", () => {
 
   test.each([
     ["fills for a flow with no open hole", { fill: { who: "A" } }, "id: f\nname: f\nnodes: {}\noutput: x\n", "greet.yaml has no open hole to fill"],
-    ["a name in both fill and fillText", { fill: { who: "A" }, fillText: { text: "who: B\n", label: "a.yaml" } }, GREET, "{{who}} is given both in fill and in fillText; give it once"],
+    ["a name in both fill and fillText", { fill: { who: "A" }, fillText: { text: "who: B\n", label: "a.yaml" } }, GREET, "{{who}} is given both in a.yaml and from code or --fill; give it once"],
     ["a fill for no hole", { fill: { wh: "A" } }, GREET, "greet.yaml has no hole {{wh}}; did you mean {{who}}?"],
     // Written quoted under `verbatim:`, so it is a name, never a merge key.
     ["a fill named <<", { fill: { "<<": "A" } }, GREET, "greet.yaml has no hole '<<'"],
@@ -88,6 +88,30 @@ describe("host fills", () => {
     const error = await loadErrorAsync(loadFlow(text, { searchPaths: [tmp], sourceLabel: "g.yaml", env: NO_ENV, fill: { who: "A" } }));
     expect(error.message).toBe("<fill> is the host layer's name; rename the file");
     expect(error.diagnostic.frames[0]!.range.startLine).toBe(7);
+  });
+});
+
+describe("fill text's frames", () => {
+  /** Each frame of `error` as its label, line and column. */
+  const at = (error: { diagnostic: { frames: readonly { label: string; range: { startLine: number; startCol: number } }[] } }) =>
+    error.diagnostic.frames.map((frame) => [frame.label, frame.range.startLine, frame.range.startCol]);
+
+  test("an error in a fillText fill shows the hole, then the fill text's own line", async () => {
+    const template = "id: t\nname: t\nenv: {{env}}\nnodes: {}\noutput: x\n";
+    const fillText = { text: "env:\n  max_tool_iterations: x\n", label: "acme.yaml" };
+    const error = await loadErrorAsync(loadFlow(template, { searchPaths: [tmp], sourceLabel: "t.yaml", env: NO_ENV, fillText, id: "acme" }));
+    expect(at(error)).toEqual([
+      ["t.yaml", 3, 6],
+      ["acme.yaml", 2, 24],
+    ]);
+  });
+
+  test.each([
+    ["a name also given from code", { fill: { who: "A" } }, "# Acme\r\nwho: B\n", "{{who}} is given both in a.yaml and from code or --fill; give it once"],
+    ["a name that is no hole", {}, "\uFEFF# Acme\nwh: B\n", "greet.yaml has no hole {{wh}}; did you mean {{who}}?"],
+  ])("fill text with %s is refused in its own lines", async (_, options, text, message) => {
+    const error = await loadErrorAsync(load({ ...options, fillText: { text, label: "a.yaml" } }));
+    expect([error.message, at(error)]).toEqual([message, [["a.yaml", 2, 1]]]);
   });
 });
 

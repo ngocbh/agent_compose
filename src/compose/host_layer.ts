@@ -31,6 +31,7 @@ export const FILL_LAYER = "<fill>";
 /** What a host fills a flow with: `loadFlow`'s `fill` as yian values, its `fillText`, and its `id`. */
 export interface HostFills {
   readonly fill: ReadonlyMap<string, Value>;
+  /** `fillText`, its BOM dropped and its line breaks LF, as the host layer holds it. */
   readonly fillText: { readonly text: string; readonly label: string } | null;
   readonly id: string | null;
 }
@@ -66,6 +67,7 @@ export function hostFills(options: {
     if (typeof text !== "string" || typeof label !== "string") {
       throw new YianTypeError("fillText must be {text, label}, each of them text");
     }
+    fillText = { text: text.replace(BOM, "").replace(/\r\n?/g, "\n"), label };
     if (Object.keys(checkFillText(fillText)).length === 0) fillText = null;
   }
   const id = options.id ?? null;
@@ -114,19 +116,21 @@ function refuseRefs(value: Value, where: string): void {
  * @throws LoadError located in the text.
  */
 function checkFillText(fillText: { readonly text: string; readonly label: string }): ValueRecord {
-  const diagnostics = new LoadDiagnostics(fillText.label, fillText.text);
-  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(fillText.text.replace(BOM, ""))) {
-    throw diagnostics.error("fillText is one YAML document, with no `%` directive and no `---` or `...` marker");
+  const { label, text } = fillText;
+  const diagnostics = new LoadDiagnostics(label, text);
+  // Named by its label, `--fill-file`'s path on the command line.
+  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(text)) {
+    throw diagnostics.error(`${label} is one YAML document, with no \`%\` directive and no \`---\` or \`...\` marker`);
   }
   // A key given twice is an error here, never last-wins: `fillText` is `--fill-file`'s text.
-  const document = parseLayer(fillText.text, fillText.label, undefined, { fills: true });
+  const document = parseLayer(text, label, undefined, { fills: true });
   if (document.includes.length > 0) {
-    const message = "fillText takes plain YAML; `!include` reads a file only in a filling file";
+    const message = `${label} is plain YAML; \`!include\` reads a file only in a filling file`;
     throw diagnostics.error(message, { range: document.includes[0]!.range });
   }
   const value = document.root._valueView();
   if (value !== null && !isRecord(value)) {
-    throw diagnostics.error("fillText is a YAML mapping of hole names to values", { range: document.root.range });
+    throw diagnostics.error(`${label} is a YAML mapping of hole names to values`, { range: document.root.range });
   }
   return value ?? {};
 }

@@ -13,7 +13,7 @@ import { type IncludeReader, readIncluded, type ReadFile } from "./helpers/inclu
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
 import { notTextError } from "./nodes/base.ts";
 import { type FlowIdentity, keyProblem, parseSourceDocument } from "./parse/file.ts";
-import { type Fill, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
+import { type Fill, fillSite, HoleError, SourceDocument, SourceSyntaxError } from "./source/index.ts";
 
 /** The diagnostic code of a load refused because the flow is a flow template: a hole is still open. */
 export const FLOW_TEMPLATE = "compose.flow_template";
@@ -58,6 +58,8 @@ export interface Layer {
   readonly file: ReadFile | null;
   /** Whether it is the host layer (`FILL_LAYER`), read by that layer's rules. */
   readonly host?: boolean;
+  /** The fill text the host layer took, on a live load: frames in its `fill:` show this text's lines. */
+  readonly fillText?: { readonly text: string; readonly label: string };
 }
 
 /** Reads the file a layer's `template:` ref names. */
@@ -88,6 +90,12 @@ const HOST_KEYS_SHOWN = "`id`, `template`, `verbatim` and `fill`";
 /** Return how messages show the hole a fill names: in braces when it reads as a hole's name, else quoted. */
 function holeShown(name: string): string {
   return /^[A-Za-z_]\w*$/.test(name) ? `{{${name}}}` : reprText(name);
+}
+
+/** Return the error `message` at fill `fill`'s name, where it was given (`fillSite`). */
+function fillError(fill: Fill, message: string): LoadError {
+  const { label, text, range } = fillSite(fill);
+  return new LoadDiagnostics(label, text).error(message, { range });
 }
 
 /** A filling's `template:` ref: as written, its path, its `@version`, and where it is. */
@@ -150,11 +158,15 @@ export function parseLayer(
  * least one entry), and no other key: a filling changes nothing beyond the holes. With `host`, it
  * is the host layer: `id` (optional), `template` (the root's name, read as written, with no
  * `@version`), and the fills of `verbatim:`, marked verbatim, then `fill:`, each map optional and
- * at least one entry between them, no name in both.
+ * at least one entry between them, no name in both. `fillText`, the text the host layer's `fill:`
+ * holds on a live load, is where frames show its fills.
  *
  * @throws LoadError at the first problem.
  */
-export function readFilling(document: SourceDocument, options: { host?: boolean } = {}): Filling {
+export function readFilling(
+  document: SourceDocument,
+  options: { host?: boolean; fillText?: { readonly text: string; readonly label: string } | undefined } = {},
+): Filling {
   const host = options.host === true;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const root = document.root;
@@ -203,10 +215,14 @@ export function readFilling(document: SourceDocument, options: { host?: boolean 
     });
   }
   const fills = host ? document.fills("verbatim", { verbatim: true }) : new Map<string, Fill>();
-  for (const [name, fill] of document.fills("fill")) {
+  const { fillText } = options;
+  // The host layer holds the fill text two spaces in, from the line after `fill:`.
+  const lines = fillText === undefined ? 0 : root.keyRangeOf("fill")!.startLine;
+  const shown = fillText === undefined ? null : { ...fillText, lines, columns: 2 };
+  for (const [name, fill] of document.fills("fill", { shown })) {
     if (fills.has(name)) {
-      const message = `${holeShown(name)} is given both in fill and in fillText; give it once`;
-      throw diagnostics.error(message, { range: fill.at });
+      const where = fillText?.label ?? "the host layer's fill:";
+      throw fillError(fill, `${holeShown(name)} is given both in ${where} and from code or --fill; give it once`);
     }
     fills.set(name, fill);
   }
@@ -277,7 +293,7 @@ export async function readChain(root: Layer, reader: ChainReader): Promise<Chain
   const fillings: ChainFilling[] = [];
   for (let layer = root; ; ) {
     const document = await parseFillingText(layer);
-    const filling = readFilling(document, { host: layer.host });
+    const filling = readFilling(document, { host: layer.host, fillText: layer.fillText });
     fillings.push({ layer, document, filling });
     const diagnostics = LoadDiagnostics.fromDocument(document);
     const shown = fillings.map((entry) => entry.layer.label).join(" -> ");
@@ -327,13 +343,12 @@ export function gatherFills(chain: Chain): Map<string, Fill> {
         // A fill's key may be any text; only a hole's name is shown in braces.
         const [close] = getCloseMatches(name, open, 1);
         const hint = close === undefined ? "" : `; did you mean {{${close}}}?`;
-        throw diagnostics.error(`${chain.base.layer.label} has no hole ${holeShown(name)}${hint}`, { range: fill.at });
+        throw fillError(fill, `${chain.base.layer.label} has no hole ${holeShown(name)}${hint}`);
       }
       const first = filled.get(name);
       if (first !== undefined) {
         const at = `${first.by.label}:${first.fill.at?.startLine ?? 1}`;
-        const message = `{{${name}}} is filled already, at ${at}; each hole is filled once`;
-        throw diagnostics.error(message, { range: fill.at });
+        throw fillError(fill, `{{${name}}} is filled already, at ${at}; each hole is filled once`);
       }
       filled.set(name, { fill, by: layer });
     }
