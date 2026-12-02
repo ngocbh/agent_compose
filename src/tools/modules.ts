@@ -15,7 +15,8 @@ import { relative } from "node:path";
 import { getCloseMatches, reprText } from "../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { isRecord } from "../typesys/values.ts";
-import { isPending } from "./context.ts";
+import type { ToolBackground, YieldInfo } from "./background.ts";
+import { isPending, type ToolContext } from "./context.ts";
 import { ToolCheckError } from "./errors.ts";
 import { FunctionTool, type StandardSchemaV1 } from "./function_tools.ts";
 import type { ToolSource } from "./gate.ts";
@@ -179,11 +180,20 @@ function bindExport(
 }
 
 /**
+ * Return the `background:` option of a module's listed tool, its hook `onYield` when the tool has
+ * one; `null` for a tool that declares none.
+ */
+export function listedBackground(listed: ListedTool, onYield: NonNullable<ToolBackground["onYield"]>): ToolBackground | null {
+  return listed.background === null ? null : { ...listed.background, onYield: listed.hasOnYield ? onYield : null };
+}
+
+/**
  * Return the engine's stand-in for a module's listed tool, named `name`, with its listed spec.
  * The registry runs its checks as a host tool's, and each of the module's functions runs on the
  * module's thread: its validator checks a call's arguments there (with the module's validator, if
  * any, and `isConcurrencySafe`), returning a handle to them that `isConcurrencySafe` reads and
  * `execute` calls the tool with; a tool with an output validator gets one that runs the module's.
+ * Its `background:` option is the listed one, its `onYield` asked on the thread (`askYield`).
  * What the module prints meanwhile goes to `host.sink`. A call that returns `pending()` pends only
  * when the run's host completes calls; else it fails with a `ToolCheckError`, naming the tool as
  * `shown`.
@@ -199,12 +209,17 @@ function standIn(
   const validator = (validate: StandardSchemaV1["~standard"]["validate"]): StandardSchemaV1 => ({
     "~standard": { version: 1, vendor: "yian", validate },
   });
+  // The agent reads the answer as it reads a host hook's. A call that ended on the thread before
+  // its hook was asked ends in its window: no answer comes.
+  const ask = (_checked: unknown, ctx: ToolContext) =>
+    thread.askYield(ctx).then((asked) => ("answer" in asked ? (asked.answer as YieldInfo) : new Promise<never>(() => {})));
   return new FunctionTool({
     name,
     description: listed.description,
     parametersJsonSchema: listed.parametersJsonSchema,
     outputJsonSchema: listed.outputJsonSchema,
     resumable: listed.resumable,
+    background: listedBackground(listed, ask),
     parametersValidator: validator((args) => thread.check(listed.name, name, args, sink)),
     isConcurrencySafe: (checked) => checked.safe === true,
     execute: async (checked, ctx) => {

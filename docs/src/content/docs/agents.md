@@ -528,8 +528,9 @@ A [library](/flows/#library-files) alias grants its defs, each shown as `<alias>
 
 ### Background calls
 
-A host tool can declare `background:` (see [Embedding yian](/embedding/#tools-and-skills)): its
-calls may then keep running in the background while the agent goes on. An agent lets its tools do
+A host tool can declare `background:` (see [Embedding yian](/embedding/#tools-and-skills)), and
+so can a [tool module](/code-and-tools/#tool-modules)'s: its calls may then keep running in the
+background while the agent goes on. An agent lets its tools do
 so with `background_tools: true`. A call's end comes back as a message, so the agent works in a
 loop that takes its steer inbox:
 

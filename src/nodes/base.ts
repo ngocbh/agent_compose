@@ -40,7 +40,7 @@ import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import type { RecordedMemoryTool } from "../typesys/memory.ts";
 import type { Scheduler } from "../platform.ts";
 import type { Skill } from "../skills/catalog.ts";
-import type { BackgroundLabels } from "../tools/background.ts";
+import type { BackgroundLabels, RecordedBackground } from "../tools/background.ts";
 import type { ListedBackgroundCall } from "../tools/context.ts";
 import { toolModuleCode } from "../tools/errors.ts";
 import type { MemoryGrant, NodeScope, ToolGrant } from "../tools/grants.ts";
@@ -832,9 +832,9 @@ export interface FlowGrants {
 
 /**
  * @internal A tool of a node's scope as a rebuilt request lists it: a recorded memory tool's spec,
- * a granted flow's, or a recorded tool module tool's.
+ * a granted flow's, or a recorded tool module tool's, with its recorded `background`.
  */
-export type LocalToolSpec = Omit<RecordedMemoryTool, "write">;
+export type LocalToolSpec = Omit<RecordedMemoryTool, "write"> & { readonly background?: RecordedBackground | null };
 
 /** @internal A run's sessions on its memories, which every node bound to a memory shares. */
 export interface NodeMemories {

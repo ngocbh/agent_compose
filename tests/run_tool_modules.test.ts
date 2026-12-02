@@ -12,7 +12,7 @@
  * requests with.
  */
 
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,15 +21,31 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { loadFlow } from "../src/compose/loader.ts";
 import { ToolResultPart } from "../src/llm/messages.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
-import { advance, agentCall, agentCalls, complete, interrupt, pendingCalls, runFlow, type RunFlowOptions, send } from "../src/run.ts";
-import { NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
+import {
+  advance,
+  agentCall,
+  agentCalls,
+  backgroundCalls,
+  complete,
+  disposeBackground,
+  interrupt,
+  pendingCalls,
+  runFlow,
+  type RunFlowOptions,
+  send,
+} from "../src/run.ts";
+import { withWarnings } from "../src/platform.ts";
+import { BackgroundAttachedRecord, NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
 import { TOOL_INTERRUPTED_OUTCOME } from "../src/nodes/agent/results.ts";
 import { pending } from "../src/tools/context.ts";
 import { FunctionTool, tool } from "../src/tools/function_tools.ts";
+import { ToolModuleThread } from "../src/tools/module_thread.ts";
 import { mcpServer } from "../src/tools/mcp.ts";
 import { FakeMemory } from "./helpers/memory_fakes.ts";
 import { expectClosed, hostEnv, killMarkers, stdioOptions } from "./helpers/mcp_helpers.ts";
-import { callReply, serving, textReply } from "./helpers/run_state_fixtures.ts";
+import { chatLoop, sendsOf, spawnChild, until } from "./helpers/background_flows.ts";
+import { backgroundModule } from "./helpers/background_module.ts";
+import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "yian-run-tool-modules-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -37,6 +53,8 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(root, "case-"));
 });
+// No test leaves a background call, or the module thread it runs on, behind.
+afterEach(() => disposeBackground());
 
 /** A module exporting a tool per name, each taking a string `id` and returning 1; `output` sets one's output schema. */
 function tools(names: string[], output = ""): string {
@@ -541,6 +559,16 @@ test("run_started records, by module key, the tools agent grants reach, and no t
   expect(Object.hasOwn(started(only), "tool_modules")).toBe(false);
 });
 
+test("run_started records a module tool's background, its numbers resolved against the settings", async () => {
+  writeFileSync(join(dir, "b.ts"), tools(["build"], "background: { wait: 0, timeLimit: null, onYield: () => ({}) }, ") + tools(["plain"]));
+  const log = join(dir, "log.jsonl");
+
+  await run(app({ b: "./b.ts" }, ["a: {kind: agent, prompt: go, tools: [b]}"]), { log, models: serving(new ScriptedModel([textReply("done")])) });
+
+  const background = { wait_s: 0, max_wait_s: 120, time_limit_s: null, label: null, on_yield: true };
+  expect(started(log)["tool_modules"]).toEqual({ "b.ts": [{ ...recorded("build"), background }, recorded("plain")] });
+});
+
 /** A module whose `lookup` takes any arguments, beside `others` as `tools` writes them. */
 const looseLookup = (others: string[]) =>
   `${tools(others)}export const lookup = { name: "lookup", description: "lookup.", parameters: { type: "object" }, execute: () => 1 };\n`;
@@ -550,6 +578,7 @@ test.each([
   ["parameters", looseLookup(["create"]), "lookup parameters differs from the recorded one"],
   ["gained tool", tools(["create", "extra", "lookup"]), "extra isn't recorded; the run started without it"],
   ["lost tool", tools(["lookup"]), "create is recorded, but this run's tool_modules lack it"],
+  ["background", tools(["create", "lookup"], "background: { wait: 1 }, "), "create background differs from the recorded one"],
 ])("a resume imports each module again and refuses a group whose tools differ from the recorded ones: %s", async (_name, source, message) => {
   writeFileSync(join(dir, "crm.ts"), tools(["create", "lookup"]));
   const agent = "a: {kind: agent, input: {go: '${h.output}'}, prompt: '${go}', tools: [crm]}";
@@ -586,4 +615,172 @@ test("the agent-call view rebuilds the request of an agent granting module tools
     model.requests.map((request) => [false, specs(request.tools)]),
   );
   expect(views[0]!.request!.tools.map(({ name }) => name)).toEqual(["find", "crm_create", "price"]);
+});
+
+/** The module threads this process started, and those still open. */
+const moduleThreadCounts = () => ToolModuleThread.counts();
+
+test("the module thread counts follow a segment's threads", async () => {
+  writeFileSync(join(dir, "crm.ts"), tools(["lookup"]));
+  const before = moduleThreadCounts();
+
+  await run(app({ crm: "./crm.ts" }, ["a: {kind: agent, prompt: go, tools: [crm]}"]), { models: serving(new ScriptedModel([textReply("done")])) });
+
+  const after = moduleThreadCounts();
+  expect([after.started - before.started, after.open - before.open]).toEqual([1, 0]);
+});
+
+/** A chat loop whose agent grants `build` from `./build.ts`, as `backgroundModule` writes it. */
+const MODULE_CHAT = chatLoop().replace("nodes:\n", "uses:\n  build: ./build.ts:build\nnodes:\n");
+
+/**
+ * Start `MODULE_CHAT` on a fresh log, its `build` ending once `flag` exists, and send `go`: the
+ * agent calls `build`, which moves at once, and answers `started`; the run waits at its next take.
+ */
+async function movedModuleCall(
+  flag: string,
+  replies = [textReply("more"), textReply("it built")],
+  how: { resumable?: boolean; checked?: boolean; onYield?: string } = {},
+) {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(flag, how));
+  const log = join(dir, "log.jsonl");
+  const env = hostEnv(dir);
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...replies]);
+  const drive = { log, env, models: serving(model) };
+  expect((await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, drive)).status).toBe("waiting");
+  await send(log, "m", userText("go"), { env });
+  expect((await advance(drive)).status).toBe("waiting");
+  return { log, env, drive, model };
+}
+
+test("a module thread with open background calls outlives its segment, is reused by the next, and closes after its last call", async () => {
+  const flag = join(dir, "done");
+  const before = moduleThreadCounts();
+  const { log, env, drive, model } = await movedModuleCall(flag);
+  const kept = moduleThreadCounts();
+  expect(kept.open - before.open).toBe(1);
+  // The yield's text is the module's hook's, asked on its thread.
+  expect(model.requests[1]!.messages.at(-1)!.parts[0]).toMatchObject({ content: expect.stringMatching(/as `build 1`[^]*\n\nbuilding$/) });
+
+  await send(log, "m", userText("more"), { env });
+  expect((await advance(drive)).status).toBe("waiting");
+  expect([moduleThreadCounts().started, moduleThreadCounts().open]).toEqual([kept.started, kept.open]);
+
+  writeFileSync(flag, "");
+  await until(() => moduleThreadCounts().open === before.open);
+  expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
+});
+
+test("a new run at a log path a run with a kept thread had starts its own thread, never the other run's", async () => {
+  const { log, env } = await movedModuleCall(join(dir, "done"), []);
+  const kept = moduleThreadCounts();
+  rmSync(log);
+  const model = new ScriptedModel([textReply("fresh")]);
+  const fresh = { log, env, models: serving(model) };
+
+  await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, fresh);
+  await send(log, "m", userText("go"), { env });
+  await advance(fresh);
+
+  // Each of the new run's two segments started a thread; the old run's stays kept for its call.
+  expect(moduleThreadCounts().started - kept.started).toBe(2);
+  expect(moduleThreadCounts().open - kept.open).toBe(0);
+  expect(model.requests).toHaveLength(1);
+});
+
+test("a kept module thread checks a call's result after the call returns, before it closes", async () => {
+  const flag = join(dir, "done");
+  const { log } = await movedModuleCall(flag, [], { checked: true });
+
+  writeFileSync(flag, "");
+
+  await until(() => sendsOf(log).some((sent) => sent.key?.endsWith(":end") === true));
+  expect(sendsOf(log).at(-1)!.background).toMatchObject({ outcome: "done", result: "built and checked" });
+});
+
+/** A module whose `build` moves at once, stops at its 1 s time limit, and ignores the stop: it never returns. */
+const STUCK = `export const build = { name: "build", description: "Build.", parameters: { type: "object", properties: {} },
+  background: { wait: 0, timeLimit: 1 }, execute: () => new Promise(() => {}) };\n`;
+
+test("a kept thread whose calls were all stopped, their tools ignoring it, closes after the grace", async () => {
+  writeFileSync(join(dir, "build.ts"), STUCK);
+  const log = join(dir, "log.jsonl");
+  const env = hostEnv(dir, { YIAN_BACKGROUND_YIELD_GRACE_SECONDS: "1" });
+  const drive = { log, env, models: serving(new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")])) };
+  const before = moduleThreadCounts().open;
+  await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, drive);
+  await send(log, "m", userText("go"), { env });
+  await advance(drive);
+  expect(moduleThreadCounts().open - before).toBe(1);
+
+  await until(() => sendsOf(log).some((sent) => sent.key?.endsWith(":end") === true));
+  expect(sendsOf(log).at(-1)!.background).toMatchObject({ outcome: "timed_out" });
+  await until(() => moduleThreadCounts().open === before);
+});
+
+test("a host whose stopped module call never returns still exits: the kept thread doesn't hold its process", async () => {
+  const child = spawnChild("yian-module-child.ts", [dir]);
+  try {
+    expect(await child.line()).toBe("ended");
+    const ended = Date.now();
+    expect(await child.exited).toBe(0);
+    // Its kept thread waits out a 10 s grace for the stuck call, unreferenced.
+    expect(Date.now() - ended).toBeLessThan(5_000);
+  } finally {
+    child.kill();
+  }
+}, 30_000);
+
+test.each([
+  ["throws", '() => { throw new RangeError("no label") }', "build 1", null, "onYield failed (no label)"],
+  ["answers what can't cross the thread", '() => ({ label: "x", text: () => 1 })', "build 1", null, "onYield failed ("],
+  ["names a label and a text", '() => ({ label: "make 7", text: "half" })', "make 7", "half", null],
+])("a module tool's onYield that %s signs and describes the move as a host tool's would", async (_name, onYield, label, text, warning) => {
+  const warned: string[] = [];
+
+  const { model } = await withWarnings((message) => void warned.push(message), () => movedModuleCall(join(dir, "done"), [], { onYield }));
+
+  const result = (model.requests[1]!.messages.at(-1)!.parts[0] as ToolResultPart).content;
+  expect(result).toStartWith(`Still running in the background as \`${label}\``);
+  expect(result.split("\n\n")[1] ?? null).toBe(text);
+  expect(warned).toEqual(warning === null ? [] : [expect.stringContaining(`tool \`build\`'s ${warning}`)]);
+});
+
+test("a run checks a module tool's label at its start, as a host tool's", async () => {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(join(dir, "done"), { label: "Ada" }));
+  const flow = await loadFlow(MODULE_CHAT, { searchPaths: [dir] });
+  const log = join(dir, "log.jsonl");
+
+  await expect(runFlow(flow, {}, { log, env: hostEnv(dir), background: { people: ["Ada"] } })).rejects.toThrow(
+    "tool `build`'s label `Ada` reads as `Ada`, one of the people",
+  );
+  expect(existsSync(log)).toBe(false);
+});
+
+test("the agent-call view rebuilds a background agent's request with yian's wait on its module tool", async () => {
+  const flag = join(dir, "done");
+  const { log } = await movedModuleCall(flag);
+  writeFileSync(flag, "");
+
+  const views = await Promise.all(agentCalls(log).map((call) => agentCall(log, call, { env: hostEnv(dir) })));
+
+  expect(views.map((view) => view.digestMismatch)).toEqual([false, false]);
+  expect(views[0]!.request!.tools[0]!.parameters).toMatchObject({ properties: { wait: { type: "number" } } });
+});
+
+test("after a restart, a resumable module tool's call re-attaches under its handle on a fresh thread, and its end note follows", async () => {
+  const flag = join(dir, "done");
+  const { log, drive } = await movedModuleCall(flag, [textReply("it built")], { resumable: true });
+  const [handle] = backgroundCalls(log).map((call) => call.handle);
+  await disposeBackground(log); // the process that ran it is gone
+  const started = moduleThreadCounts().started;
+
+  await advance(drive);
+
+  const attached = readRunLog(log).find(({ record }) => record instanceof BackgroundAttachedRecord)?.record;
+  expect(attached).toMatchObject({ handle, attempt: 2 });
+  expect(moduleThreadCounts().started).toBe(started + 1);
+  writeFileSync(flag, "");
+  await until(() => sendsOf(log).at(-1)?.key === `background:${handle}:end`);
+  expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
 });

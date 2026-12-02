@@ -89,6 +89,8 @@ export const place = { name: "place", description: "Place it.", parameters: chec
       hasParametersValidator: false,
       hasOutputValidator: false,
       hasIsConcurrencySafe: true,
+      background: null,
+      hasOnYield: false,
     },
     {
       name: "place",
@@ -99,9 +101,24 @@ export const place = { name: "place", description: "Place it.", parameters: chec
       hasParametersValidator: true,
       hasOutputValidator: true,
       hasIsConcurrencySafe: false,
+      background: null,
+      hasOnYield: false,
     },
   ]);
   expect([...tools.keys()]).toEqual(["lookup", "place"]);
+});
+
+test("a module tool's background is listed without its hook, with whether it has onYield", async () => {
+  const namespace = await imported(`export const build = { name: "build", description: "Build.", ${PARAMS}, execute: () => "ok",
+  background: { wait: 0, timeLimit: null, onYield: () => ({ label: "make 1" }) } };
+${plain("plain")}`);
+
+  const { listing } = listToolModule(namespace, "crm.ts");
+
+  expect(listing.tools.map((tool) => [tool.name, tool.background, tool.hasOnYield])).toEqual([
+    ["build", { wait: 0, timeLimit: null, label: null }, true],
+    ["plain", null, false],
+  ]);
 });
 
 test("a plain object's execute and isConcurrencySafe run with the module's own object as this", async () => {
@@ -215,7 +232,7 @@ export const seen = listToolModule(cycle, "cycle.ts").listing;
   }
 });
 
-test("the thread takes an interrupt or a stop for a call it already finished as a no-op, and serves the next call", async () => {
+test("the thread takes an interrupt, a stop or a move for a call it already finished as a no-op, answers a yield request for it as ended, and serves the next call", async () => {
   writeFileSync(join(tmp, "crm.ts"), `export const quick = { name: "quick", description: "d", ${PARAMS}, execute: (_args, ctx) => ({ interrupted: ctx.interrupted.aborted }) };\n`);
   const methods = ["log", "info", "warn", "error", "debug"] as const;
   // Serving takes over this thread's console, as it does a module's thread.
@@ -233,6 +250,7 @@ test("the thread takes an interrupt or a stop for a call it already finished as 
     attempt: 1,
     runId: "r",
     node: "a",
+    background: null,
   });
   const reply = () => new Promise<unknown>((resolve) => port2.once("message", resolve));
   try {
@@ -241,8 +259,11 @@ test("the thread takes an interrupt or a stop for a call it already finished as 
     expect(await reply()).toEqual({ id: 1, as: "result", value: { interrupted: false } });
     port2.postMessage({ kind: "interrupt", id: 1 } satisfies ToolModuleRequest);
     port2.postMessage({ kind: "abort", id: 1 } satisfies ToolModuleRequest);
-    port2.postMessage(call(2));
-    expect(await reply()).toEqual({ id: 2, as: "result", value: { interrupted: false } });
+    port2.postMessage({ kind: "moved", id: 1 } satisfies ToolModuleRequest);
+    port2.postMessage({ kind: "yield", id: 2, call: 1 } satisfies ToolModuleRequest);
+    expect(await reply()).toEqual({ id: 2, as: "ended" });
+    port2.postMessage(call(3));
+    expect(await reply()).toEqual({ id: 3, as: "result", value: { interrupted: false } });
   } finally {
     port1.close();
     port2.close();

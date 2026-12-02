@@ -272,7 +272,7 @@ export const ENTRIES = Object.freeze([
   }),
   entry("BACKGROUND_YIELD_GRACE_SECONDS", {
     default: 2,
-    description: "Longest wait in seconds for a tool's `onYield` hook when its call moves to the background",
+    description: "Longest wait in seconds for a tool's `onYield` hook when its call moves to the background, and for a stopped background call of a tool module to return before its kept thread ends",
     group: "setting",
     minimum: 0,
   }),
