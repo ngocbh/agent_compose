@@ -1,0 +1,20 @@
+# `--fill-file` fills a flow template's holes with YAML typed in: a `${...}` in it is read where it lands.
+kind: cli
+flow: |
+  id: greet
+  name: greet
+  input:
+    n: !int 1
+  nodes:
+    msg: !str "Hello {{who}}"
+  output: ${msg.output}
+files:
+  acme.yaml: |
+    who: "#${input.n}"
+args: [run, flow.yaml, -w, "0", --log, run.jsonl, --json, --fill-file, acme.yaml]
+expect:
+  exit: 0
+  json:
+    format: yian.cli.v1
+    status: succeeded
+    output: "Hello #1"

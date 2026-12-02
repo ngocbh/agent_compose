@@ -1,8 +1,8 @@
 /**
  * The start-up steps `yian run` and `yian chat` share before a run begins: reading and loading
- * the flow file (`readFlowText`, also for `--inputs`), the `--provider`/`--model` layer, the key
- * preflight (`ensureProviderKeys` over the connections `agentConnections` finds) and a fresh run's
- * log path under `defaultRunsDir`.
+ * the flow file (`readFlowText`, also for `--inputs`), with `yian run`'s fill flags; the
+ * `--provider`/`--model` layer; the key preflight (`ensureProviderKeys` over the connections
+ * `agentConnections` finds); and a fresh run's log path under `defaultRunsDir`.
  *
  * Knows about: compose, the run boundary's input and LLM-cascade helpers, connections and saved
  * logins, run ids, the platform's home and folder helpers, the CLI's rendering and key prompt.
@@ -16,30 +16,141 @@ import { knownCallTimeBaseUrls, knownCallTimeProviders } from "../compile/llm_ca
 import { copyGraph } from "../compile/model.ts";
 import type { ComposedFlow } from "../compose/build/pipeline.ts";
 import { LoadError } from "../compose/helpers/errors.ts";
-import { loadFlow } from "../compose/loader.ts";
-import type { Env } from "../defaults.ts";
-import { Diagnostic } from "../diagnostics.ts";
+import { loadFlow, type LoadOptions } from "../compose/loader.ts";
+import { hostFills } from "../compose/host_layer.ts";
+import { isPlainId, PLAIN_ID_RULE } from "../compose/template.ts";
+import { current, type Env, withEnv } from "../defaults.ts";
+import { Diagnostic, reprText } from "../diagnostics.ts";
 import { AuthError } from "../llm_clients/auth/index.ts";
 import { type Connection, connectionCredentials, connectionSnapshot } from "../llm_clients/connection.ts";
 import { coerceInputs } from "../nodes/binding.ts";
-import { homeDir, syncFolder } from "../platform.ts";
+import { homeDir, isSystemError, readRegularFile, type RegularFileHead, syncFolder } from "../platform.ts";
 import { hostInputs, libraryRunMessage, runLogPath, runStartLlm } from "../run.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import { printStyled, renderDiagnostic, writeEngineTrace } from "./render.ts";
-import { type CliIo, ensureEnvKey, MissingKeyError, type PromptContext } from "./utils.ts";
+import { type CliIo, ensureEnvKey, MissingKeyError, type PromptContext, UsageError } from "./utils.ts";
+
+/** The fill flags of `yian run`: `--fill` pairs, `--fill-file` and `--fill-id`. */
+export interface CliFills {
+  readonly fill?: readonly string[] | undefined;
+  readonly fillFile?: string | undefined;
+  readonly fillId?: string | undefined;
+}
+
+/** No fill flags. */
+export const NO_FILLS: CliFills = {};
 
 /**
- * Read the flow file at `path` and load it to run it, returning the flow; or, for a file that
- * isn't UTF-8, a flow that doesn't load or a library, write why to `io.stderr` and return its
- * `Diagnostic` (the command then exits 1). A load error is its located diagnostic; with
- * `engineTrace`, the error's stack follows it, boxed. A library is `run.setup`.
+ * Return the `k=v` pairs of the repeatable `flag` (`--input`, `--fill`) as text by name: the name
+ * stripped, the value everything after the first `=`, taken as given. A later pair wins over an
+ * earlier one of the same name; with `unique`, a name given twice is refused.
  *
+ * @throws {UsageError} For a pair without `=`, or with `unique`, a name given twice.
+ */
+export function parseKv(pairs: readonly string[], flag = "--input", { unique = false } = {}): Record<string, string> {
+  // A null prototype, so a name `__proto__` is an ordinary key.
+  const out: Record<string, string> = Object.create(null);
+  for (const pair of pairs) {
+    const at = pair.indexOf("=");
+    if (at === -1) throw new UsageError(`Invalid value: ${flag} must be k=v (got ${reprText(pair)})`);
+    const name = pair.slice(0, at).trim();
+    if (unique && Object.hasOwn(out, name)) {
+      throw new UsageError(`Invalid value: ${flag} gives ${reprText(name)} twice`);
+    }
+    out[name] = pair.slice(at + 1);
+  }
+  return out;
+}
+
+/**
+ * Refuse a `--fill` that isn't `k=v` or names a hole twice, a `--fill-id` that isn't a plain id,
+ * and a fresh run's `--fill-id` with no fill, before anything loads. A resume refuses `--fill` and
+ * `--fill-file` (`validateRunLogOptions`) and checks `--fill-id` against the log.
+ *
+ * @throws {UsageError} For any of them, naming the flag.
+ */
+export function validateFillOptions(options: CliFills & { resume?: string | undefined }): void {
+  const { fill = [], fillFile, fillId, resume } = options;
+  checkFillId(fillId);
+  if (resume !== undefined) return;
+  parseKv(fill, "--fill", { unique: true });
+  if (fillId !== undefined && fill.length === 0 && fillFile === undefined) {
+    throw new UsageError("Invalid value: --fill-id names a filled flow; give --fill or --fill-file too");
+  }
+}
+
+/**
+ * Refuse a `--fill-id` that isn't a plain id (`isPlainId`), naming the flag.
+ *
+ * @throws {UsageError} For such an id.
+ */
+export function checkFillId(fillId: string | undefined): void {
+  if (fillId !== undefined && !isPlainId(fillId)) {
+    throw new UsageError(`Invalid value for --fill-id: ${reprText(fillId)} isn't a plain id: ${PLAIN_ID_RULE}`);
+  }
+}
+
+/**
+ * Return `loadFlow`'s fill options for the flags: `--fill` as text by name, `--fill-file`'s text
+ * labelled with its path as given, and `--fill-id`. The file is read as an `!include`'s is: a
+ * regular file, never waited on, of at most `YIAN_MAX_INCLUDE_BYTES` (read under `env`), as
+ * UTF-8 text. Like a filling, it must fill at least one hole.
+ *
+ * @throws {UsageError} For a `--fill-file` that can't be read, isn't a regular file, is larger than
+ *   the cap, isn't UTF-8 text, or fills no hole.
+ * @throws {LoadError} For a `--fill-file` that isn't one plain YAML mapping of fills.
+ */
+export async function fillOptions(fills: CliFills, env: Env): Promise<Pick<LoadOptions, "fill" | "fillText" | "id">> {
+  const pairs = fills.fill ?? [];
+  let fillText: { text: string; label: string } | null = null;
+  const path = fills.fillFile;
+  if (path !== undefined) {
+    const refused = (why: string) => new UsageError(`Invalid value for --fill-file: ${reprText(path)} ${why}`);
+    const limit = withEnv(env, () => current().maxIncludeBytes);
+    let head: RegularFileHead | null;
+    try {
+      head = await readRegularFile(path, limit);
+    } catch (error) {
+      if (!isSystemError(error)) throw error;
+      throw refused(`can't be read (${error.code})`);
+    }
+    if (head === null) throw refused("is not a regular file");
+    if (head.bytes.length > limit) throw refused(`is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES)`);
+    try {
+      fillText = { text: decodeFlowText(head.bytes, path), label: path };
+    } catch (error) {
+      if (!(error instanceof NotUtf8Error)) throw error;
+      throw refused("is not UTF-8 text");
+    }
+    if (hostFills({ fillText }) === null) throw refused("fills no hole; give at least one fill");
+  }
+  const fill = pairs.length === 0 ? null : parseKv(pairs, "--fill", { unique: true });
+  return { fill, fillText, id: fills.fillId ?? null };
+}
+
+/**
+ * Return why `--fill-id` `fillId` can't resume a run whose recorded flow is `flow`, or null: the
+ * resume runs the recorded flow, so the id must be the one it recorded.
+ */
+export function resumedFillId(fillId: string | undefined, flow: ComposedFlow): string | null {
+  const id = flow.compiled.flowId;
+  if (fillId === undefined || fillId === id) return null;
+  return `--fill-id ${fillId} doesn't match this run's flow id ${id}; leave out --fill-id`;
+}
+
+/**
+ * Read the flow file at `path` and load it to run it, with the fill flags `fills`, returning the
+ * flow; or, for a file that isn't UTF-8, a flow that doesn't load or a library, write why to
+ * `io.stderr` and return its `Diagnostic` (the command then exits 1). A load error is its located
+ * diagnostic; with `engineTrace`, the error's stack follows it, boxed. A library is `run.setup`.
+ *
+ * @throws {UsageError} As `fillOptions` does.
  * @throws {Error} A system error when the file can't be read.
  */
 export async function loadFlowFile(
   path: string,
   io: CliIo,
-  { engineTrace }: { engineTrace: boolean },
+  { engineTrace, fills = NO_FILLS }: { engineTrace: boolean; fills?: CliFills },
 ): Promise<ComposedFlow | Diagnostic> {
   let text: string;
   try {
@@ -52,7 +163,7 @@ export async function loadFlowFile(
   }
   let flow: ComposedFlow;
   try {
-    flow = await loadFlowAt(path, text, io.env);
+    flow = await loadFlowAt(path, text, io.env, fills);
   } catch (error) {
     if (!(error instanceof LoadError)) throw error;
     // Where in the `.yaml` the flow broke, not the engine's internals, unless asked for.
@@ -70,13 +181,20 @@ export async function loadFlowFile(
 /**
  * Load `text`, the flow file at `path`, as `yian run` and `yian check` load it: labelled with its
  * file name, its `uses:` refs and `system.paths` resolved from the file's real folder, symlinks
- * followed, as a child flow's and `yian check --root`'s are.
+ * followed, as a child flow's and `yian check --root`'s are, and filled by `fills`.
  *
  * @throws {LoadError} For a flow that doesn't load.
+ * @throws {UsageError} As `fillOptions` does.
  * @throws {Error} A system error when `path` can't be resolved.
  */
-export async function loadFlowAt(path: string, text: string, env: Env): Promise<ComposedFlow> {
-  return loadFlow(text, { searchPaths: [dirname(realpathSync(path))], sourceLabel: basename(path), env });
+export async function loadFlowAt(
+  path: string,
+  text: string,
+  env: Env,
+  fills: CliFills = NO_FILLS,
+): Promise<ComposedFlow> {
+  const searchPaths = [dirname(realpathSync(path))];
+  return loadFlow(text, { searchPaths, sourceLabel: basename(path), env, ...(await fillOptions(fills, env)) });
 }
 
 /**

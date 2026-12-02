@@ -93,7 +93,7 @@ import {
   waitingText,
 } from "./run.ts";
 import { sanitize } from "./sanitize.ts";
-import { cliLayer, freshLog, loadFlowFile, preflightKeys } from "./startup.ts";
+import { cliLayer, freshLog, loadFlowFile, preflightKeys, resumedFillId, validateFillOptions } from "./startup.ts";
 import {
   type Draft,
   draftLabel,
@@ -127,6 +127,10 @@ export interface InboxChatOptions {
   memory?: readonly string[] | undefined;
   /** The `--embedding provider/model` a new VectorDB memory is made with. */
   embedding?: string | undefined;
+  /** The fill flags, as `yian run` takes them; a resume checks only `fillId`. */
+  fill?: readonly string[] | undefined;
+  fillFile?: string | undefined;
+  fillId?: string | undefined;
 }
 
 /**
@@ -388,12 +392,18 @@ function valueText(value: unknown, message: boolean): string {
 
 /**
  * Return the flow the run at `log` recorded, for `--resume`; or print why it can't go on and
- * return `null`: the run has ended or never started, its log can't be read, or its flow was built
- * in code or no longer loads (located, with its stack under `engineTrace`).
+ * return `null`: the run has ended or never started, its log can't be read, its flow was built
+ * in code or no longer loads (located, with its stack under `engineTrace`), or its id isn't
+ * `fillId` (`--fill-id`).
  *
  * @throws What `inspectRun` and `loadRecordedFlow` throw that isn't a load or setup error.
  */
-async function recordedFlow(log: string, engineTrace: boolean, io: CliIo): Promise<ComposedFlow | null> {
+async function recordedFlow(
+  log: string,
+  engineTrace: boolean,
+  io: CliIo,
+  fillId?: string,
+): Promise<ComposedFlow | null> {
   const failed = async (error: Error) => {
     await io.stderr.write(`chat failed: ${forTerminal(error.message, io.stderr)}\n`);
     await writeEngineTrace(error, engineTrace, io);
@@ -412,8 +422,11 @@ async function recordedFlow(log: string, engineTrace: boolean, io: CliIo): Promi
       );
     }
     const flow = await loadRecordedFlow(log, { env: io.env });
-    if (flow !== null) return flow;
-    return await failed(new YianRangeError("this run's flow was built in code; resume it with advance({log, flow})"));
+    if (flow === null) {
+      return await failed(new YianRangeError("this run's flow was built in code; resume it with advance({log, flow})"));
+    }
+    const mismatch = resumedFillId(fillId, flow);
+    return mismatch === null ? flow : await failed(new YianRangeError(mismatch));
   } catch (error) {
     if (error instanceof LoadError) {
       await renderDiagnostic(error.diagnostic, io.stderr, io.env);
@@ -553,11 +566,12 @@ export async function inboxChat(
   host: InboxChatHost = {},
 ): Promise<number> {
   validateRunLogOptions({ ...options, flow: flowPath });
+  validateFillOptions(options);
   const resumed = options.resume ?? null;
   const flow =
     resumed === null
-      ? (host.flow ?? (await loadFlowFile(flowPath!, io, { engineTrace: options.engineTrace })))
-      : await recordedFlow(resumed, options.engineTrace, io);
+      ? (host.flow ?? (await loadFlowFile(flowPath!, io, { engineTrace: options.engineTrace, fills: options })))
+      : await recordedFlow(resumed, options.engineTrace, io, options.fillId);
   if (flow === null || flow instanceof Diagnostic) return 1;
   const inbox = pickInbox(flow, options.inbox);
   const supplied = { ...mergeInputs(options.inputs, options.inputValues), ...host.inputs };
@@ -1518,14 +1532,16 @@ export async function runOrChat(
 ): Promise<number> {
   if (options.resume !== undefined) {
     if (!(await chatsOnResume(flowPath, options, io))) return run(flowPath, options, io);
-    const { inbox, numWorkers, engineTrace, resume, memory } = options;
-    return inboxChat(undefined, { inbox, inputValues: [], numWorkers, engineTrace, resume, memory }, io, deps, { by: TYPIST });
+    const { inbox, numWorkers, engineTrace, resume, memory, fillId } = options;
+    const resumeOptions = { inbox, inputValues: [], numWorkers, engineTrace, resume, memory, fillId };
+    return inboxChat(undefined, resumeOptions, io, deps, { by: TYPIST });
   }
   const flow = await chatFlow(flowPath, options, io);
   if (flow === null) return run(flowPath, options, io);
   const { inbox, inputValues, inputs, log, numWorkers, provider, model, engineTrace, memory, embedding } = options;
   const chatOptions = { inbox, inputValues, inputs, log, numWorkers, provider, model, engineTrace, memory, embedding };
-  return inboxChat(flowPath!, chatOptions, io, deps, { flow, by: TYPIST });
+  const { fill, fillFile, fillId } = options;
+  return inboxChat(flowPath!, { ...chatOptions, fill, fillFile, fillId }, io, deps, { flow, by: TYPIST });
 }
 
 /** Who types `yian run`'s chat lines: Esc takes back only their sends, never a tool's note. */
@@ -1538,8 +1554,9 @@ const TYPIST: Author = Object.freeze({ kind: "user", name: CHAT_PERSON });
  */
 async function chatsOnResume(flowPath: string | undefined, options: RunOrChatOptions, io: CliIo): Promise<boolean> {
   if (flowPath !== undefined || options.json || !atTerminal(io)) return false;
-  const fresh = [options.inputs, options.log, options.provider, options.model, options.embedding];
-  if (fresh.some((value) => value !== undefined) || options.inputValues.length > 0) return false;
+  const fresh = [options.inputs, options.log, options.provider, options.model, options.embedding, options.fillFile];
+  const lists = [options.inputValues, options.fill ?? []];
+  if (fresh.some((value) => value !== undefined) || lists.some((list) => list.length > 0)) return false;
   let flow: ComposedFlow | null;
   try {
     const { status } = inspectRun(options.resume!);
@@ -1567,7 +1584,7 @@ async function chatFlow(
   const silent: CliIo = { ...io, stderr: { write: async () => {} } };
   let flow: ComposedFlow | Diagnostic;
   try {
-    flow = await loadFlowFile(flowPath, silent, { engineTrace: false });
+    flow = await loadFlowFile(flowPath, silent, { engineTrace: false, fills: options });
   } catch {
     return null;
   }
