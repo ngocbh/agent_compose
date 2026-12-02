@@ -183,7 +183,7 @@ export class ToolModuleThread {
   }
 
   /** How many calls in background mode that started to move (`ctx.background.moved`) are open. */
-  get backgroundCalls(): number {
+  get movedCalls(): number {
     return [...this.#open.values()].filter((request) => request.background?.moved.aborted === true).length;
   }
 

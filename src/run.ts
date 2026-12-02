@@ -777,11 +777,12 @@ async function reconcileCalls(
 /**
  * Return how the open background call `call` of the run in `state`, which no live owner runs, is
  * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it
- * (`backgroundGrants`), is resumable and declares `background:`, its recorded arguments (yian's `wait` left out) pass the
- * tool's checks, and the host's gate, asked again (`attempt` one more, no scopes), lets it run; the
- * call then runs again under its handle with `moved` aborted, timed from its first start. A gate
- * that refuses it, or arguments that fail, refuse it; a gate that holds it, or a tool that can't
- * resume, leave it lost. A gate that throws or gives no decision refuses it, with a warning.
+ * (`backgroundGrants`), is resumable and declares `background:`, its recorded arguments (yian's
+ * `wait` left out) pass the tool's checks, and the host's gate, asked again (`attempt` one more, no
+ * scopes), lets it run; the call then runs again under its handle with `moved` aborted, timed from
+ * its first start. A gate that refuses it, or arguments that fail, refuse it; a gate that holds it,
+ * or a tool that can't resume, leave it lost. A gate that throws or gives no decision refuses it,
+ * with a warning.
  */
 async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, runTools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
   const lost = { lost: true, held: false } as const;
@@ -4514,11 +4515,13 @@ function recordedGrants(
       throw error;
     }
     const specOf = (tool: GrantedTool) => {
-      const local = tool.scope < scopes.length - 1;
-      if (!local && !Object.hasOwn(state.recordedTools, tool.key)) return null;
-      const specs = !local ? [] : tool.group === null ? own.tools : own.groups.get(tool.group)!;
-      const found = local ? specs.find((spec) => spec.name === tool.tool)! : state.recordedTools[tool.key]!;
-      const { name, description, parameters, background = null } = found;
+      let spec: LocalToolSpec;
+      if (tool.scope < scopes.length - 1) {
+        const specs = tool.group === null ? own.tools : own.groups.get(tool.group)!;
+        spec = specs.find((each) => each.name === tool.tool)!;
+      } else if (Object.hasOwn(state.recordedTools, tool.key)) spec = state.recordedTools[tool.key]!;
+      else return null;
+      const { name, description, parameters, background = null } = spec;
       const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
       return new ToolSpec({ name, description, parameters: shown });
     };
@@ -5905,7 +5908,7 @@ async function openRunModules(
 async function closeRunModules(modules: readonly StartedToolModule[], log: string | null = null): Promise<void> {
   const closing: StartedToolModule[] = [];
   for (const module of modules) {
-    if (log === null || module.thread.backgroundCalls === 0) {
+    if (log === null || module.thread.movedCalls === 0) {
       closing.push(module);
       continue;
     }
