@@ -216,6 +216,8 @@ export interface ChildStatus {
    * cancelled. Absent for none.
    */
   readonly background?: number;
+  /** Once its run has ended, the labels of the background calls that end cancelled, in yield order; absent for none. */
+  readonly cancelled?: readonly string[];
   /** The questions a waiting child asks, each answered by its call id. */
   readonly asks?: readonly { readonly call: string; readonly question: string }[];
   /**
@@ -830,7 +832,7 @@ interface Wait {
  * The event `status` is for the owner's model, or `null` when it says nothing to act on (a run
  * `running`, or waiting only for a timer with nothing said). The line names the run, then what
  * it now does (asks, with each question's call id, or holds calls for approval; waits for a
- * message on an inbox; runs background calls; succeeded, failed or was cancelled, and how many
+ * message on an inbox; runs background calls; succeeded, failed or was cancelled, and which
  * background calls its end cancelled), then what it heard from others
  * (`heard`), what it said and what the host noted about its memories; child text is JSON-quoted,
  * so the line stays one line, and the line is cut at `EVENT_BODY_CHARS` with a note.
@@ -855,8 +857,13 @@ export function childEvent(status: ChildStatus, heard: readonly HeardSend[] = []
         : ` (${failure.code}${failure.node === null ? "" : ` at ${failure.node}`}): ${quote(failure.message)}`,
     ]);
   }
-  if (ENDED.has(status.status) && status.background !== undefined) {
-    clauses.push(["its end cancelled", ` ${backgroundCount(status.background)}`]);
+  const cancelled = status.cancelled ?? [];
+  if (ENDED.has(status.status) && cancelled.length > 0) {
+    // Past the limit, the rest are counted.
+    const named = cancelled.slice(0, LIST_ITEMS).map(quote);
+    const more = cancelled.length - named.length;
+    const last = more > 0 ? `${more} more` : named.pop()!;
+    clauses.push(["its end cancelled", ` ${named.length > 0 ? `${named.join(", ")} and ${last}` : last}`]);
   }
   if (status.status === "waiting") {
     const asks = status.asks ?? [];
@@ -910,12 +917,12 @@ function shownValue(value: unknown): unknown {
 }
 
 /**
- * @internal `status` as the model reads it: its text fields cut, its asks, held calls and waits
- * listed up to `LIST_ITEMS` each (`not_shown` says how many more), its background calls counted in
+ * @internal `status` as the model reads it: its text fields cut, its asks, held calls, waits and
+ * cancelled calls listed up to `LIST_ITEMS` each (`not_shown` says how many more), its background calls counted in
  * words (running, or cancelled by its end), without the seq it doesn't need.
  */
 export function shownStatus(status: ChildStatus): Record<string, unknown> {
-  const { seq: _, output, failure, asks, held, replies, note, waits, background, ...rest } = status;
+  const { seq: _, output, failure, asks, held, replies, note, waits, background, cancelled, ...rest } = status;
   const shown: Record<string, unknown> = { ...rest };
   const more: string[] = [];
   if (background !== undefined) {
@@ -925,6 +932,10 @@ export function shownStatus(status: ChildStatus): Record<string, unknown> {
   if (waits !== undefined) {
     shown["waits"] = waits.slice(0, LIST_ITEMS);
     if (waits.length > LIST_ITEMS) more.push(`${waits.length - LIST_ITEMS} more waits`);
+  }
+  if (cancelled !== undefined) {
+    shown["cancelled"] = cancelled.slice(0, LIST_ITEMS);
+    if (cancelled.length > LIST_ITEMS) more.push(`${cancelled.length - LIST_ITEMS} more cancelled calls`);
   }
   if (output !== undefined) shown["output"] = shownValue(output);
   if (failure !== undefined) shown["failure"] = { ...failure, message: cutStatusText(failure.message) };
@@ -1930,8 +1941,10 @@ export class ChildFlows {
   /** The status `result` leaves `child` in. */
   #settledStatus(child: Child, result: RunResult): Unnumbered {
     // A waiting run lists its open background calls; an ended one, those its end cancelled.
-    const background = result.background.length;
-    const base = { run: child.id, log: child.log, at: this.#scan(child), ...(background > 0 ? { background } : {}) };
+    const listed = result.background;
+    const counted = listed.length === 0 ? {} : { background: listed.length };
+    const named = listed.length === 0 || result.status === "waiting" ? {} : { cancelled: listed.map((call) => call.label) };
+    const base = { run: child.id, log: child.log, at: this.#scan(child), ...counted, ...named };
     if (result.status === "succeeded") return { ...base, status: "succeeded", output: result.output };
     if (result.status === "failed") {
       const failure = result.failure!;

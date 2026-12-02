@@ -4126,8 +4126,9 @@ describe("background calls", () => {
       const { children, owner, build, status } = await movedCall();
       await owner.stop("r1");
       const stopped = await settled(children, "r1", status.seq);
-      expect(stopped).toMatchObject({ status: "cancelled", background: 1 });
+      expect(stopped).toMatchObject({ status: "cancelled", background: 1, cancelled: ["build 1"] });
       expect(shownStatus(stopped)["background"]).toBe("its end cancelled 1 background call");
+      expect(childEvent(stopped)!.text).toBe('run r1 was cancelled; its end cancelled "build 1"; said "started"');
       const reason = await abortedWith(build);
       expect([isBackgroundCancelled(reason), (reason as { why?: unknown }).why]).toEqual([true, "run_end"]);
     },
@@ -4135,22 +4136,27 @@ describe("background calls", () => {
   );
 
   test(
-    "a child whose run ends while its calls run says how many its end cancelled, in its status and its report",
+    "a child whose run ends while its calls run counts the calls its end cancelled, and its report names them",
     async () => {
       const log = await boss();
-      // One turn, then the run ends with the call still running.
+      // One turn, then the run ends with the calls still running.
       const text = BUILDS.replace("times: 4", "times: 1");
       const { build, status } = await movedCall({ log, text, builds: 2 });
-      expect(status).toMatchObject({ status: "succeeded", output: "started", background: 2 });
-      expect(shownStatus(status)["background"]).toBe("its end cancelled 2 background calls");
+      expect(status).toMatchObject({ status: "succeeded", output: "started", background: 2, cancelled: ["build 1", "build 2"] });
+      expect(shownStatus(status)).toMatchObject({ background: "its end cancelled 2 background calls", cancelled: ["build 1", "build 2"] });
       expect(isBackgroundCancelled(await abortedWith(build))).toBe(true);
       await until(() => reports(log).length > 0);
       expect(reports(log).map((each) => each.text)).toEqual([
-        'run r1 succeeded with output "started"; its end cancelled 2 background calls; said "started"',
+        'run r1 succeeded with output "started"; its end cancelled "build 1" and "build 2"; said "started"',
       ]);
-      expect(childEvent({ run: "r2", status: "failed", note: "boom", background: 1, log: "x", seq: 1 })!.text).toBe(
-        'run r2 failed: "boom"; its end cancelled 1 background call',
-      );
+      // Past the list's limit, the rest are counted; the status's list is cut too.
+      const labels = Array.from({ length: 23 }, (_, at) => `build ${at + 1}`);
+      const ended: ChildStatus = { run: "r2", status: "failed", note: "boom", background: 23, cancelled: labels, log: "x", seq: 1 };
+      const listed = labels.slice(0, 20).map((label) => `"${label}"`);
+      expect(childEvent(ended)!.text).toBe(`run r2 failed: "boom"; its end cancelled ${listed.join(", ")} and 3 more`);
+      expect(shownStatus(ended)).toMatchObject({ cancelled: labels.slice(0, 20), not_shown: "3 more cancelled calls; the run's log has all" });
+      const three = { ...ended, background: 3, cancelled: labels.slice(0, 3) };
+      expect(childEvent(three)!.text).toBe('run r2 failed: "boom"; its end cancelled "build 1", "build 2" and "build 3"');
     },
     TIMEOUT,
   );
