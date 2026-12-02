@@ -818,3 +818,19 @@ test("the watch arms no timer once the owner's last call settles, or once it det
   expect(timers.pending()).toBe(0);
   await background.detach(null);
 });
+
+test("a look an abort listener starts within a look does nothing, so each record is taken in once", async () => {
+  const timers = virtualScheduler(0);
+  const { log, owner, background, seen } = watchingOwner("reenter.jsonl", { timers });
+  const moved = owner.moving();
+  // A tool whose abort listener reports progress, which looks at the log.
+  owner.adopt({ ...buildCall(new Promise(() => {})), handle: "r/chat/1/1", abort: () => owner.look() });
+  moved();
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  appendFileSync(log, recordLine(1, yieldOf("r/chat/1/1")));
+  appendFileSync(log, recordLine(2, cancelOf("r/chat/1/1")));
+  appendFileSync(log, recordLine(3, cancelOf(H)));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord", "BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
+  await background.detach(null);
+});

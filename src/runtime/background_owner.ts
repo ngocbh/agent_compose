@@ -318,6 +318,8 @@ export class LogOwner {
   #read = unread();
   /** Whether the watch warned that it can't read the log. */
   #watchWarned = false;
+  /** Whether a look is reading the log now: a look a call's abort starts within it does nothing. */
+  #looking = false;
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -672,10 +674,12 @@ export class LogOwner {
    * look, up to its last complete line (a torn tail is read again next time), and take in each as
    * `sawRecord` does; once they end the run and no process holds the log, so no node it just made
    * ready is missed, stop the calls the run's end cancelled. Never throws: a log the writer cut back
-   * is read again from its start, and any other failure is warned of once.
+   * is read again from its start, and any other failure is warned of once. A look started within a
+   * look, as a cancelled call's abort listener reports progress, does nothing.
    */
   look(): void {
-    if (this.#watch === null) return;
+    if (this.#watch === null || this.#looking) return;
+    this.#looking = true;
     const read = this.#read;
     try {
       if (statSync(this.key).size !== read.end) {
@@ -694,6 +698,8 @@ export class LogOwner {
         this.#watchWarned = true;
         this.#warn(`background calls can't watch run log ${this.#segment.log}`, error);
       }
+    } finally {
+      this.#looking = false;
     }
   }
 
