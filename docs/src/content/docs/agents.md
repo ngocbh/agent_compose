@@ -633,10 +633,11 @@ background**:
   for the next one, as `yian chat`'s `noted` does (see
   [Steering and interrupts](#steering-and-interrupts)); otherwise a quiet note left unread starts a
   turn, or, skipped and not kept, never reaches the agent.
-- When the run refuses an end note, as it does once the steer inbox is closed, the call settles
-  `refused`: a `background_settled` record keeps its result, and `onNote` hears of it. Any reason
-  but a closed inbox is warned of too. (A note refused because the run ended, or the call settled
-  some other way, is dropped.)
+- When the run refuses an end note because the steer inbox is closed, or a host's send took its
+  key, the call settles `refused`: a `background_settled` record keeps its result, and `onNote`
+  hears of it. A taken key is warned of too. (A note refused because the run ended, or the call
+  settled some other way, is dropped; an end refused for any other reason is warned of, and the call
+  stays open until a reconcile takes it up.)
 - A call runs at most its **time limit** from its start: its tool's `timeLimit`, else
   `YIAN_BACKGROUND_TIME_LIMIT_SECONDS` (30 minutes); `timeLimit: null`, or a setting of -1, sets
   none. Past it, yian stops the call and sends its end note at once, `… ended after 1800 s:
@@ -657,10 +658,10 @@ background**:
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
   `Inbox(str)`) runs its calls to their end, with one warning.
 - A call still running when its process exits, or that its host
-  [detaches](/embedding/#background-calls-lifetime), stops there. The run's next `advance`, in any
-  process, [reconciles](/embedding/#after-a-restart) it first: the agent gets a quiet lost note,
-  ``build 1 (handle `…`) was cut off when its process ended: outcome unknown; check before
-  retrying.``, which settles the call `lost`. So does a call whose end note couldn't be sent at
+  [detaches](/embedding/#background-calls-lifetime), stops there. Once its owner's lease is free,
+  the run's next `advance` [reconciles](/embedding/#after-a-restart) it first: the agent gets a
+  quiet lost note, ``build 1 (handle `…`) is run by no process any more: outcome unknown; check
+  before retrying.``, which settles the call `lost`. So does a call whose end note couldn't be sent at
   all (a disk error, say). A resumable tool's call is settled lost too. The notes a dead process's
   [hold](/embedding/#hold-background-notes) withheld go again then.
 

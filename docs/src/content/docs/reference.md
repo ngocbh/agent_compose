@@ -313,7 +313,8 @@ its release sends it again, keyed `background:<handle>:end:again:<seq>` and hold
 {handle, again: seq}`, where `seq` is that of the withdrawn send or of the `held` settle. A
 withdraw by any other `by` that takes the send of a call's end leaves it `delivered: withdrawn`.
 A `held` settle is refused `inbox_closed` once the steer inbox is closed. A `refused` settle of a
-settled call's own outcome drops what it owes, whose notes can never go.
+settled call's own outcome drops what it owes, whose notes can never go; a held end reads
+`delivered: refused`, and an end that reached the agent keeps `delivered: note`.
 
 After a restart, a call no live process runs gets a quiet lost note, keyed
 `background:<handle>:lost` and holding `background: {handle, lost: true}`, which settles it
