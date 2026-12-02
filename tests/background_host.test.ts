@@ -1555,6 +1555,7 @@ test("an owner learns of a cancel made by another process and aborts its call", 
     await cancelBackground(log, "m", { env: hostEnv(dirname(log)) });
     expect(await child.line()).toBe("aborted: BackgroundCancelled host");
     expect(await child.exited).toBe(0);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // it let its lease go
   } finally {
     child.kill();
   }
@@ -1572,6 +1573,7 @@ test("an owner learns that another process ended the run, once the log is at res
     expect((await advance({ log, env, tools: { build: slowTool({ wait: 0 }).tool }, models })).status).toBe("succeeded");
     expect(await child.line()).toBe("aborted: BackgroundCancelled run_end");
     expect(await child.exited).toBe(0);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
   } finally {
     child.kill();
   }

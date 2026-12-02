@@ -40,7 +40,8 @@ const build = tool({
       ctx.signal.addEventListener("abort", () => {
         const reason = ctx.signal.reason as { name: string; why?: string };
         clearInterval(alive);
-        process.stdout.write(`aborted: ${reason.name} ${reason.why ?? ""}\n`, () => process.exit(0));
+        // On the next tick, once its owner, which aborted it, has let its lease go.
+        process.stdout.write(`aborted: ${reason.name} ${reason.why ?? ""}\n`, () => setImmediate(() => process.exit(0)));
         resolve("stopped");
       });
     }),
