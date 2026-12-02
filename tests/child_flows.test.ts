@@ -3974,6 +3974,63 @@ describe("background calls", () => {
   );
 
   test(
+    "a child waiting with open background calls says how many, as its owner's model reads it",
+    async () => {
+      const replies = [textReply("got one"), textReply("got two")];
+      const { children, build, status } = await movedCall({ builds: 2, replies });
+      expect(status).toMatchObject({ status: "waiting", background: 2 });
+      expect(shownStatus(status)["background"]).toBe("2 background calls running");
+      build.finish("one");
+      const one = await settled(children, "r1", status.seq);
+      expect([one.background, shownStatus(one)["background"]]).toEqual([1, "1 background call running"]);
+      build.finish("two");
+      const none = await settled(children, "r1", one.seq);
+      expect(none).toMatchObject({ status: "waiting", replies: ["started", "got one", "got two"] });
+      expect([none.background, Object.hasOwn(shownStatus(none), "background")]).toEqual([undefined, false]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a background note isn't news to the child's owner, but the reply it leads to is",
+    async () => {
+      const log = await boss();
+      const { children, build, status } = await movedCall({ log });
+      await until(() => reports(log).length > 0);
+      build.finish("done");
+      await settled(children, "r1", status.seq);
+      await until(() => reports(log).length > 1);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; said "started"',
+        'run r1 waits for a message on inbox "m"; said "got it"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a pass whose only change is a settled background note sends no report",
+    async () => {
+      const log = await boss();
+      // Its agent isn't a `reply`, so nothing it says is news.
+      const text = BUILDS.replaceAll("reply", "work");
+      const { children, build, status, ...child } = await movedCall({ log, text, replies: [textReply("noted"), textReply("ok")] });
+      build.finish("done");
+      const noted = await settled(children, "r1", status.seq);
+      expect(noted.background).toBeUndefined();
+      // News after it is the first report.
+      const bob = { role: "user", parts: [{ type: "text", text: "from Bob" }] };
+      await send(child.log, "m", bob, { env: KEYED, by: { kind: "user", name: "Bob" } });
+      children.nudge("r1");
+      await until(() => reports(log).length > 0);
+      expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; heard from "Bob" on inbox "m": "from Bob"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a child's background labels may not read as its owner's, its people's or a label above it, nor take a reserved stem",
     async () => {
       const children = childRuns({ env: KEYED, llmConfig: XAI, background: { reserved: { shell: ["terminal_run"] } } });

@@ -208,6 +208,11 @@ export interface ChildStatus {
   readonly waits?: readonly unknown[];
   /** When a waiting child next wakes by itself, as a record time, or `null` when only a delivery wakes it. */
   readonly wake_at?: string | null;
+  /**
+   * How many of a waiting child's background tool calls still run; absent when none does. Each
+   * call's end reaches the child's agent as a note, which moves the child.
+   */
+  readonly background?: number;
   /** The questions a waiting child asks, each answered by its call id. */
   readonly asks?: readonly { readonly call: string; readonly question: string }[];
   /**
@@ -892,12 +897,14 @@ function shownValue(value: unknown): unknown {
 
 /**
  * @internal `status` as the model reads it: its text fields cut, its asks, held calls and waits
- * listed up to `LIST_ITEMS` each (`not_shown` says how many more), without the seq it doesn't need.
+ * listed up to `LIST_ITEMS` each (`not_shown` says how many more), its background calls counted in
+ * words, without the seq it doesn't need.
  */
 export function shownStatus(status: ChildStatus): Record<string, unknown> {
-  const { seq: _, output, failure, asks, held, replies, note, waits, ...rest } = status;
+  const { seq: _, output, failure, asks, held, replies, note, waits, background, ...rest } = status;
   const shown: Record<string, unknown> = { ...rest };
   const more: string[] = [];
+  if (background !== undefined) shown["background"] = `${background} background call${background === 1 ? "" : "s"} running`;
   if (waits !== undefined) {
     shown["waits"] = waits.slice(0, LIST_ITEMS);
     if (waits.length > LIST_ITEMS) more.push(`${waits.length - LIST_ITEMS} more waits`);
@@ -1903,12 +1910,15 @@ export class ChildFlows {
       tool,
       arguments: args,
     }));
+    // A waiting run lists its open background calls.
+    const background = result.background.length;
     return {
       ...base,
       status: "waiting",
       // A held call is listed apart.
       waits: result.waits.map(({ held: _, ...wait }) => wait),
       wake_at: wakeAt(result.waits),
+      ...(background > 0 ? { background } : {}),
       ...(asks.length > 0 ? { asks } : {}),
       ...(held.length > 0 ? { held } : {}),
     };
@@ -1999,10 +2009,12 @@ export class ChildFlows {
   /**
    * The send `record` to `child` as its report says it heard it, or `null` when it is no news to
    * the child's owner: the owner's model made it, or the model of the run it reports to, a person
-   * acting through the owner did, or it is a report of the child's own child.
+   * acting through the owner did, it is a report of the child's own child, or a note of one of its
+   * background calls, whose news is the reply it leads to.
    */
   #news(child: Child, record: PoolCommitRecord): HeardSend | null {
     const { by } = record;
+    if (record.background !== null) return null;
     const { owner } = child;
     if (by?.kind === "agent" && by.name === owner.label && by.run === owner.runId) return null;
     if (by?.kind === "agent" && by.run === child.reportTo?.owner.runId) return null;
