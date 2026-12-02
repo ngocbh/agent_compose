@@ -662,8 +662,8 @@ export async function holdNotes(log: string): Promise<NoteHold> {
  * an end that comes later is dropped, no more of its notes go, owed ones included, and the tool
  * module threads kept for such calls close. Nothing is appended, so the calls stay open in the log.
  * A later segment here starts afresh. Detaching is no stop: aborting a run's `signal` ends its
- * calls instead. It never throws for a log that is gone, since a teardown shouldn't: that log is
- * named by its absolute path.
+ * calls instead. It never throws for a log that is gone, or whose name is too long for any file,
+ * since a teardown shouldn't: that log is named by its absolute path.
  */
 export async function disposeBackground(log: string | null = null): Promise<void> {
   let key: string | null = null;
@@ -672,24 +672,46 @@ export async function disposeBackground(log: string | null = null): Promise<void
     try {
       key = realpathSync(key);
     } catch (error) {
-      if (!isMissingPath(error)) throw error;
+      if (!isMissingPath(error) && (error as { code?: unknown }).code !== "ENAMETOOLONG") throw error;
     }
   }
   await BACKGROUND.detach(key);
   // Their calls are aborted, and nothing waits for their ends.
   const logs = key === null ? [...KEPT_MODULES.keys()] : [key];
   const kept = logs.flatMap((each) => [...(KEPT_MODULES.get(each)?.values() ?? [])]);
-  for (const each of logs) KEPT_MODULES.get(each)?.clear();
+  for (const each of logs) KEPT_MODULES.delete(each);
   await closeThreads(kept);
 }
 
 /**
  * The tool module threads kept past their segment for the background calls they run, by the run
- * log's real path, then the module's real path. The run's next segment here takes its thread back;
- * one no segment holds closes once its last background call returns, or a grace after the calls
- * it still runs were all stopped, or as this process detaches from the run (`disposeBackground`).
+ * log's real path, then by `keptKey`. The run's next segment here takes its thread back; one no
+ * segment holds closes once its last background call returns, or a grace after the calls it still
+ * runs were all stopped, or as this process detaches from the run (`disposeBackground`).
  */
 const KEPT_MODULES = new Map<string, Map<string, StartedToolModule>>();
+
+/** A run log as kept module threads are held by: its real path, and the run in it. */
+interface RunLogIdentity {
+  readonly key: string;
+  readonly runId: string;
+}
+
+/**
+ * The key a kept thread is held by under its log: its run, its module's real path and the code
+ * root it was started under, so a new run at the log's path, or another root, never takes it.
+ */
+const keptKey = (runId: string, path: string, codeRoot: string | null): string => JSON.stringify([runId, path, codeRoot]);
+
+/** Take the thread kept under `key` for the log at `log` (its real path), dropping the log's map once empty. */
+function takeKept(log: string, key: string): StartedToolModule | undefined {
+  const kept = KEPT_MODULES.get(log);
+  const module = kept?.get(key);
+  if (module === undefined) return undefined;
+  kept!.delete(key);
+  if (kept!.size === 0) KEPT_MODULES.delete(log);
+  return module;
+}
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
 interface SegmentBackground {
@@ -1013,8 +1035,8 @@ function idleRun(
 async function closeAndRelease(parts: {
   servers: readonly McpServer[];
   modules: readonly StartedToolModule[];
-  /** The run log's real path, for whose next segment a module thread with background calls is kept. */
-  log?: string | null;
+  /** The run log, for whose next segment a module thread with background calls is kept. */
+  log?: RunLogIdentity | null;
   memories: RunMemories | null;
   authority: RunLog | null;
   primary: { error: unknown } | null;
@@ -1787,7 +1809,7 @@ async function startRun(
   let primary: { error: unknown } | null = null;
   let runHold: RunHold | null = null;
   let keep: () => IdleRun | null = () => null;
-  let logKey: string | null = null;
+  let logKey: RunLogIdentity | null = null;
   try {
     if (log === null) checkBackgroundLog(flow.compiled);
     runServers = await openRunServers(unopened, signal);
@@ -1901,7 +1923,7 @@ async function startRun(
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
       const key = join(realpathSync(dirname(locator)), basename(locator));
-      logKey = key;
+      logKey = { key, runId: canonicalRunId };
       // `create` was exclusive, so an entry under this path is stale.
       runHold = hold(key, null);
       const opened = authority as JsonlRunLog;
@@ -2285,6 +2307,8 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
     let keep: () => IdleRun | null = () => null;
     // The run's state while the segment is set up, before its engine runs.
     let settingUp: RunState | null = null;
+    // The run log, once the segment opens its modules.
+    let identity: RunLogIdentity | null = null;
     try {
       authority = openLog(locator, clock, runHold.idle);
       const opened = authority;
@@ -2362,7 +2386,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       // Skills need no server, so a changed one is refused before any server starts.
       checkRecordedSpecs("skills", start.skills, recordedSkills(flow.compiled, skills));
       runServers = await openRunServers(unopened, signal);
-      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal, key);
+      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal, (identity = { key, runId: opened.runId }));
       const runTools = runToolSet(tools, { context, modules: runModules, completesCalls, gate });
       const hostTypes = memoryTypeTools(flow.memoryTypes);
       checkToolGrants(flow.compiled, runTools);
@@ -2426,7 +2450,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       await closeAndRelease({
         servers: runServers,
         modules: runModules,
-        log: key,
+        log: identity,
         memories,
         authority,
         primary,
@@ -5859,7 +5883,7 @@ async function openRunModules(
   modules: readonly ReachedModule[],
   codeRoot: string | null,
   signal: AbortSignal | null,
-  log: string | null = null,
+  log: RunLogIdentity | null = null,
 ): Promise<StartedToolModule[]> {
   signal?.throwIfAborted();
   const stops = modules.map(() => new AbortController());
@@ -5868,11 +5892,8 @@ async function openRunModules(
       const stop = stops[index]!.signal;
       try {
         const both = signal === null ? stop : AbortSignal.any([signal, stop]);
-        const kept = log === null ? undefined : KEPT_MODULES.get(log)?.get(path);
-        if (kept !== undefined) {
-          KEPT_MODULES.get(log!)!.delete(path);
-          kept.thread.keep(false);
-        }
+        const kept = log === null ? undefined : takeKept(log.key, keptKey(log.runId, path, codeRoot));
+        kept?.thread.keep(false);
         const { thread, listing } = kept ?? (await startToolModule(path, key, both, codeRoot));
         const started = { path, key, thread, listing };
         try {
@@ -5903,27 +5924,27 @@ async function openRunModules(
 }
 
 /**
- * Close a segment's tool module threads together; never rejects. With the run's `log` (its real
- * path), a thread that runs background calls is kept for the run's next segment here instead
+ * Close a segment's tool module threads together; never rejects. With the run's `log`, a thread
+ * that runs background calls is kept for the run's next segment here instead
  * (`KEPT_MODULES`), and closes once it serves nothing more, or runs only calls their owner stopped
  * that outlast `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (`released`), unless a segment holds it again
  * then.
  */
-async function closeRunModules(modules: readonly StartedToolModule[], log: string | null = null): Promise<void> {
+async function closeRunModules(modules: readonly StartedToolModule[], log: RunLogIdentity | null = null): Promise<void> {
   const closing: StartedToolModule[] = [];
   for (const module of modules) {
     if (log === null || module.thread.movedCalls === 0) {
       closing.push(module);
       continue;
     }
-    const kept = KEPT_MODULES.get(log) ?? new Map<string, StartedToolModule>();
-    KEPT_MODULES.set(log, kept.set(module.path, module));
+    const key = keptKey(log.runId, module.path, module.thread.codeRoot);
+    KEPT_MODULES.set(log.key, (KEPT_MODULES.get(log.key) ?? new Map<string, StartedToolModule>()).set(key, module));
     module.thread.keep(true);
     // A call stopped by its owner (its time limit, a cancel, the run's end) whose tool ignores the
     // stop has the grace to return, as an `onYield` hook has to answer.
     void module.thread.released(current().backgroundYieldGraceSeconds * 1000).then(() => {
-      if (kept.get(module.path) !== module) return;
-      kept.delete(module.path);
+      if (KEPT_MODULES.get(log.key)?.get(key) !== module) return;
+      takeKept(log.key, key);
       void closeThreads([module]);
     });
   }

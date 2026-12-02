@@ -671,6 +671,23 @@ test("a module thread with open background calls outlives its segment, is reused
   expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
 });
 
+test("a new run at a log path a run with a kept thread had starts its own thread, never the other run's", async () => {
+  const { log, env } = await movedModuleCall(join(dir, "done"), []);
+  const kept = moduleThreadCounts();
+  rmSync(log);
+  const model = new ScriptedModel([textReply("fresh")]);
+  const fresh = { log, env, models: serving(model) };
+
+  await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, fresh);
+  await send(log, "m", userText("go"), { env });
+  await advance(fresh);
+
+  // Each of the new run's two segments started a thread; the old run's stays kept for its call.
+  expect(moduleThreadCounts().started - kept.started).toBe(2);
+  expect(moduleThreadCounts().open - kept.open).toBe(0);
+  expect(model.requests).toHaveLength(1);
+});
+
 test("a kept module thread checks a call's result after the call returns, before it closes", async () => {
   const flag = join(dir, "done");
   const { log } = await movedModuleCall(flag, [], { checked: true });

@@ -22,7 +22,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 
 import type { ComposedFlow } from "../compose/build/pipeline.ts";
 import { LoadError } from "../compose/helpers/errors.ts";
@@ -32,7 +31,7 @@ import { defaultEmbedding } from "../llm_clients/connection.ts";
 import { defaultEmbed, type ModelAccess } from "../llm_clients/factory.ts";
 import type { Author } from "../memory/base.ts";
 import { isActionMessage } from "../nodes/base.ts";
-import { homeDir, realScheduler, removeEmptyDir, type Scheduler, sleepUntil } from "../platform.ts";
+import { homeDir, realScheduler, removeEmptyDir, type Scheduler, sleepUntil, warn } from "../platform.ts";
 import {
   advance,
   cancel,
@@ -1473,9 +1472,14 @@ export async function inboxChat(
   } finally {
     releaseRaw();
     await interrupting;
-    // The calls still running detach, so a resume picks them back up or gives each a lost note. A
-    // log the run never made has none.
-    if (log !== null && existsSync(log)) await disposeBackground(log);
+    // The calls still running detach, so a resume picks them back up or gives each a lost note.
+    // A failure here mustn't skip the rest of the teardown.
+    if (log !== null) {
+      const at = log;
+      await disposeBackground(at).catch((error: unknown) =>
+        warn(`background calls of ${at} didn't detach: ${error instanceof Error ? error.message : String(error)}`),
+      );
+    }
     unsubscribe();
     // Held when the chat ended: no line comes to send it before.
     await printHeld();

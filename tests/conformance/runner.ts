@@ -652,7 +652,7 @@ function checkSends(value: Value | undefined, kind: Kind): void {
       (fields === "complete,error" && completes && typeof (item as Case)["error"] === "string") ||
       (fields === "hold_notes" && (item as Case)["hold_notes"] === true) ||
       (fields === "release_notes" && (item as Case)["release_notes"] === true) ||
-      (fields === "touch" && typeof (item as Case)["touch"] === "string" && !/[\\/]/.test((item as Case)["touch"] as string)) ||
+      (fields === "touch" && typeof (item as Case)["touch"] === "string" && /^(?!\.\.?$)[^\\/]+$/.test((item as Case)["touch"] as string)) ||
       (releases && (!Object.hasOwn(item as Case, "after") || isMapping((item as Case)["after"]))));
     if (!valid) {
       throw new Error(
@@ -3254,17 +3254,20 @@ function placed<T>(items: readonly T[], place: bigint, what: string): T {
 /** The note holds `{hold_notes: true}` items took, by log, which `{release_notes: true}` releases. */
 const NOTE_HOLDS = new Map<string, NoteHold[]>();
 
-/** Remove the files the case's `touch` items make from its folder `dir`, so no run of it finds another's. */
-function untouch(spec: Case, dir: string): void {
+/** The file a `touch` item makes, beside the run's log at `log`. */
+const touched = (log: string, item: Case) => join(dirname(log), item["touch"] as string);
+
+/** Remove the files the case's `touch` items make beside the log at `log`, so no run of it finds another's. */
+function untouch(spec: Case, log: string): void {
   for (const item of get(spec, "sends", []) as Case[]) {
-    if (Object.hasOwn(item, "touch")) rmSync(join(dir, item["touch"] as string), { force: true });
+    if (Object.hasOwn(item, "touch")) rmSync(touched(log, item), { force: true });
   }
 }
 
 /** Deliver the `host.sends` item `item`, one sent while the run waits, to the run at `log`, made by its `by`. */
 async function deliver(log: string, item: Case, env: Env): Promise<void> {
   const options = { env, by: get(item, "by", null) as Author | null };
-  if (Object.hasOwn(item, "touch")) writeFileSync(join(dirname(log), item["touch"] as string), "");
+  if (Object.hasOwn(item, "touch")) writeFileSync(touched(log, item), "");
   else if (Object.hasOwn(item, "hold_notes")) NOTE_HOLDS.set(log, [...(NOTE_HOLDS.get(log) ?? []), await holdNotes(log)]);
   else if (Object.hasOwn(item, "release_notes")) await NOTE_HOLDS.get(log)?.pop()?.release();
   else if (Object.hasOwn(item, "close")) await close(log, item["close"] as string, options);
@@ -3377,7 +3380,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
   // A run must not end waiting when it was given items to send while it waits, or an empty list.
   const waitingSends = Object.hasOwn(spec, "sends") && (sends.length > 0 || all.length === 0);
   inbox.armed = true;
-  untouch(spec, ctx.dir);
+  untouch(spec, log);
   try {
     if (case_["kind"] === "resume") {
       await cutFirstRun(log, scripted, spec, () => start(), stop);
@@ -4161,7 +4164,7 @@ export async function crashSweep(
       sizes.push(nextSequence(log));
     };
     const step = () => advance({ ...advanceArgs, ...hooks, ...(binds ? { memory: memories.bind() } : {}) });
-    untouch(spec, ctx.dir);
+    untouch(spec, log);
     return (await moveOn(await start(), rest, put, step, host))!;
   };
   const uncutLog = join(ctx.dir, "sweep.jsonl");
@@ -4381,7 +4384,7 @@ export async function crashSweep(
       const put = async (item: Case) => {
         if (!skips(item)) await deliver(log, item, env);
       };
-      untouch(spec, ctx.dir);
+      untouch(spec, log);
       resumed = (await withModuleCalls(onModule, async () => moveOn(waits ? null : await step(), rest, put, step, scripted)))!;
       undelivered = rest.filter((item) => !skips(item));
     } catch (error) {
