@@ -1391,7 +1391,8 @@ output: done
       await running;
 
       const { status: ended, background } = inspectRun(log);
-      expect([ended, background.map((call) => [call.state, call.outcome])]).toEqual([status, [["settled", "cancelled"]]]);
+      expect(ended as string).toBe(status);
+      expect(background.map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
       expect(backgroundCalls(log)).toEqual([]);
       expect(ToolModuleThread.counts().open).toBe(threads);
       expect(readdirSync(tmp).filter((name) => name.includes(".bg-"))).toEqual([]);
