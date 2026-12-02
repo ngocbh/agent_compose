@@ -53,6 +53,7 @@ import {
   ValueTemplate,
 } from "../../nodes/contracts.ts";
 import { LoopNode } from "../../nodes/loop/node.ts";
+import { EmptyFieldNameError } from "../../typesys/errors.ts";
 import type { TypeRegistry } from "../../typesys/types.ts";
 import {
   buildValueAs,
@@ -62,7 +63,7 @@ import {
   type Type,
   TypeCheckError,
 } from "../../typesys/values.ts";
-import { LoadDiagnostics, locatedError, shownLiteral } from "../helpers/errors.ts";
+import { LoadDiagnostics, type LoadError, locatedError, shownLiteral } from "../helpers/errors.ts";
 import {
   bindingAlternatives,
   directReferenceParts,
@@ -285,6 +286,8 @@ export function inferBindingType(
  * @param options.narrowing The union narrowing each param reads against; `null` (the default)
  *   reads every param against the unchanged maps.
  * @param options.typeFn Resolves a constructor name to its type for inference.
+ * @param options.emptyKey Returns the located error for an empty key in a record a binding writes,
+ *   thrown in place of the `EmptyFieldNameError` its contract raises.
  * @returns The proven names of each node.
  */
 export function localInputContracts(
@@ -292,9 +295,13 @@ export function localInputContracts(
   producers: ReadonlyMap<string, OutputContract>,
   flowInputs: ReadonlyMap<string, ValueContract>,
   buildResults: ReadonlyMap<string, BuildResult>,
-  options: { narrowing?: Narrowing | null; typeFn?: TypeFn | null } = {},
+  options: {
+    narrowing?: Narrowing | null;
+    typeFn?: TypeFn | null;
+    emptyKey?: ((nodeId: string, name: string) => LoadError | null) | null;
+  } = {},
 ): Map<string, Map<string, LocalInput>> {
-  const { narrowing = null, typeFn = null } = options;
+  const { narrowing = null, typeFn = null, emptyKey = null } = options;
   const contracts = new Map<string, Map<string, LocalInput>>();
   for (const [nodeId, wiring] of flowWiring) {
     const node = buildResults.get(nodeId)?.node ?? null;
@@ -304,7 +311,13 @@ export function localInputContracts(
     const [nodeProducers, nodeInputs] = narrowing !== null ? narrowing.forNode(nodeId) : [producers, flowInputs];
     for (const [name, binding] of wiring) {
       if (reserved.has(name)) continue;
-      let alternatives = bindingAlternatives(binding, nodeProducers, nodeInputs, typeFn);
+      let alternatives: OutputContract[] | null;
+      try {
+        alternatives = bindingAlternatives(binding, nodeProducers, nodeInputs, typeFn);
+      } catch (error) {
+        if (error instanceof EmptyFieldNameError) throw emptyKey?.(nodeId, name) ?? error;
+        throw error;
+      }
       if (alternatives === null) continue;
       if (node instanceof LoopNode) {
         const carried = node.outputContract !== null ? projectOutputContract(node.outputContract, [name]) : null;

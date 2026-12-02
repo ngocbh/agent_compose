@@ -10,7 +10,7 @@
  */
 
 import { compareCodeUnits, type Failure, OriginRef, reprText } from "../diagnostics.ts";
-import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
+import { EmptyFieldNameError, YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import {
   buildValueAs,
   canonicalTypeLabel,
@@ -560,7 +560,8 @@ export class PartialRecordContract {
       }
       const [name, contract] = entry as unknown[];
       if (typeof name !== "string" || !name) {
-        throw new YianTypeError("partial record field names must be non-empty strings");
+        const Refusal = name === "" ? EmptyFieldNameError : YianTypeError;
+        throw new Refusal("partial record field names must be non-empty strings");
       }
       if (names.has(name)) throw new YianRangeError(`duplicate partial record field ${reprText(name)}`);
       names.add(name);

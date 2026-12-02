@@ -17,7 +17,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: '''r'': a record key can''t be empty; a written-out `!object` keeps its keys as record fields'
+      message: '''r'': a record key can''t be empty; a written-out record keeps its keys as record fields'
       frames:
       - label: flow.yaml
         range: [6, 6, 6, 27]

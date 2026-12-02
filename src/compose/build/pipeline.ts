@@ -43,7 +43,7 @@
  * the loader, which would be a back-edge.
  */
 
-import { CompiledFlow, type Edge, FlowOutput } from "../../compile/model.ts";
+import { CompiledFlow, type Edge, FlowOutput, nodeChildren } from "../../compile/model.ts";
 import {
   compareCodeUnits,
   Diagnostic,
@@ -73,7 +73,7 @@ import { BACKGROUND_TOOL_NAMES } from "../../tools/background.ts";
 import { ASK, TAKE } from "../../tools/context.ts";
 import type { ToolModuleRef } from "../../tools/modules.ts";
 import { RESERVED_TOOL_NAMES } from "../../tools/registry.ts";
-import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
+import { EmptyFieldNameError, YianRangeError, YianTypeError } from "../../typesys/errors.ts";
 import { messagesKey, NEW_MESSAGES } from "../../typesys/pool.ts";
 import { newMessagesType, type TypeRegistry } from "../../typesys/types.ts";
 import {
@@ -82,6 +82,7 @@ import {
   isListKind,
   isMemoryType,
   isRecord,
+  renderValuePath,
   Type,
   type Value,
   ValueKind,
@@ -93,6 +94,7 @@ import { assertExactContracts, resolveOutputBindingContract, type TypeFn } from 
 import {
   oldFormSuggestion,
   oldTypedText,
+  pathLabel,
   QUOTED_STYLES,
   readTaggedValue,
   rejectIncludeIn,
@@ -103,7 +105,7 @@ import {
 } from "../helpers/tags.ts";
 import type { MemoryClass, MemoryTypeTable } from "../helpers/memory.ts";
 import { readFlowInputs, readSourceParameters, readValueContract } from "../helpers/types.ts";
-import { checkWrittenValue, rejectEmptyRecordKeys } from "../helpers/value_nesting.ts";
+import { checkWrittenValue, emptyRecordKeyError, namesBareObject } from "../helpers/value_nesting.ts";
 import {
   type BodyOwner,
   BuildContext,
@@ -129,6 +131,7 @@ import { hostControlEdges } from "../edges/hosts.ts";
 import { inferOrderingEdges } from "../edges/ordering.ts";
 import { bindingProducers } from "../edges/producers.ts";
 import { CallDescriptor, type CallsTool, toolInboxError } from "../nodes/call.ts";
+import { emptyOutputKeyCause, noteEmptyOutputKey } from "../nodes/resolver.ts";
 import { CaseDescriptor } from "../nodes/case.ts";
 import { LoopDescriptor } from "../nodes/loop.ts";
 import { MapDescriptor } from "../nodes/map.ts";
@@ -246,6 +249,76 @@ function authoredField(nodesCursor: SourceCursor, nodeId: string, ...path: (stri
   return cursor;
 }
 
+/**
+ * Return the error for an empty key in a record that input `name` of `nodeId` writes out, untagged
+ * or as a bare `!object`; `null` when it writes none.
+ */
+function bindingEmptyKey(
+  nodesCursor: SourceCursor,
+  nodeId: string,
+  name: string,
+  registry: TypeRegistry,
+  diagnostics: LoadDiagnostics,
+): LoadError | null {
+  return locateSourceAccess(diagnostics, () => {
+    const inputs = authoredField(nodesCursor, nodeId, "inputs");
+    if (inputs === null || !inputs.has(name)) return null;
+    const cursor = inputs.child(name);
+    if (cursor.tag !== null && !namesBareObject(cursor.tag, registry)) return null;
+    const label = (path: ValuePath) => `node ${reprText(nodeId)} input ${reprText(pathLabel(name, path))}`;
+    return emptyRecordKeyError(cursor, label, diagnostics);
+  });
+}
+
+/** Return the first error `bindingEmptyKey` finds in node `nodeId`'s authored `input:`, else `null`. */
+function nodeEmptyKey(
+  nodesCursor: SourceCursor,
+  nodeId: string,
+  registry: TypeRegistry,
+  diagnostics: LoadDiagnostics,
+): LoadError | null {
+  const inputs = locateSourceAccess(diagnostics, () => authoredField(nodesCursor, nodeId, "inputs")?.value);
+  if (!isRecord(inputs)) return null;
+  for (const name of Object.keys(inputs)) {
+    const error = bindingEmptyKey(nodesCursor, nodeId, name, registry, diagnostics);
+    if (error !== null) return error;
+  }
+  return null;
+}
+
+/**
+ * Return the error for an empty key in a flow's `output:`: an empty output name, at its key, else
+ * an empty key in a record an output writes out untagged or as a bare `!object`; `null` for none.
+ */
+function outputEmptyKey(
+  outputsCursor: SourceCursor | null,
+  registry: TypeRegistry,
+  diagnostics: LoadDiagnostics,
+): LoadError | null {
+  if (outputsCursor === null) return null;
+  return locateSourceAccess(diagnostics, () => {
+    const tag = outputsCursor.tag;
+    const section = outputsCursor.value;
+    if (tag === null && isRecord(section)) {
+      if (Object.hasOwn(section, "")) {
+        const range = outputsCursor.keyRangeOf("");
+        return diagnostics.error("flow output names must be non-empty strings", { range });
+      }
+      for (const name of Object.keys(section)) {
+        const cursor = outputsCursor.child(name);
+        if (cursor.tag !== null && !namesBareObject(cursor.tag, registry)) continue;
+        const label = (path: ValuePath) => `flow output ${reprText(pathLabel(name, path))}`;
+        const error = emptyRecordKeyError(cursor, label, diagnostics);
+        if (error !== null) return error;
+      }
+      return null;
+    }
+    if (tag !== null && !namesBareObject(tag, registry)) return null;
+    const label = (path: ValuePath) => (path.length === 0 ? "flow output" : `flow output at ${renderValuePath(path)}`);
+    return emptyRecordKeyError(outputsCursor, label, diagnostics);
+  });
+}
+
 /** One active descriptor build and the dependency edge that requested it; frozen. */
 class BuildRequest {
   /** The node being built. */
@@ -277,13 +350,22 @@ type BuildableDescriptor = Pick<NodeDescriptor, "build" | "range">;
 export class DescriptorBuildCache {
   readonly #descriptors: ReadonlyMap<string, BuildableDescriptor>;
   readonly #context: BuildContext;
+  readonly #emptyKey: ((nodeId: string) => LoadError | null) | null;
   readonly #built = new Map<string, BuildResult>();
   readonly #building: BuildRequest[] = [];
 
-  /** Create a cache building `descriptors` with `context`. */
-  constructor(descriptors: ReadonlyMap<string, BuildableDescriptor>, context: BuildContext) {
+  /**
+   * Create a cache building `descriptors` with `context`; `emptyKey` locates the empty record key
+   * in a node's bindings when its build raises an `EmptyFieldNameError`.
+   */
+  constructor(
+    descriptors: ReadonlyMap<string, BuildableDescriptor>,
+    context: BuildContext,
+    emptyKey: ((nodeId: string) => LoadError | null) | null = null,
+  ) {
     this.#descriptors = descriptors;
     this.#context = context;
+    this.#emptyKey = emptyKey;
   }
 
   /**
@@ -322,6 +404,7 @@ export class DescriptorBuildCache {
       try {
         result = descriptor.build(this.#context);
       } catch (error) {
+        if (error instanceof EmptyFieldNameError) throw this.#emptyKey?.(nodeId) ?? error;
         if (!(error instanceof LoadError) || error.diagnostic.frames.length > 0) throw error;
         if (descriptor.range === null) throw error;
         throw this.#context.diagnostics.prepend(error, { range: descriptor.range, cause: error });
@@ -1951,10 +2034,9 @@ function callsToolRule(scope: CallableScope, memories: ReadonlySet<string>, diag
 
 /**
  * Read the authored sections: read the parameters, extract inline bodies, stamp flow-assert
- * origins, parse and locate the nodes, refuse a colliding `uses:` alias, refuse a flow output
- * name that is empty, reserved or holds a lone surrogate, bound written-value nesting, refuse an
- * empty key in a record a binding or an output writes untagged or as a bare `!object`, refuse a
- * tagged node `output:`, split tagged values from their contracts, and check case branches.
+ * origins, parse and locate the nodes, refuse a colliding `uses:` alias, refuse a reserved flow
+ * output name or one holding a lone surrogate, bound written-value nesting, refuse a tagged node
+ * `output:`, split tagged values from their contracts, and check case branches.
  */
 function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSections {
   const { usesAliases = [], assertsCursor = null, outputsCursor = null } = options;
@@ -2032,7 +2114,7 @@ function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSecti
   if (isRecord(options.outputsSection) && outputsCursor?.tag == null) {
     for (const name of Object.keys(options.outputsSection)) {
       const range = locateSourceAccess(diagnostics, () => outputsCursor?.keyRangeOf(name) ?? null) ?? outputsRange;
-      if (name === "") throw diagnostics.error("flow output names must be non-empty strings", { range });
+      // The name is text, so this checks only its lone surrogates.
       checkWrittenValue(name, `flow output ${reprText(name)}`, range, diagnostics);
       rejectReservedName("flow output", name, range, diagnostics);
     }
@@ -2058,28 +2140,6 @@ function readSections(options: AssembleOptions, ctx: AssembleContext): ReadSecti
     outputRange,
     outputsRange,
     diagnostics,
-  });
-
-  // A record a binding or a flow output writes, untagged or as a bare `!object`, takes its type's
-  // fields from its keys.
-  locateSourceAccess(diagnostics, () => {
-    for (const [nodeId, descriptor] of located) {
-      if (valueEntries.has(nodeId)) continue;
-      const inputs = authoredField(nodesCursor, nodeId, "inputs");
-      for (const [name, value] of Object.entries(descriptor.inputs)) {
-        const cursor = inputs?.has(name) ? inputs.child(name) : null;
-        const where = `node ${reprText(nodeId)} input ${reprText(name)}`;
-        rejectEmptyRecordKeys(value, where, cursor, diagnostics, registry);
-      }
-    }
-    if (isRecord(options.outputsSection) && outputsCursor?.tag == null) {
-      for (const [name, value] of Object.entries(options.outputsSection)) {
-        const cursor = outputsCursor?.has(name) ? outputsCursor.child(name) : null;
-        rejectEmptyRecordKeys(value, `flow output ${reprText(name)}`, cursor, diagnostics, registry);
-      }
-    } else {
-      rejectEmptyRecordKeys(options.outputsSection, "flow output", outputsCursor, diagnostics, registry);
-    }
   });
 
   // A node's `output:` declares its type with tags, which the parsed value has dropped, so the
@@ -2439,7 +2499,9 @@ function buildNodes(
     memoryTypes: scope.memoryTypes,
     bodyOf: ctx.bodyOf,
   });
-  descriptorCache = new DescriptorBuildCache(descriptors, ctxBase);
+  descriptorCache = new DescriptorBuildCache(descriptors, ctxBase, (nodeId) =>
+    nodeEmptyKey(nodesCursor, nodeId, registry, diagnostics),
+  );
   const buildResults = descriptorCache.buildInSourceOrder();
   const nodesBuilt = new Map([...buildResults].map(([nodeId, result]) => [nodeId, result.node]));
   const flowWiring = new Map([...buildResults].map(([nodeId, result]) => [nodeId, result.wiring]));
@@ -2591,6 +2653,7 @@ function checkReferences(
   const localContracts = localInputContracts(flowWiring, producers, params.contracts, buildResults, {
     narrowing,
     typeFn: constructorType,
+    emptyKey: (nodeId, name) => bindingEmptyKey(read.nodesCursor, nodeId, name, registry, diagnostics),
   });
   // The same, unnarrowed: a local the routing narrows from an untyped value is still untyped at run
   // time.
@@ -2631,18 +2694,31 @@ function checkReferences(
   }
 
   // Reference + assert validation over the built flow. Errors locate at the node's line (a bad
-  // node-input ref) or the `output:` section line (a dangling flow-output ref).
-  validateReferences(buildResults, params.names, producers, desugared.outputsSection, flowWiring, {
-    inputContracts: params.contracts,
-    outputsRange: read.outputs.range,
-    narrowing,
-    localContracts,
-    registry,
-    resolveOrigin,
-    diagnostics,
-    searchedWhens,
-    caseSpellings: desugared.caseSpellings,
-  });
+  // node-input ref) or the `output:` section line (a dangling flow-output ref). Reading a child's
+  // output whose contract names a field `""` is reported at that child's `output:`.
+  try {
+    validateReferences(buildResults, params.names, producers, desugared.outputsSection, flowWiring, {
+      inputContracts: params.contracts,
+      outputsRange: read.outputs.range,
+      narrowing,
+      localContracts,
+      registry,
+      resolveOrigin,
+      diagnostics,
+      searchedWhens,
+      caseSpellings: desugared.caseSpellings,
+    });
+  } catch (error) {
+    if (!(error instanceof EmptyFieldNameError)) throw error;
+    for (const { node } of buildResults.values()) {
+      for (const { flow } of nodeChildren(node)) {
+        if (!(flow instanceof CompiledFlow)) continue;
+        const cause = emptyOutputKeyCause(error, flow);
+        if (cause !== error) throw cause;
+      }
+    }
+    throw error;
+  }
 
   /** Return the origin and range from one authored assertion cursor. */
   const nodeAssertionSiteAt = (
@@ -2767,14 +2843,19 @@ function finishOutputs(
   });
   // Typed flow outputs that can never fit their declared type (needs the output contracts
   // attached above).
-  checkTypedOutputs(outputs, producers, read.params.contracts, {
-    valueMode,
-    outputsRange,
-    typeFn: constructorType,
-    registry,
-    resolveOrigin,
-    diagnostics,
-  });
+  try {
+    checkTypedOutputs(outputs, producers, read.params.contracts, {
+      valueMode,
+      outputsRange,
+      typeFn: constructorType,
+      registry,
+      resolveOrigin,
+      diagnostics,
+    });
+  } catch (error) {
+    if (!(error instanceof EmptyFieldNameError)) throw error;
+    throw outputEmptyKey(read.outputs.cursor, registry, diagnostics) ?? error;
+  }
   return outputs;
 }
 
@@ -2931,7 +3012,14 @@ export function assemble(options: AssembleOptions): ComposedFlow {
   checkTypes(built, read.params, routed.narrowing, desugared.valueCaseIds, ctx);
   const checked = checkReferences(read, desugared, built, routed, ctx);
   const outputs = finishOutputs(read, desugared, built, routed.narrowing, checked, ctx);
-  const closed = closeFlow(read, desugared, built, routed.narrowing, checked, outputs, ctx);
+  let closed: ClosedFlow;
+  try {
+    closed = closeFlow(read, desugared, built, routed.narrowing, checked, outputs, ctx);
+  } catch (error) {
+    // END's contract from the outputs' declared types names a field `""`.
+    if (!(error instanceof EmptyFieldNameError)) throw error;
+    throw outputEmptyKey(read.outputs.cursor, registry, ctx.diagnostics) ?? error;
+  }
   checkGraph(built.descriptors, closed, routed.hostEdges, ctx);
 
   const compiled = new CompiledFlow(closed.nodes, closed.edges, {
@@ -2941,6 +3029,8 @@ export function assemble(options: AssembleOptions): ComposedFlow {
     flowId: options.flowId ?? null,
   });
   compiled.flowLlmValueTypes = built.flowLlmValueTypes;
+  // A caller reading this flow's output contract, or the run, finds an empty field name there.
+  noteEmptyOutputKey(compiled, () => outputEmptyKey(read.outputs.cursor, registry, ctx.diagnostics));
   return new ComposedFlow(compiled, {
     version: options.version ?? null,
     name: options.name ?? null,

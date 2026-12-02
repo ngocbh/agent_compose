@@ -1,97 +1,149 @@
 /**
- * A record a flow writes untagged in an `output:` or a binding names the fields of its type, so
- * an empty key is a load error at that key. Left to load, it failed when the run started, or at
- * load with a raw `TypeError` when a caller read the record's fields.
+ * A record type or contract can't name a field `""`. A flow whose output or binding record would
+ * build one, which threw a raw `TypeError` at load or when its run started, is refused at load at
+ * the empty key: a top-level output name, a record holding a field the load can't prove, a def's
+ * output its caller reads, a loop's carried field. An empty key in a record whose type is proven
+ * still loads and runs, as it always did.
  */
 
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { SourceDocument } from "../../src/compose/source/index.ts";
-import type { SourceRange } from "../../src/diagnostics.ts";
+import { runFlow } from "../../src/run.ts";
 import { loadConformanceFlow, loadErrorAsync } from "../helpers/declarations.ts";
+import { hostEnv } from "../helpers/mcp_helpers.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "yian-empty-field-names-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const env = hostEnv(dir);
 
 const EMPTY_OUTPUT = "flow output names must be non-empty strings";
-const EMPTY_INPUT = "node 'n' input names must be non-empty strings";
-const EMPTY_KEY = "a record key can't be empty, since a written-out record's keys are its fields";
+const EMPTY_KEY = "a record key can't be empty; a written-out record keeps its keys as record fields";
 
 /** Return a flow `f` whose body is `lines`. */
 const flow = (...lines: string[]) => ["id: f", "name: f", ...lines].join("\n") + "\n";
 
-/** Expect loading `text` to fail with a message ending in `message`, located at `range`. */
-async function expectRefused(text: string, message: string, range: SourceRange | null): Promise<void> {
-  expect(range).not.toBeNull();
-  const error = await loadErrorAsync(loadConformanceFlow(text));
-  expect(error.message).toEndWith(message);
-  expect(error.diagnostic.frames.at(-1)!.range).toEqual(range!);
-}
+/** A node whose output the load can't prove: arithmetic on an `int`. */
+const N = "  n: {kind: code, code: return 1, output: !int}";
+/** A loop body: one carried field, `n`. */
+const BUMP = "  bump: {input: {n: !int}, nodes: {s: !int '${input.n + 1}'}, output: {n: '${s.output}'}}";
+/** A def whose output names a field `""`, written as `output`. */
+const def = (output: string) => `  d: {nodes: {a: !str y}, output: ${output}}`;
+/** A value node, `a`, holding `"y"`. */
+const A = "  a: !str y";
+/** A flow returning `output`, written beside `A`. */
+const outputs = (output: string) => flow("nodes:", A, `output: ${output}`);
+/** A code node returning its input `x`, written as `x`. */
+const echoX = (x: string) => `  c: {kind: code, code: "return inputs['x']", input: {x: ${x}}, output: !Any}`;
 
-test.each([
-  ["a literal", "1"],
-  ["a reference", "'${a.output}'"],
-])("a flow output named '' is refused at its key: %s", async (_, value) => {
-  const text = flow("nodes:", "  a: !str y", `output: {"": ${value}}`);
-  await expectRefused(text, EMPTY_OUTPUT, SourceDocument.parse(text).root.child("output").keyRangeOf(""));
-});
-
-test("a def's output named '' is refused at its key, before its caller reads it", async () => {
-  const text = flow(
-    "defs:",
-    "  d:",
-    "    nodes: {a: !str y}",
-    `    output: {"": '\${a.output}'}`,
-    "nodes:",
-    "  c: {kind: call, call: d}",
-    "output: ${c.output}",
-  );
-  const output = SourceDocument.parse(text).root.child("defs").child("d").child("output");
-  await expectRefused(text, `defs entry 'd': ${EMPTY_OUTPUT}`, output.keyRangeOf(""));
-});
-
-test.each([
-  ["a code node's", '  n: {kind: code, code: return 1, input: {"": 1}, output: !int}'],
-  ["a loop's carried field, a field of its output, as an", '  n: {kind: loop, call: bump, input: {"": x}, times: 2}'],
-])("%s input named '' is refused at its key", async (_, node) => {
-  const bump = "  bump: {input: {n: !int}, nodes: {s: !int '${input.n + 1}'}, output: {n: '${s.output}'}}";
-  const text = flow("defs:", bump, "nodes:", node, "output: ${n.output}");
-  const input = SourceDocument.parse(text).root.child("nodes").child("n").child("input");
-  await expectRefused(text, EMPTY_INPUT, input.keyRangeOf(""));
-});
-
-test("a record with an empty key in a binding is refused at the key", async () => {
-  const text = flow(
-    "nodes:",
-    "  n: {kind: code, code: return 1, output: !int}",
-    "  c:",
-    "    kind: code",
-    "    code: return 1",
-    "    input:",
-    `      x: {"": ok, b: '\${n.output + 1}'}`,
-    "    output: !int",
-    "output: ${c.output}",
-  );
-  const input = SourceDocument.parse(text).root.child("nodes").child("c").child("input");
-  await expectRefused(text, `node 'c' input 'x': ${EMPTY_KEY}`, input.child("x").keyRangeOf(""));
-});
-
-test("a record with an empty key nested in a flow output is refused at the key, with its path", async () => {
-  const text = flow("nodes:", "  a: !str y", "output:", `  r: {k: [{"": '\${a.output}'}]}`);
-  const record = SourceDocument.parse(text).root.child("output").child("r").child("k").child(0);
-  await expectRefused(text, `flow output 'r' at k[0]: ${EMPTY_KEY}`, record.keyRangeOf(""));
-});
-
-test.each<[string, string, string[]]>([
-  ["the flow's whole output", flow("nodes:", "  a: !str y", 'output: !object {"": \'${a.output}\'}'), ["output"]],
+test.each<[string, string, string, (root: ReturnType<typeof SourceDocument.parse>["root"]) => unknown]>([
   [
-    "a binding",
-    flow("nodes:", '  c: {kind: code, code: return 1, input: {x: !object {"": 1}}, output: !int}', "output: 1"),
-    ["nodes", "c", "input", "x"],
+    "a top-level output name, beside a literal",
+    flow("nodes:", "  a: !str y", 'output: {"": 1}'),
+    EMPTY_OUTPUT,
+    (root) => root.child("output").keyRangeOf(""),
   ],
-])("a bare `!object` keeps its record's keys as fields, so an empty one is refused in %s", async (_, text, path) => {
-  const record = path.reduce((cursor, key) => cursor.child(key), SourceDocument.parse(text).root);
-  await expectRefused(text, EMPTY_KEY, record.keyRangeOf(""));
+  [
+    "a nested output record holding an unproven field",
+    flow("nodes:", N, "output: {r: {\"\": '${n.output + 1}'}}"),
+    `flow output 'r': ${EMPTY_KEY}`,
+    (root) => root.child("output").child("r").range,
+  ],
+  [
+    "a nested output record beside an unproven field",
+    flow("nodes:", N, "output: {r: {\"\": 1, b: '${n.output + 1}'}}"),
+    `flow output 'r': ${EMPTY_KEY}`,
+    (root) => root.child("output").child("r").range,
+  ],
+  [
+    "a whole `!object` output holding an unproven field",
+    flow("input: {x: !float, z: !float}", "nodes:", N, 'output: !object {"": "${input.x / input.z}"}'),
+    `flow output: ${EMPTY_KEY}`,
+    (root) => root.child("output").range,
+  ],
+  [
+    "a typed output name beside an untyped one",
+    flow("nodes:", N, "output:", '  "": !Any 2026-01-01', "  h: ${n.output}"),
+    EMPTY_OUTPUT,
+    (root) => root.child("output").keyRangeOf(""),
+  ],
+  [
+    "a binding record holding an unproven field",
+    flow("nodes:", N, echoX(`{"": ok, b: '\${n.output + 1}'}`), "output: 1"),
+    `node 'c' input 'x': ${EMPTY_KEY}`,
+    (root) => root.child("nodes").child("c").child("input").child("x").range,
+  ],
+  [
+    "an `ask` question record holding an unproven field",
+    flow(
+      "nodes:",
+      N,
+      "  h:",
+      "    kind: call",
+      "    call: ask",
+      "    input: {prompt: Pick, questions: [{\"\": '${n.output + 1}', header: P}]}",
+      "output: ${h.output}",
+    ),
+    `node 'h' input 'questions[0]': ${EMPTY_KEY}`,
+    (root) => root.child("nodes").child("h").child("input").child("questions").child(0).range,
+  ],
+  [
+    "a def's output its caller reads",
+    flow("defs:", def("{\"\": '${a.output}'}"), "nodes:", "  c: {kind: call, call: d}", "output: ${c.output}"),
+    EMPTY_OUTPUT,
+    (root) => root.child("defs").child("d").child("output").keyRangeOf(""),
+  ],
+  [
+    "a def's output its caller builds as unproven",
+    flow("defs:", def('{"": 1}'), "nodes:", "  c: {kind: call, call: d}", "output: ${c.output}"),
+    EMPTY_OUTPUT,
+    (root) => root.child("defs").child("d").child("output").keyRangeOf(""),
+  ],
+  [
+    "a loop's carried field",
+    flow("defs:", BUMP, "nodes:", '  l: {kind: loop, call: bump, input: {n: 0, "": x}, times: 2}', "output: 1"),
+    "loop node 'l' input names must be non-empty strings",
+    (root) => root.child("nodes").child("l").child("input").keyRangeOf(""),
+  ],
+])("%s is refused at load", async (_, text, message, where) => {
+  const error = await loadErrorAsync(loadConformanceFlow(text));
+  expect(error.message).toBe(message);
+  expect(error.diagnostic.frames.at(-1)!.range).toEqual(where(SourceDocument.parse(text).root) as never);
 });
 
-test("an empty key under another tag is the tag's to check", async () => {
-  const text = flow("nodes:", '  c: {kind: code, code: return 1, input: {x: !Any {"": 1}}, output: !int}', "output: 1");
-  await loadConformanceFlow(text);
+test.each<[string, string, unknown]>([
+  ["a top-level output name read from a node", outputs("{\"\": '${a.output}'}"), { "": "y" }],
+  ["a nested output record of literals", outputs('{r: {"": 1}}'), { r: { "": 1n } }],
+  ["a nested output record read from a node", outputs("{r: {\"\": '${a.output}'}}"), { r: { "": "y" } }],
+  ["an output list of records", outputs('[{"": 1}]'), [{ "": 1n }]],
+  ["a whole `!object` output read from a node", outputs("!object {\"\": '${a.output}'}"), { "": "y" }],
+  ["a nested record in a whole `!object` output", outputs('!object {r: {"": 1}}'), { r: { "": 1n } }],
+  ["a binding record of literals", flow("nodes:", echoX('{"": 1}'), "output: ${c.output}"), { "": 1n }],
+  ["a binding list of records", flow("nodes:", echoX('[{"": 1}]'), "output: ${c.output}"), [{ "": 1n }]],
+  ["a binding `!object` record", flow("nodes:", echoX('!object {"": 1}'), "output: ${c.output}"), { "": 1n }],
+  [
+    "a code node's input named ''",
+    flow(
+      "nodes:",
+      "  c:",
+      "    kind: code",
+      "    code: return inputs['']",
+      '    input: {"": 1}',
+      "    output: !int",
+      "output: ${c.output}",
+    ),
+    1n,
+  ],
+  [
+    "a def's output no caller reads",
+    flow("defs:", def("{\"\": '${a.output}'}"), "nodes:", A, "output: ${a.output}"),
+    "y",
+  ],
+])("%s loads and runs", async (_, text, output) => {
+  const result = await runFlow(await loadConformanceFlow(text), {}, { env });
+  expect(result.failure).toBeNull();
+  expect(result.output).toStrictEqual(output);
 });

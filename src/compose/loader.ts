@@ -90,7 +90,7 @@ import { maxToolIterationsError, readLlmConfig, validateLlmConfig } from "./node
 import { notTextError, valueTypeError } from "./nodes/base.ts";
 import { KINDS, REMOVED_KINDS } from "./nodes/index.ts";
 import { checkFlowCode, type CodeCheckOptions } from "./nodes/code.ts";
-import { callNestingScope } from "./nodes/resolver.ts";
+import { callNestingScope, checkRootOutputNames } from "./nodes/resolver.ts";
 import {
   type FlowIdentity,
   flowNodesCursor,
@@ -1484,6 +1484,7 @@ function checkRoot(flow: ComposedFlow): ComposedFlow {
   // Which flow is the run's root, and so which inputs are known at run start, is decided only
   // here.
   refuseInheritedLlmValues(flow);
+  checkRootOutputNames(flow);
   return flow;
 }
 

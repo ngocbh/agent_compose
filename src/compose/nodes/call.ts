@@ -28,7 +28,7 @@ import {
   readCallTarget,
   siteKey,
 } from "./base.ts";
-import { callableDisplay, type ChildSignature, childSignature, resolveChild } from "./resolver.ts";
+import { callableDisplay, type ChildSignature, readChildSignature, resolveChild } from "./resolver.ts";
 
 /**
  * Says whether a `call` node's `call:` value names a tool, which the node then runs as a TOOL
@@ -174,7 +174,7 @@ export class CallDescriptor extends NodeDescriptor {
       directive: this.callSite !== null,
     });
     const display = callableDisplay(this.call, this.childLabel, this.def);
-    const sig = childSignature(child);
+    const sig = readChildSignature(child);
     const errors: string[] = [];
     let node: CallNode | MapNode;
     let wiring: Map<string, unknown>;

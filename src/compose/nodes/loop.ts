@@ -62,7 +62,7 @@ import {
   readCallTarget,
   siteKey,
 } from "./base.ts";
-import { callableDisplay, childSignature, resolveChild } from "./resolver.ts";
+import { callableDisplay, readChildSignature, resolveChild } from "./resolver.ts";
 
 // Why a loop refuses what its tool returns.
 const TOOL_RESULT = "(a loop's tool returns the carried fields that change)";
@@ -256,7 +256,7 @@ export class LoopDescriptor extends NodeDescriptor {
       kind: this.kind,
       def: this.def,
     });
-    const sig = childSignature(child);
+    const sig = readChildSignature(child);
     const subject = `loop node ${reprText(this.id)}`;
     // The child's asserts ride its compiled boundary nodes, which every iteration's clone of the
     // body keeps.
