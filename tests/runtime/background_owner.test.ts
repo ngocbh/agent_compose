@@ -5,7 +5,7 @@
  */
 
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,11 +15,11 @@ import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { isLocked, lockFile, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
+import { freeLeases, leasePath } from "../../src/runtime/background_lease.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
-  leasePath,
   type LogOwner,
   type NoteEvent,
   type OwnerSegment,
@@ -168,12 +168,13 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   expect(stopped.calls).toBe(3);
 });
 
-test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
+test.each<[DeliveryRefusal, "dropped" | "settled" | "warned" | "kept"]>([
   ["ended", "dropped"],
   ["settled", "dropped"],
   ["inbox_closed", "settled"],
   ["key_reused", "warned"],
-])("an end note refused %s is dropped at the call's settle, else it settles refused; nothing throws out of the owner", async (reason, how) => {
+  ["too_large", "kept"],
+])("an end note refused %s is dropped at the call's settle, settles refused when it can never go, or stays open; nothing throws out of the owner", async (reason, how) => {
   const warnings: string[] = [];
   const sent: DeliveryOp[] = [];
   const deliver: BackgroundDeliver = async (_log, op) => {
@@ -185,10 +186,12 @@ test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
   const log = owners({ deliver, warn: (text) => void warnings.push(text) }).owners.forLog(LOG, { ...SEGMENT, onNote: (note) => void heard.push(note) });
   await adoptAndEnd(log, END);
   const settles = sent.filter((op) => op.kind === "background_settled");
-  expect(settles).toEqual(how === "dropped" ? [] : [{ kind: "background_settled", handle: H, outcome: "done", delivered: "refused", result: "exit 0" }]);
-  expect(heard.map((note) => [note.kind, note.seq])).toEqual(how === "dropped" ? [] : [["refused", 30]]);
+  const settling = how === "settled" || how === "warned";
+  expect(settles).toEqual(settling ? [{ kind: "background_settled", handle: H, outcome: "done", delivered: "refused", result: "exit 0" }] : []);
+  expect(heard.map((note) => [note.kind, note.seq])).toEqual(settling ? [["refused", 30]] : []);
   const why = `background call build 1 (handle '${H}')'s end note was refused (key_reused), so it settles refused: refused: key_reused`;
-  expect(warnings).toEqual(how === "warned" ? [why] : []);
+  const kept = `background call build 1 (handle '${H}') sent no end note, so it stays open: refused: too_large`;
+  expect(warnings).toEqual(how === "warned" ? [why] : how === "kept" ? [kept] : []);
   // The call is no longer this owner's.
   expect(liveOf(log)).toEqual([]);
 });
@@ -850,4 +853,83 @@ test("an owner whose last call settled keeps no scan: its next watch reads the l
   await timers.sleep(1_000);
   expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord"]);
   await background.detach(null);
+});
+
+/** The run's calls of `build` on inbox `m`: each open, or, when it owes notes, settled `held`. */
+function runCalls(...each: { handle: string; owner: string; owed?: number[] }[]): BackgroundState {
+  const b = new BackgroundState();
+  for (const { handle, owner, owed = [] } of each) {
+    const settled = owed.length > 0;
+    b.calls.set(handle, {
+      handle, inbox: "m", tool: "build", label: `build ${b.calls.size + 1}`, node: "chat", owner, startedAt: 0, yieldSeq: 1,
+      moved: "window", state: settled ? "settled" : "open", outcome: settled ? "done" : null, delivered: settled ? "held" : null,
+      settledAt: settled ? owed[0]! : null, why: null, notes: 0, sent: [], owed, endSent: null,
+    });
+  }
+  return b;
+}
+
+test("reconcile picks up the open calls no live owner runs, and the owed notes no live owner sends", async () => {
+  const log = realLog("reconcile.jsonl");
+  const alive = lockFile(leasePath(log, "p1")); // another process's owner, alive
+  const { owners: background } = owners({ newOwnerId: () => "o1" });
+  try {
+    const owner = background.forLog(log, { ...SEGMENT, log });
+    owner.owner();
+    owner.adopt(buildCall(new Promise(() => {})));
+    const calls = runCalls(
+      { handle: H, owner: "o1" }, // runs here
+      { handle: "r/chat/1/1", owner: "o1" }, // this owner's, which it no longer runs: its end note's send failed
+      { handle: "r/chat/1/2", owner: "p1" }, // runs in another process
+      { handle: "r/chat/1/3", owner: "dead" },
+      { handle: "r/chat/1/4", owner: "dead", owed: [7] },
+      { handle: "r/chat/1/5", owner: "p1", owed: [8] }, // the other process sends it
+      { handle: "r/chat/1/6", owner: "o1", owed: [9] }, // this owner's, which it no longer owes: its resend failed
+    );
+    expect(owner.loose(calls).map(({ kind, call }) => [call.handle, kind])).toEqual([
+      ["r/chat/1/1", "pick_up"],
+      ["r/chat/1/3", "pick_up"],
+      ["r/chat/1/4", "owed"],
+      ["r/chat/1/6", "owed"],
+    ]);
+    // A lease nobody may read, as another user's would be, reads as held, with one warning.
+    const unreadable = leasePath(log, "q1");
+    writeFileSync(unreadable, "");
+    chmodSync(unreadable, 0o000);
+    try {
+      const warned: string[] = [];
+      const loose = withWarnings((message) => void warned.push(message), () => owner.loose(runCalls({ handle: "r/chat/2/0", owner: "q1" })));
+      expect([loose, warned.length]).toEqual([[], 1]);
+      expect(warned[0]).toStartWith("can't tell whether the owner q1 of background calls of run log");
+    } finally {
+      chmodSync(unreadable, 0o600);
+    }
+  } finally {
+    alive.release();
+    await background.detach(null);
+  }
+});
+
+test("reconcile leaves an owed note this owner still holds to it", async () => {
+  const { owners: background } = owners({ newOwnerId: () => "o1" });
+  const owner = background.forLog(LOG, SEGMENT);
+  const hold = await background.hold(LOG);
+  owner.owner();
+  await adoptAndEnd(owner, END); // ends while held: settled held at seq 21, its end owed here
+  expect(owner.loose(runCalls({ handle: H, owner: "o1", owed: [21] }, { handle: "r/chat/1/9", owner: "o1", owed: [30] })).map(({ call }) => call.handle)).toEqual(["r/chat/1/9"]);
+  await hold.release();
+  await background.detach(null);
+});
+
+test("freeLeases removes the unlocked lease files of this log's owners that no call names, and only those", () => {
+  const log = realLog("alpha.jsonl");
+  const [dead, named, alive, other] = ["dead", "named", "alive", "x.bg-dead"].map((id) => leasePath(log, id)) as [string, string, string, string];
+  for (const path of [dead, named, other]) writeFileSync(path, "");
+  const lock = lockFile(alive);
+  try {
+    freeLeases(log, (owner) => owner === "named");
+    expect([dead, named, alive, other].map((path) => existsSync(path))).toEqual([false, true, true, true]);
+  } finally {
+    lock.release();
+  }
 });

@@ -445,14 +445,14 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 
 - `disposeBackground(log?)` detaches this process from the run's calls: each is aborted with a
   `BackgroundDetached`, an end that comes later is dropped, and no more of its notes go. Nothing is
-  appended, so the calls stay open, as after a crash. A call a segment still running here moves
-  afterwards is detached as it moves. It never throws for a log that is gone. A tool that keeps its work outside the
-  process, such as a shell, may leave it running on `BackgroundDetached` and stop it on any other
-  reason. Detaching is no stop: abort the run's `signal`, or `cancelBackground`, to end the calls.
+  appended, so the calls stay open, as after a crash, until the run's next `advance`
+  [reconciles](#after-a-restart) them. A call a segment still running here moves afterwards is
+  detached as it moves. It never throws for a log that is gone. Detaching is no stop: abort the
+  run's `signal`, or `cancelBackground`, to end the calls.
 - Each process that runs calls of a run is an **owner** with an id of its own, recorded on each
   call, and holds a lease while it does: the lock file `<log>.bg-<owner>.lock` beside the log,
   removed once its last call settles and it owes no note, or at detach. A crash leaves the file,
-  unlocked. Several processes can each own calls of one run.
+  unlocked, until a reconcile takes up its calls. Several processes can each own calls of one run.
 - An owner sees a record that settles its call, a cancel or the run's end made by another process,
   within `YIAN_BACKGROUND_WATCH_SECONDS` (1 s): while it has open calls and isn't moving the run, it
   reads the log's new records. It reads the run's end only while no process holds the log.
@@ -463,8 +463,31 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 - `backgroundCalls(log)` lists the calls a host must still mind, in yield order: those `open`,
   `owed` or `withdrawn`, and none once the run ended. It reads the log only and writes nothing.
   `inspectRun(log).background` gives every call of the run.
-- A later process doesn't pick up the calls of one that exited or detached yet: they stay open
-  until `cancelBackground` settles them, and a settled call's owed notes stay owed.
+
+#### After a restart
+
+Each `advance` of a run that hasn't ended reconciles its background calls first, under the log's
+lock, before it moves the run:
+
+- **An open call no live owner runs**, because its owner's lease is free (its process exited or
+  detached), or because this process's owner no longer runs it (its end note couldn't be sent),
+  gets a quiet **lost note**: an action of the tool `background`, signed by its label, keyed
+  `background:<handle>:lost`, saying ``build 1 (handle `…`) is run by no process any more:
+  outcome unknown; check before retrying.`` It settles the call `lost`, and `onNote` hears `end`
+  with `outcome: "lost"` and `quiet: true`. A resumable tool's call is settled lost too.
+- **A note no live owner will send**, a dead owner's or one this owner no longer holds, goes again,
+  keyed `background:<handle>:end:again:<seq>`, read from the log; a held end is written again with
+  no time, since when it ended is unknown there. While a hold stands in this process, the lost note
+  settles its call `held` instead, and the notes are owed here and go at the hold's release; this
+  process holds the dead owner's lease meanwhile, so the call reads `live` and no other process
+  sends them too.
+- **A refused note** follows one rule wherever it is sent: an end its inbox can't take (closed) or
+  whose key a host's send took settles its call `refused`, which drops what it owes (a call whose
+  end once reached the agent keeps `delivered: note`); any other refused note is dropped. A call
+  that ends while held on a closed inbox settles `refused` too.
+- A call another live owner runs is left to it, and so is one whose lease can't be probed, with a
+  warning. Once a reconcile takes up calls, the lease files beside the log that no process holds
+  and no open call names are removed.
 
 ### Pending host calls
 

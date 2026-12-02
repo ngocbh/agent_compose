@@ -733,6 +733,7 @@ const ROUND_TRIP_RECORDS: [string, RunRecord][] = [
   ["BackgroundCancelledRecord", new BackgroundCancelledRecord({ inbox: "m", handles: ["r/chat/1/0", "r/chat/1/1"], why: "host" })],
   ["BackgroundCancelledRecord of a stop, with its by", new BackgroundCancelledRecord({ inbox: null, handles: ["r/chat/1/0"], by: { kind: "host", name: "daemon" }, why: "stop" })],
   ["BackgroundCancelledRecord of an interrupt that names none", new BackgroundCancelledRecord({ inbox: "m", handles: [], why: "interrupt" })],
+  ["BackgroundSettledRecord of a lost call", new BackgroundSettledRecord({ handle: "r/chat/1/0", outcome: "lost", delivered: "refused", result: null })],
   ["RunCancelledRecord", new RunCancelledRecord()],
   ["InboxClosedRecord with its by", new InboxClosedRecord("msgs", { by: { kind: "user", name: "Ada" } })],
   ["InboxWithdrawnRecord with its by", new InboxWithdrawnRecord("msgs", [3], { by: { kind: "agent", name: "yian-chat" } })],

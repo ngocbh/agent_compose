@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { CaseFailure, checkCase, crashSweep, KINDS as RUNNERS, openBackgroundCuts, prepare, readCase, setUp, sweepable } from "./runner.ts";
 import type { Case, CaseContext } from "./runner.ts";
 import { openSqlite } from "../../src/platform.ts";
+import { backgroundCalls, disposeBackground } from "../../src/run.ts";
 import { BackgroundSettledRecord, NodeStepRecord, PoolCommitRecord, readRunLog, type RunRecord, SCHEMA_VERSION } from "../../src/runtime/log.ts";
 
 const CASES = fileURLToPath(new URL("./cases/", import.meta.url));
@@ -309,7 +310,7 @@ expect:
 });
 
 describe("the crash sweep and background calls", () => {
-  test("the cuts the sweep skips are exactly those whose prefix holds an open background call", async () => {
+  test("the cuts the sweep reads as a lost note are exactly those whose prefix holds an open background call", async () => {
     const id = "run-agent/background__wait_0_moves_at_once_and_the_note_starts_a_turn";
     const here = dirname(fileURLToPath(import.meta.url));
     const case_ = prepare(checkCase(readCase(readFileSync(join(here, "cases", `${id}.yaml`), "utf8"))));
@@ -321,13 +322,32 @@ describe("the crash sweep and background calls", () => {
       const y = seqOf((record) => record instanceof NodeStepRecord && Object.hasOwn(record.step, "background"));
       const n = seqOf((record) => record instanceof PoolCommitRecord && record.background !== null);
       expect([y, n]).toEqual([22, 38]);
-      expect([...openBackgroundCuts(records)]).toEqual(Array.from({ length: n - y }, (_, k) => y + k));
+      expect([...openBackgroundCuts(records).keys()]).toEqual(Array.from({ length: n - y }, (_, k) => y + k));
     } finally {
       rmSync(ctx.dir, { recursive: true, force: true });
     }
   });
 
-  test("it skips the cuts whose prefix holds an owed note too: from a held settle to the note sent again", async () => {
+  test("a cut detaches the cut run's background calls: each stays open in the log, and nothing of it runs", async () => {
+    const id = "run-agent/background__wait_0_moves_at_once_and_the_note_starts_a_turn";
+    const here = dirname(fileURLToPath(import.meta.url));
+    const case_ = prepare(checkCase(readCase(readFileSync(join(here, "cases", `${id}.yaml`), "utf8"))));
+    const ctx = setUp(case_, join(tmpdir(), "none"));
+    const seen = new Set<string>();
+    try {
+      await crashSweep(case_, ctx, {
+        beforeResume: (log) => {
+          for (const call of backgroundCalls(log)) seen.add(`${call.state} ${call.live}`);
+        },
+      });
+      expect([...seen]).toEqual(["open false"]);
+    } finally {
+      await disposeBackground();
+      rmSync(ctx.dir, { recursive: true, force: true });
+    }
+  }, SWEEP * 4);
+
+  test("it reads the cuts whose prefix holds an owed note so too: from a held settle to the note sent again", async () => {
     const id = "run-agent/background__a_held_note_is_owed_and_sent_at_release";
     const here = dirname(fileURLToPath(import.meta.url));
     const case_ = prepare(checkCase(readCase(readFileSync(join(here, "cases", `${id}.yaml`), "utf8"))));
@@ -341,7 +361,7 @@ describe("the crash sweep and background calls", () => {
       const again = seqOf((record) => record instanceof PoolCommitRecord && record.background !== null && "again" in record.background);
       expect([y, held, again]).toEqual([22, 38, 39]);
       // Open from the yield to the settle, then owed until the note goes again.
-      expect([...openBackgroundCuts(records)]).toEqual(Array.from({ length: again - y }, (_, k) => y + k));
+      expect([...openBackgroundCuts(records).keys()]).toEqual(Array.from({ length: again - y }, (_, k) => y + k));
     } finally {
       rmSync(ctx.dir, { recursive: true, force: true });
     }

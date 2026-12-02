@@ -323,19 +323,21 @@ test("background_settled settles an open call as it says, keeps its result, and 
   const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 14, record);
   expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
   expect(() => new BackgroundSettledRecord({ handle: H, outcome: "done", delivered: "note" as never, result: null })).toThrow(RangeError);
-  expect(() => new BackgroundSettledRecord({ handle: H, outcome: "lost" as never, delivered: "held", result: null })).toThrow(RangeError);
+  expect(() => new BackgroundSettledRecord({ handle: H, outcome: "cancelled" as never, delivered: "held", result: null })).toThrow(RangeError);
   const { log, state } = withOpenHandle();
   const settle = prepareDelivery(state, settleOp(H, "held")) as PreparedTransition;
   commitPrepared(log, state, settle);
   expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "done", delivered: "held", settledAt: settle.expectedSequence });
   expect((readRunLog(log.path).at(-1)!.record as BackgroundSettledRecord).result).toBe("ok");
-  expect((thrown(() => prepareDelivery(state, settleOp(H, "refused"))) as DeliveryRefused).reason).toBe("settled");
+  // Only a refused one of its own outcome, which drops what it owes, comes after it.
+  expect((thrown(() => prepareDelivery(state, settleOp(H, "none"))) as DeliveryRefused).reason).toBe("settled");
   expect((thrown(() => prepareDelivery(state, settleOp(OTHER, "refused"))) as DeliveryRefused).reason).toBe("unknown_call");
   // A replay settles it the same way, and refuses a second settle as a damaged log; a scan folds it too.
   const records = readRunLog(log.path);
   const replayed = replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow });
   expect(replayed.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
-  expect(() => prepareRecord(replayed, record)).toThrow(`background call '${H}' already settled`);
+  const held = new BackgroundSettledRecord({ handle: H, outcome: "done", delivered: "held", result: "ok" });
+  expect(() => prepareRecord(replayed, held)).toThrow(`background call '${H}' already settled`);
   const scan = emptyRunScan();
   for (const each of records) foldRunScan(scan, each);
   expect(scan.background.calls.get(H)).toEqual(state.background.calls.get(H)!);
@@ -352,6 +354,32 @@ function mapWithOpen(...handles: string[]): BackgroundState {
   });
   return b;
 }
+
+test("a lost note settles its call lost; a refused settle drops what a settled call owes, and a closed inbox can't hold one", () => {
+  const { log, state } = runningAgent("chat");
+  commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
+  const lost = prepareSend(state, "m", NOTE, `background:${H}:lost`, BY, { handle: H, lost: true }) as PreparedTransition;
+  commitPrepared(log, state, lost);
+  expect(state.background.calls.get(H)).toMatchObject({ state: "settled", outcome: "lost", delivered: "note", settledAt: lost.expectedSequence });
+  // A held end owes its note; a refused settle of its own outcome drops it, once.
+  const held = withOpenHandle();
+  commitPrepared(held.log, held.state, prepareDelivery(held.state, settleOp(H, "held")) as PreparedTransition);
+  const call = held.state.background.calls.get(H)!;
+  expect(call.owed).toHaveLength(1);
+  const other = thrown(() => prepareDelivery(held.state, { kind: "background_settled", handle: H, outcome: "failed", delivered: "refused", result: null })) as DeliveryRefused;
+  expect(other.reason).toBe("settled");
+  commitPrepared(held.log, held.state, prepareDelivery(held.state, settleOp(H, "refused", null)) as PreparedTransition);
+  expect(call).toMatchObject({ outcome: "done", delivered: "refused", owed: [] });
+  expect((thrown(() => prepareDelivery(held.state, settleOp(H, "refused", null))) as DeliveryRefused).reason).toBe("settled");
+  // A closed inbox can't hold a note.
+  const closed = withOpenHandle();
+  commitPrepared(closed.log, closed.state, prepareDelivery(closed.state, { kind: "close", inbox: "m" }) as PreparedTransition);
+  expect((thrown(() => prepareDelivery(closed.state, settleOp(H, "held"))) as DeliveryRefused).reason).toBe("inbox_closed");
+  const records = readRunLog(held.log.path);
+  const scan = emptyRunScan();
+  for (const envelope of records) foldRunScan(scan, envelope);
+  expect(scan.background).toEqual(held.state.background);
+});
 
 test("background_cancelled settles each call it names in one record; an interrupt's is kept as its inbox's cancel", () => {
   const record = new BackgroundCancelledRecord({ inbox: "m", handles: [H, OTHER], by: null, why: "host" });

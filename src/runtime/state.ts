@@ -1505,11 +1505,13 @@ export function prepareInboxClosed(state: RunState, inbox: string, by: Author | 
 
 /**
  * Prepare the settle of a background call its owner sends no note for: it ended while notes were
- * held, or the run refused its end note.
+ * held, or the run refused its end note. A settled call that owes notes, which can never go now,
+ * may be settled `refused` again with its own outcome: that drops what it owes.
  *
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result; `not_started`
  *   before its run start is complete; `unknown_call` when the run has no call of the handle,
- *   `settled` once it settled, `too_large` for a result over the run's `MAX_EVENT_BYTES`.
+ *   `settled` once it settled, `inbox_closed` for a `held` one whose inbox is closed, `too_large`
+ *   for a result over the run's `MAX_EVENT_BYTES`.
  * @throws RangeError when `settle` is no `BackgroundSettledRecord`'s fields.
  */
 export function prepareBackgroundSettled(
@@ -1529,7 +1531,12 @@ function settleRefusal(state: RunState, record: BackgroundSettledRecord): { reas
   const call = state.background.calls.get(record.handle);
   const handle = reprText(record.handle);
   if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
-  if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
+  // Notes a settled call owes that can never go are dropped by a refused one of its own outcome.
+  const drops = record.delivered === "refused" && call.owed.length > 0 && record.outcome === call.outcome;
+  if (call.state !== "open" && !drops) return { reason: "settled", message: `background call ${handle} already settled` };
+  if (record.delivered === "held" && state.waits.inboxes.get(call.inbox)?.closed === true) {
+    return { reason: "inbox_closed", message: `inbox ${reprText(call.inbox)} is closed, so no note of background call ${handle} can be held` };
+  }
   const size = record.result === null ? 0 : eventBytes(record.result);
   if (size <= state.runDefaults.maxEventBytes) return null;
   return { reason: "too_large", message: eventTooLarge(`the result of background call ${handle}`, size, state) };

@@ -272,8 +272,11 @@ A resume does this:
 1. Takes the log's lock, and drops a cut-off last line.
 2. Checks every record and the flow's fingerprint.
 3. Replays the log.
-4. Writes `run_resumed`, listing the nodes that started but never finished.
-5. Runs those nodes again first, then carries on with the rest of the graph.
+4. Settles each [background call](/agents/#background-calls) no live process runs with a quiet lost
+   note, and sends again the notes a dead process owed (see
+   [After a restart](/embedding/#after-a-restart)).
+5. Writes `run_resumed`, listing the nodes that started but never finished.
+6. Runs those nodes again first, then carries on with the rest of the graph.
 
 `greet` isn't run again: its value is in the log. In code, `advance({ log })` does the same; see
 [Embedding yian](/embedding/).
@@ -283,7 +286,7 @@ A resume does this:
 | Status | Means | What a resume does |
 |---|---|---|
 | `succeeded`, `failed`, `cancelled` | The run ended | Returns the recorded result and writes nothing |
-| `waiting` | Every unfinished node is waiting | Wakes the nodes whose answer or deadline has arrived; if none has and `--num-workers` is unchanged, writes nothing and returns `waiting` |
+| `waiting` | Every unfinished node is waiting | Wakes the nodes whose answer or deadline has arrived; if none has, no background call is left to reconcile and `--num-workers` is unchanged, writes nothing and returns `waiting` |
 | `stopped` | The host stopped the run (`run_stopped`) | Runs the stopped nodes again |
 | `crashed` | The process ended without a stop | Runs the unfinished nodes again, each counted as a crashed attempt |
 | `unstarted` | The process ended before the run's inputs were recorded | Refuses; delete the log and start the run again |

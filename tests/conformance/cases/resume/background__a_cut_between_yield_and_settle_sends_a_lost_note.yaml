@@ -1,0 +1,62 @@
+# `build` declares `background: {wait: 0}` and isn't resumable. Its call moves at once (its yield
+# is record 10), the agent answers, and the crash cuts the run as `heard` starts its take (record
+# 15), while the call still runs. The cut leaves its handle open and its owner's lease free. The
+# resume's reconcile, before `run_resumed`, gives the call a quiet lost note: an action of the tool
+# `background`, signed `build 1`, keyed `background:<handle>:lost`, which settles it `lost` (record
+# 16). The take reads it, and `report` tells of it.
+kind: resume
+flow: |
+  id: bg
+  name: bg
+  llm_config: {provider: openai, model: gpt-5.5}
+  input:
+    m: !Inbox(Message)
+  nodes:
+    chat:
+      kind: agent
+      prompt: build it
+      tools: [build]
+      steer_inbox: ${input.m}
+      background_tools: true
+      output: !str
+    heard: {kind: call, call: take, depends_on: [chat], input: {from: "${input.m}", take: all}}
+    report:
+      kind: agent
+      input: {got: "${heard.output.events}"}
+      prompt: "heard ${got}"
+      output: !str
+  output: ${report.output}
+run: {run_id: r1, num_workers: 0}
+host:
+  tools:
+    build:
+      description: Build the project.
+      background: {wait: 0}
+      parameters: {type: object}
+      results:
+      - {return: built, ends: never}
+  models:
+    chat:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: tool_call, id: c1, name: build, arguments: {}}
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: started}
+    report:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - {type: text, text: unknown; check before retrying}
+  crash_after_record: 15
+expect:
+  output: {status: succeeded, output: unknown; check before retrying}
+  tool_calls: {build: [{args: {}, call_id: r1/chat/1/0, attempt: 1, node: chat}]}
+  trace: [[run_started, null, {effective_llm_by_static_path: {chat: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}, report: {model: gpt-5.5, provider: openai, _connection: {method: api_key, source: missing, endpoint: https://api.openai.com/v1}}}, num_workers: 0}], [pool_commit, __start__, {key: system.now}], [pool_commit, __start__, {key: system.run_id, value: r1}], [pool_commit, __start__, {key: system.today}], [pool_commit, __start__, {value: {}}], [node_started, __start__], [pool_commit, __start__, {value: {m: {inbox: m}}}], [node_succeeded, __start__, {commit: 6}], [node_started, chat], [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 8cb91cebd76da8f5a1b23a7d6453075e3f9aed0075a3508cd0b7d4073f130fff, response_id: null, usage: null}}], [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}], [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: 2e4a43ca750a2e1e3b1effb311aab7d61352981c7b42a34719c6b84050525215, response_id: null, usage: null}}], [pool_commit, chat, {value: started}], [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11]}], [node_succeeded, chat, {commit: 12, messages: 13}], [node_started, heard], [pool_commit, __start__, {background: {handle: r1/chat/1/0, lost: true}, by: {kind: tool, name: build, node: chat, run: r1}, key: __start__.m, value: {author: build 1, parts: [{arguments: {handle: r1/chat/1/0, tool: build}, summary: 'build 1 (handle `r1/chat/1/0`) is run by no process any more: outcome unknown; check before retrying.', tool: background, type: action}], role: user}}], [run_resumed, null, {num_workers: 0, retry_node_ids: [heard]}], [node_started, heard], [pool_commit, heard, {closed: false, events: [16], inbox: m}], [node_succeeded, heard, {commit: 19}], [node_started, report], [node_step, report, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: unknown; check before retrying, type: text}], role: assistant}, purpose: chat, request_sha256: a4599cd69e3a8b9cd9e0dc27c049e6c6f4524338bf61ff493ee43b9125665e61, response_id: null, usage: null}}], [pool_commit, report, {value: unknown; check before retrying}], [pool_commit, report, {key: report.new_messages, steps: [22]}], [node_succeeded, report, {commit: 23, messages: 24}], [node_started, __end__], [pool_commit, __end__, {value: unknown; check before retrying}], [node_succeeded, __end__, {commit: 27}]]
