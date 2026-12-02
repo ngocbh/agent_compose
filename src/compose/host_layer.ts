@@ -1,12 +1,14 @@
 /**
  * The host layer: the fills a host passes `loadFlow` in code (`fill`, `fillText`, `id`), checked,
  * and written once as the text of one more filling, the outermost, which a run records as its
- * source's root (`<fill>`) and a resume reads back.
+ * source's root (`<fill>`) and a resume reads back; and the file such a root fills (`filledRoot`).
  *
- * Knows about: compose's flow templates, helpers and source layer, defaults, typesys.
+ * Knows about: compose's flow templates, helpers and source layer, defaults, typesys, and the
+ * `FlowSource` type of `runtime/log`.
  */
 
 import { current } from "../defaults.ts";
+import type { FlowSource } from "../runtime/log.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import {
   FileRef,
@@ -20,13 +22,23 @@ import {
 } from "../typesys/values.ts";
 import { LoadDiagnostics } from "./helpers/errors.ts";
 import { parseYamlLiteral } from "./source/index.ts";
-import { isPlainId, parseLayer, PLAIN_ID_RULE } from "./template.ts";
+import { isPlainId, parseLayer, PLAIN_ID_RULE, TEMPLATE_REF } from "./template.ts";
 
 /** A byte order mark at the start of a text. */
 const BOM = /^\uFEFF/;
 
 /** The host layer's name: its key in a run's recorded source, and how messages name it. */
 export const FILL_LAYER = "<fill>";
+
+/**
+ * Return the key of the file `source`'s root fills when the root is a host layer, the file a host
+ * or a person named; else the root's own key.
+ */
+export function filledRoot(source: FlowSource): string {
+  if (source.root !== FILL_LAYER) return source.root;
+  const refs = Object.entries(source.files[FILL_LAYER]?.refs ?? {});
+  return refs.find(([ref]) => ref.startsWith(TEMPLATE_REF))?.[1] ?? source.root;
+}
 
 /** What a host fills a flow with: `loadFlow`'s `fill` as yian values, its `fillText`, and its `id`. */
 export interface HostFills {
