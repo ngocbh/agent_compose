@@ -10,8 +10,11 @@ import { isList, isRecord, type Value, type ValueRecord } from "../../typesys/in
 import { shownText } from "../../typesys/values.ts";
 import { HoleError } from "./common.ts";
 
-/** How a parse reads `{{`: holes and the escape (a flow file), or not at all (a data file or a literal). */
-export type HoleMode = "holes" | "off";
+/**
+ * How a parse reads `{{`: holes and the escape (a flow file), the escape alone (a filling), or not
+ * at all (a data file or a literal).
+ */
+export type HoleMode = "holes" | "escape" | "off";
 
 /** The escape as written: `{{"{{"}}` reads as `{{`. */
 export const HOLE_ESCAPE = '{{"{{"}}';
@@ -55,10 +58,12 @@ export function holeName(text: string): string | null {
 
 /**
  * Read a scalar's decoded `text` for `{{`: each escape reads as `{{`, and each `{{name}}` whose
- * braces and name sit on one line is a hole. Mode `off` reads nothing. `doubleQuoted` says the
- * scalar is written in double quotes, where a refusal spells the escape `{{\"{{\"}}`.
+ * braces and name sit on one line is a hole. Mode `escape` reads the escape alone, and mode `off`
+ * nothing. `doubleQuoted` says the scalar is written in double quotes, where a refusal spells the
+ * escape `{{\"{{\"}}`.
  *
- * @throws HoleError, with no range, at the first `{{` that is neither the escape nor a hole.
+ * @throws HoleError, with no range, at the first `{{` that is neither the escape nor, in mode
+ *   `holes`, a hole.
  */
 export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): ReadHoles {
   if (mode === "off" || !text.includes("{{")) return { text, holes: [], whole: false };
@@ -81,9 +86,13 @@ export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): R
     while (first < last && text[first] === " ") first++;
     while (last > first && text[last - 1] === " ") last--;
     const name = text.slice(first, last);
-    if (!closed || !HOLE_NAME.test(name)) {
-      const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
+    const escape = doubleQuoted ? QUOTED_ESCAPE : HOLE_ESCAPE;
+    // In a filling, a `{{` right after a `$` gets the `$` advice a flow file's would.
+    if (!closed || !HOLE_NAME.test(name) || (mode === "escape" && text[at - 1] === "$")) {
       throw new HoleError(notAHole(text, at, closed ? close + 2 : -1, escape));
+    }
+    if (mode === "escape") {
+      throw new HoleError(`${shown(text, at, close + 2)} in a filling: a filling holds no hole; ${literalFix(escape)}`);
     }
     holes.push(Object.freeze({ name, start: out.length, end: out.length + close + 2 - at }));
     out += text.slice(at, close + 2);
@@ -94,12 +103,17 @@ export function readHoles(text: string, mode: HoleMode, doubleQuoted = false): R
   return { text: out, holes: Object.freeze(holes), whole };
 }
 
+/** The fix for a `{{` that is no hole: the escape, as `escape` spells it. */
+function literalFix(escape: string): string {
+  return `write a literal \`{{\` as \`${escape}\``;
+}
+
 /**
  * The message for the `{{` at `at` in `text`, which ends before `end` (`-1`: not closed on its
  * line); `escape` is the escape as the scalar writes it.
  */
 function notAHole(text: string, at: number, end: number, escape: string): string {
-  const fix = `write a literal \`{{\` as \`${escape}\``;
+  const fix = literalFix(escape);
   if (text[at - 1] === "$") {
     // GitHub Actions' `${{ ... }}`. In a text template `$$` reads as `$`, so the run of `$` before
     // the escape must be even there, or its last `$` opens a `${` once the escape reads as `{{`;

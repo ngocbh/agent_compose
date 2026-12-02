@@ -15,7 +15,7 @@ import { loadError } from "../helpers/declarations.ts";
 
 describe("readHoles", () => {
   test("text with no {{ reads as it is, in every mode", () => {
-    for (const mode of ["holes", "off"] as const) {
+    for (const mode of ["holes", "escape", "off"] as const) {
       expect(readHoles("Triage ${issue}.", mode)).toEqual({ text: "Triage ${issue}.", holes: [], whole: false });
     }
   });
@@ -44,6 +44,7 @@ describe("readHoles", () => {
       holes: [{ name: "x", start: 7, end: 12 }],
       whole: false,
     });
+    expect(readHoles(HOLE_ESCAPE, "escape")).toEqual({ text: "{{", holes: [], whole: false });
   });
 
   test("the reader takes time linear in the text", () => {
@@ -117,6 +118,17 @@ describe("readHoles refuses", () => {
 
   test("three braces are no hole", () => {
     expect(() => readHoles("{{{x}}}", "holes")).toThrow(/is not a hole/);
+  });
+
+  test("a filling holds no hole; any other {{ in it gets the flow file's message", () => {
+    expect(() => readHoles("Acme {{x}}", "escape")).toThrow(`'{{x}}' in a filling: a filling holds no hole; ${FIX}`);
+    expect(() => readHoles("{{café}}", "escape")).toThrow(`'{{café}}' is not a hole: ${NAME}; ${FIX}`);
+  });
+
+  test("in a filling, a {{ right after a $ gets the flow file's $ advice, a hole's name or not", () => {
+    for (const text of ["run ${{ x }}", "run ${{ secrets.T }}"]) {
+      expect(() => readHoles(text, "escape")).toThrow(`as \`$$${ESC}\` ${IN_TEMPLATE} and as \`$${ESC}\` ${ELSEWHERE}, ${INCLUDE}`);
+    }
   });
 });
 

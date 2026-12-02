@@ -23,7 +23,7 @@ import {
 } from "yaml";
 
 import { reprText, SourceRange } from "../../diagnostics.ts";
-import type { Value, ValueRecord } from "../../typesys/index.ts";
+import { isRecord, type Value, type ValueRecord } from "../../typesys/index.ts";
 import { tagSpelling } from "../../typesys/types.ts";
 import {
   type ArcSequence,
@@ -165,6 +165,16 @@ export interface IncludeSite {
   readonly range: SourceRange;
   /** `T` as written in `!include(T)`; `null` for a bare `!include`. */
   readonly type: string | null;
+}
+
+/** A value pass 2 places at a hole: definition `definition` of the layer document `layer`. */
+export interface Fill {
+  readonly layer: SourceDocument;
+  readonly definition: number;
+  /** The range of its name in the layer: where a listing says the hole was filled. */
+  readonly at: SourceRange | null;
+  /** A host's value: every string in it is marked `verbatim`. */
+  readonly verbatim: boolean;
 }
 
 /** Return `T` of a local tag `include(T)` (without its `!`), or null for any other tag. */
@@ -467,7 +477,7 @@ export class SourceDocument {
     included: ReadonlyMap<string, string> = NO_INCLUDES,
     typed: IncludedValues = NO_VALUES,
   ): SourceDocument {
-    return SourceDocument._compose(text, label, included, typed, false, "holes");
+    return SourceDocument._compose(text, label, included, typed, "none", "holes");
   }
 
   /**
@@ -478,19 +488,49 @@ export class SourceDocument {
    * @throws SourceSyntaxError as `parse` does, and at the first tag, anchor, alias or merge key.
    */
   static parseData(text: string, label: string): SourceDocument {
-    return SourceDocument._compose(text, label, NO_INCLUDES, NO_VALUES, true, "off");
+    return SourceDocument._compose(text, label, NO_INCLUDES, NO_VALUES, "data", "off");
   }
 
   /**
-   * @internal Parse `text` as `parse` does; `plain` refuses what `parseData` refuses, and `mode`
-   * says how `{{` reads.
+   * Parse a filling as `parseData` parses a data file, refusing every tag, anchor, alias and `<<:`
+   * merge key, except `!include` and `!include(str)`, which read as in a flow file (`included`
+   * maps each path to its file's text, as `parse` takes it). A `{{` reads only as the escape: a
+   * fill holds no hole.
+   *
+   * @throws SourceSyntaxError as `parseData` does; HoleError at a `{{` that isn't the escape.
+   */
+  static parseFilling(text: string, label: string, included: ReadonlyMap<string, string> = NO_INCLUDES): SourceDocument {
+    return SourceDocument._compose(text, label, included, NO_VALUES, "filling", "escape");
+  }
+
+  /**
+   * Return each entry of the top-level mapping `key` (a filling's `fill:`) as a `Fill` of this
+   * document, by name in written order; `verbatim` marks every string in them as a host's. Empty
+   * when the document has no such mapping.
+   */
+  fills(key: string, options: { verbatim?: boolean } = {}): Map<string, Fill> {
+    const found = new Map<string, Fill>();
+    const top = this._value;
+    if (!isRecord(top) || !Object.hasOwn(top, key) || !isRecord(top[key])) return found;
+    const section = this.root.child(key);
+    for (const name of Object.keys(top[key])) {
+      const definition = section.child(name)._definition!;
+      const at = section.keyRangeOf(name);
+      found.set(name, Object.freeze({ layer: this, definition, at, verbatim: options.verbatim ?? false }));
+    }
+    return found;
+  }
+
+  /**
+   * @internal Parse `text` as `parse` does; `refuse` refuses what `parseData` (`data`) or
+   * `parseFilling` (`filling`) refuses, and `mode` says how `{{` reads.
    */
   static _compose(
     text: string,
     label: string,
     included: ReadonlyMap<string, string>,
     typed: IncludedValues,
-    plain: boolean,
+    refuse: "none" | "data" | "filling",
     mode: HoleMode,
   ): SourceDocument {
     const source = normalizeBreaks(text);
@@ -517,7 +557,7 @@ export class SourceDocument {
     try {
       const isHole = mode === "off" ? null : (node: YAMLMap.Parsed) => holeShape(source, node, mode) !== null;
       flow = composeFlowDocument(source, {}, typed.values.size === 0 ? null : weigh, isHole);
-      if (plain) refuseNonPlain(flow, starts, spanOf);
+      if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "filling");
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
       built = build(flow, source, starts, spanOf, included, typed, mode);
       checkHolePlaces(built.definitions, built.holeDefs);
@@ -535,10 +575,12 @@ export class SourceDocument {
         const lineStart = source.lastIndexOf("\n", at - 1) + 1;
         const lineEnd = source.indexOf("\n", at);
         const line = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
-        if (mode === "holes" && line.includes("{{")) {
-          // The escape written as is after a `"` ends a double-quoted scalar at its own quote.
+        if (mode !== "off" && line.includes("{{")) {
+          // The escape written as is after a `"` ends a double-quoted scalar at its own quote; a
+          // filling holds no hole, so only a flow file gets the quoting hint.
           const escapeAt = line.indexOf(HOLE_ESCAPE);
-          message += `\n${escapeAt > 0 && line.lastIndexOf('"', escapeAt - 1) >= 0 ? QUOTED_ESCAPE_HINT : QUOTE_HINT}`;
+          if (escapeAt > 0 && line.lastIndexOf('"', escapeAt - 1) >= 0) message += `\n${QUOTED_ESCAPE_HINT}`;
+          else if (mode === "holes") message += `\n${QUOTE_HINT}`;
         }
         throw new SourceSyntaxError(message, pointRange(starts, at));
       }
@@ -579,7 +621,7 @@ export class SourceDocument {
 export function parseYamlLiteral(text: string): Value {
   let document: SourceDocument;
   try {
-    document = SourceDocument._compose(text, "<literal>", NO_INCLUDES, NO_VALUES, false, "off");
+    document = SourceDocument._compose(text, "<literal>", NO_INCLUDES, NO_VALUES, "none", "off");
   } catch (error) {
     // A range would count lines of the literal, not of the file it came from.
     if (error instanceof SourceSyntaxError) throw new SourceSyntaxError(error.message);
@@ -762,16 +804,19 @@ function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<num
 
 /**
  * Throw at the first tag, anchor, alias or `<<:` merge key in `flow`, in document order: a file
- * `!include(T)` reads is a plain value.
+ * `!include(T)` reads is a plain value. A `filling` may use `!include` and `!include(str)` on and
+ * in the values under its top-level `fill:`.
  *
  * @throws SourceSyntaxError at the first one.
  */
-function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf): void {
+function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf, filling: boolean): void {
   const contents = flow.document.contents;
-  const stack: ParsedNode[] = contents === null ? [] : [contents];
+  // Where a node sits: the top level, the `fill:` mapping, under it, or anywhere else.
+  type Place = "top" | "fill" | "in" | "out";
+  const stack: [ParsedNode, Place][] = contents === null ? [] : [[contents, "top"]];
   const fix = "write the value out in plain YAML";
   while (stack.length > 0) {
-    const node = stack.pop()!;
+    const [node, place] = stack.pop()!;
     if (isAlias(node)) {
       const at = pointRange(starts, node.range[0]);
       throw new SourceSyntaxError(`an alias (\`*${node.source}\`) can't be used here; ${fix}`, at);
@@ -780,12 +825,25 @@ function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: S
     const at = pointRange(starts, span.start);
     if (node.tag !== undefined || span.bare) {
       const tag = writtenTag(node.tag ?? "!");
-      throw new SourceSyntaxError(`a tag (\`${tag}\`) can't be used here; ${fix}`, at);
+      // A filling's own `!include` and `!include(str)` read as in a flow file, from its folder.
+      const read = filling && place === "in" && (tag === `!${INCLUDE_TAG}` || tag === `!${INCLUDE_TAG}(${TEXT_TYPE})`);
+      if (filling && place !== "in" && isIncludeTag(tag)) {
+        throw new SourceSyntaxError(`a filling's \`${tag}\` goes only on a value under \`fill:\`; write this value out here`, at);
+      }
+      if (!read && filling && isIncludeTag(tag)) {
+        throw new SourceSyntaxError(
+          `a filling can't use \`${tag}\`, since it can't see the flow template's typedefs; write the value, ` +
+            `or put the \`${tag}\` in the flow template`,
+          at,
+        );
+      }
+      if (!read) throw new SourceSyntaxError(`a tag (\`${tag}\`) can't be used here; ${fix}`, at);
     }
     if (node.anchor !== undefined) {
       throw new SourceSyntaxError(`an anchor (\`&${node.anchor}\`) can't be used here; ${fix}`, at);
     }
-    const children: ParsedNode[] = [];
+    const children: [ParsedNode, Place][] = [];
+    const inner: Place = place === "fill" || place === "in" ? "in" : "out";
     if (isMap(node)) {
       for (const pair of node.items) {
         const key = pair.key as ParsedNode;
@@ -793,11 +851,12 @@ function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: S
           const keyAt = pointRange(starts, key.range[0]);
           throw new SourceSyntaxError(`a \`<<:\` merge key can't be used here; ${fix}`, keyAt);
         }
-        children.push(key);
-        if (pair.value !== null) children.push(pair.value as ParsedNode);
+        children.push([key, inner]);
+        const value = place === "top" && isScalar(key) && key.source === "fill" ? "fill" : inner;
+        if (pair.value !== null) children.push([pair.value as ParsedNode, value]);
       }
     } else if (isSeq(node)) {
-      children.push(...(node.items as ParsedNode[]));
+      for (const item of node.items) children.push([item as ParsedNode, inner]);
     }
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]!);
   }
