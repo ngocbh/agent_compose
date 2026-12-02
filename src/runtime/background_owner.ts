@@ -22,7 +22,7 @@ import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { isLocked, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
   type BackgroundCancelWhy,
@@ -35,7 +35,7 @@ import {
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
-import type { BackgroundState } from "./background.ts";
+import type { BackgroundCall, BackgroundState } from "./background.ts";
 import { fileLease, type Lease, leasePath } from "./background_lease.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
 import { isMoot, OwedNotes, type Told } from "./background_owed.ts";
@@ -206,6 +206,12 @@ export class BackgroundOwners {
     for (const log of logs) this.#logs.delete(log.key);
     await Promise.all(logs.map((log) => log.detach()));
   }
+}
+
+/** A call of the run a reconcile takes up: an open one to pick up, or a settled one whose owed notes it sends. */
+export interface LooseCall {
+  readonly kind: "pick_up" | "owed";
+  readonly call: BackgroundCall;
 }
 
 /** A claim on a call's end: the claimer's id, and whether its result showed the end once the claim lapses. */
@@ -460,6 +466,36 @@ export class LogOwner {
       committed: () => (release(), queueMicrotask(() => this.#letGo())),
       drop: () => (release(), this.#letGo()),
     };
+  }
+
+  /**
+   * Sort the run's calls `background` for a reconcile, under the run's lock: each open call no live
+   * owner runs is picked up (`pick_up`), and each settled call that owes notes no live owner will
+   * send has them sent (`owed`). This owner's current taking is live, though an open call of it
+   * that it no longer runs (its end note's send failed) is picked up; any other owner is live
+   * while its lease is held. A lease that can't be probed reads as held, with a warning, so no call
+   * another process may run is picked up.
+   */
+  loose(background: BackgroundState): LooseCall[] {
+    const free = new Map<string, boolean>();
+    const isFree = (owner: string) => {
+      if (!free.has(owner)) {
+        try {
+          free.set(owner, !isLocked(leasePath(this.key, owner)));
+        } catch (error) {
+          this.#warn(`can't tell whether the owner ${owner} of background calls of run log ${this.#segment.log} is alive`, error);
+          free.set(owner, false);
+        }
+      }
+      return free.get(owner)!;
+    };
+    const loose: LooseCall[] = [];
+    for (const call of background.calls.values()) {
+      if (call.state === "open" && (call.owner === this.#id ? this.adopted(call.handle) === null : isFree(call.owner))) {
+        loose.push({ kind: "pick_up", call });
+      } else if (call.owed.length > 0 && call.owner !== this.#id && isFree(call.owner)) loose.push({ kind: "owed", call });
+    }
+    return loose;
   }
 
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */

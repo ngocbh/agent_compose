@@ -5,7 +5,7 @@
  */
 
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -850,4 +850,58 @@ test("an owner whose last call settled keeps no scan: its next watch reads the l
   await timers.sleep(1_000);
   expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord"]);
   await background.detach(null);
+});
+
+/** The run's calls of `build` on inbox `m`: each open, or, when it owes notes, settled `held`. */
+function runCalls(...each: { handle: string; owner: string; owed?: number[] }[]): BackgroundState {
+  const b = new BackgroundState();
+  for (const { handle, owner, owed = [] } of each) {
+    const settled = owed.length > 0;
+    b.calls.set(handle, {
+      handle, inbox: "m", tool: "build", label: `build ${b.calls.size + 1}`, node: "chat", owner, startedAt: 0, yieldSeq: 1,
+      moved: "window", state: settled ? "settled" : "open", outcome: settled ? "done" : null, delivered: settled ? "held" : null,
+      settledAt: settled ? owed[0]! : null, why: null, notes: 0, sent: [], owed, endSent: null,
+    });
+  }
+  return b;
+}
+
+test("reconcile picks up the open calls no live owner runs, and the owed notes no live owner sends", async () => {
+  const log = realLog("reconcile.jsonl");
+  const alive = lockFile(leasePath(log, "p1")); // another process's owner, alive
+  const { owners: background } = owners({ newOwnerId: () => "o1" });
+  try {
+    const owner = background.forLog(log, { ...SEGMENT, log });
+    owner.owner();
+    owner.adopt(buildCall(new Promise(() => {})));
+    const calls = runCalls(
+      { handle: H, owner: "o1" }, // runs here
+      { handle: "r/chat/1/1", owner: "o1" }, // this owner's, which it no longer runs: its end note's send failed
+      { handle: "r/chat/1/2", owner: "p1" }, // runs in another process
+      { handle: "r/chat/1/3", owner: "dead" },
+      { handle: "r/chat/1/4", owner: "dead", owed: [7] },
+      { handle: "r/chat/1/5", owner: "p1", owed: [8] }, // the other process sends it
+      { handle: "r/chat/1/6", owner: "o1", owed: [9] }, // this owner owes it
+    );
+    expect(owner.loose(calls).map(({ kind, call }) => [call.handle, kind])).toEqual([
+      ["r/chat/1/1", "pick_up"],
+      ["r/chat/1/3", "pick_up"],
+      ["r/chat/1/4", "owed"],
+    ]);
+    // A lease nobody may read, as another user's would be, reads as held, with one warning.
+    const unreadable = leasePath(log, "q1");
+    writeFileSync(unreadable, "");
+    chmodSync(unreadable, 0o000);
+    try {
+      const warned: string[] = [];
+      const loose = withWarnings((message) => void warned.push(message), () => owner.loose(runCalls({ handle: "r/chat/2/0", owner: "q1" })));
+      expect([loose, warned.length]).toEqual([[], 1]);
+      expect(warned[0]).toStartWith("can't tell whether the owner q1 of background calls of run log");
+    } finally {
+      chmodSync(unreadable, 0o600);
+    }
+  } finally {
+    alive.release();
+    await background.detach(null);
+  }
 });
