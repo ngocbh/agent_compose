@@ -2144,8 +2144,9 @@ export interface AdvanceOptions {
  * when the segment ends, a failed close reported as `runFlow` reports it.
  *
  * Before it moves an unfinished run, it reconciles the run's background calls under the lock:
- * each open one no live process runs settles with a quiet lost note, and the notes a dead process
- * owed go again (`LogOwner.reconcile`), unless a hold stands here.
+ * each open one no live process runs re-attaches when its tool is resumable and `beforeToolCall`,
+ * if given, lets it run again, else settles with a note, and the notes a dead process owed go
+ * again (`LogOwner.reconcile`), unless a hold stands here.
  *
  * `RunResumed` is written only when the last segment crashed or stopped (work in flight, a
  * recorded stop, or no `run_waiting` as its last frontier record), `numWorkers` changes, or a

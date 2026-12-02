@@ -319,7 +319,8 @@ settled call's own outcome drops what it owes, whose notes can never go; a held 
 After a restart, a call no live process runs gets a quiet lost note, keyed
 `background:<handle>:lost` and holding `background: {handle, lost: true}`, which settles it
 `outcome: lost`; a `background_settled` may hold `outcome: lost` too, when that note is held or
-refused.
+refused. A call re-attached after a restart is recorded by `background_attached` (`handle`,
+`owner`, `attempt`): the owner that runs it now, and its attempt, one more than its last.
 
 `background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
 one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`, or

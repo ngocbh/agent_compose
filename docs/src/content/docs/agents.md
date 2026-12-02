@@ -420,7 +420,8 @@ validator's output. Keep both free of effects: a checked call may be refused and
 A tool that passes `ctx.callId` to its service as an idempotency key can set `resumable: true`.
 When a crash or a stop cuts off an agent's call to it before the result is recorded, the resumed
 agent sends the call again, with the same `ctx.callId`, instead of telling the model the outcome
-is unknown. Leave it unset (`false`) for any tool that could act twice.
+is unknown. A call of it in the background re-attaches after a restart the same way. Leave it
+unset (`false`) for any tool that could act twice.
 
 Two options serve the host's check:
 
@@ -662,7 +663,8 @@ background**:
   the run's next `advance` [reconciles](/embedding/#after-a-restart) it first: the agent gets a
   quiet lost note, ``build 1 (handle `…`) is run by no process any more: outcome unknown; check
   before retrying.``, which settles the call `lost`. So does a call whose end note couldn't be sent at
-  all (a disk error, say). A resumable tool's call is settled lost too. The notes a dead process's
+  all (a disk error, say). A resumable tool's call re-attaches instead: it runs again under its
+  handle and label, its time limit counted from its first start. The notes a dead process's
   [hold](/embedding/#hold-background-notes) withheld go again then.
 
 ## Skills
