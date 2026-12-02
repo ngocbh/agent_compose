@@ -2,7 +2,7 @@
  * The host call `interrupt(log, inbox)` on a run log, live through this process's engine or
  * offline under the log's lock, and the agents it cuts.
  */
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import {
   close,
   complete,
   DeliveryRefused,
+  disposeBackground,
   interrupt,
   pendingCalls,
   replayRunLog,
@@ -37,6 +38,8 @@ import { outputTag } from "./helpers/output_tags.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "yian-interrupt-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// No test leaves a background call running into the next.
+afterEach(() => disposeBackground());
 
 let logs = 0;
 /** A fresh log path. */

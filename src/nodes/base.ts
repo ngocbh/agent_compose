@@ -766,6 +766,8 @@ export interface NodeBackground {
   claimLabel(label: string, tool: string, stem: string, failed?: string | null): LabelClaim;
   /** Hand this process a call that moved, once its yield committed. */
   adopt(call: AdoptedCall): void;
+  /** Read the run's log now for records another process made that stop this process's calls, as a moved call's progress does. */
+  look(): void;
   /** Send `text` to the agent as a note of the adopted call `handle`, quiet or loud; say whether it was sent. */
   note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }>;
   /**

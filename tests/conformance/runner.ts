@@ -99,6 +99,7 @@ import {
   replayRunLog,
   type AdvanceOptions,
   advance,
+  type BackgroundCallInfo,
   type BackgroundRunOptions,
   type NoteEvent,
   type NoteHold,
@@ -106,6 +107,7 @@ import {
   close,
   holdNotes,
   complete,
+  disposeBackground,
   interrupt,
   type RunInspection,
   type RunFlowOptions,
@@ -217,7 +219,7 @@ const RESULTS = {
   json: [["value"], ["text"], ["raises"]],
 } satisfies Record<Kind, readonly (readonly string[])[]>;
 const RUN_OPTIONAL: ReadonlySet<string> = new Set([
-  "trace", "events", "stream", "tool_calls", "gate_calls", "memory",
+  "trace", "events", "stream", "tool_calls", "gate_calls", "memory", "background",
 ]);
 const OPTIONAL: Partial<Record<Kind, ReadonlySet<string>>> = {
   run: RUN_OPTIONAL,
@@ -1467,6 +1469,8 @@ async function runCase(
   } catch (error) {
     return failureText(error);
   } finally {
+    // No case leaves a background call running, or watching its log, into the next.
+    await disposeBackground();
     if (ctx !== undefined) rmSync(ctx.dir, { recursive: true, force: true });
   }
 }
@@ -2970,6 +2974,15 @@ function output(result: RunResult, flow: ComposedFlow): Case {
 }
 
 /**
+ * Return `call`, one of a run result's background calls, in the form of `expect.background`: its
+ * fields but its owner id, start time and liveness, which change from run to run.
+ */
+function backgroundForm(call: BackgroundCallInfo): Case {
+  const { handle, inbox, tool, label, node, state, outcome, delivered } = call;
+  return { handle, inbox, tool, label, node, state, outcome, delivered };
+}
+
+/**
  * Return `entries` with run-level ones (node `null`) first, then each node's, nodes sorted; each
  * group keeps its order.
  */
@@ -3372,7 +3385,7 @@ async function actualRun(case_: Case, ctx: CaseContext): Promise<Record<string, 
     stream: chunks.map((chunk) => fields(chunk, flow)),
     tool_calls: Object.fromEntries([...calls].map(([name, list]) => [name, list.map(dataForm)])),
     gate_calls: scripted.gateCalls.map(dataForm),
-    ...(result !== undefined ? { output: output(result, flow) } : {}),
+    ...(result !== undefined ? { output: output(result, flow), background: result.background.map(backgroundForm) } : {}),
   };
   const texts = {
     ...Object.fromEntries(Object.entries(actual).map(([name, value]) => [name, spell(value as Value)])),
@@ -3421,7 +3434,7 @@ function checkResults(
     const form = actual["output"] as Case;
     compare("output", form, expect["output"], { byValue: form["status"] === "succeeded" });
   }
-  for (const name of ["memory", "memory_drift"]) {
+  for (const name of ["memory", "memory_drift", "background"]) {
     if (Object.hasOwn(expect, name)) compare(name, actual[name], expect[name]);
   }
   for (const name of REWRITTEN) {
@@ -3627,7 +3640,10 @@ async function checkInvariants(
     crashedAttempts: Object.fromEntries(inspection.crashedAttempts),
     failure: inspection.failure === null ? null : failureForm(inspection.failure, flow),
   });
-  compare(`inspectRun with the flow${at}`, form(inspectRun(log, { flow, env: options.env })), expected);
+  const exact = form(inspectRun(log, { flow, env: options.env }));
+  // The replay's background calls are the reducer's own; the check is that a scan of the records agrees.
+  const withCalls = { ...expected, background: exact.background };
+  compare(`inspectRun with the flow${at}`, exact, withCalls);
   const blind = form(inspectRun(log));
   const endSucceeded = envelopes.some(
     ({ kind, payload }) => kind === "node_succeeded" && payload["node_id"] === END_ID,
@@ -3638,9 +3654,9 @@ async function checkInvariants(
     state.ready.length > 0 &&
     (endSucceeded || state.terminalUnreachableFailure !== null);
   const allowed = corner
-    ? { ...blind, status: expected.status, endedAt: expected.endedAt, failure: expected.failure }
+    ? { ...blind, status: expected.status, endedAt: expected.endedAt, failure: expected.failure, background: exact.background }
     : blind;
-  compare(`inspectRun without the flow${at}`, allowed, expected);
+  compare(`inspectRun without the flow${at}`, allowed, withCalls);
   if (finished === null) return;
   if (result !== null) {
     const counted = Object.fromEntries(result.crashedAttempts);

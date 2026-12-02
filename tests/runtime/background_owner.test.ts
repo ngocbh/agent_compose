@@ -4,17 +4,22 @@
  * busy, on its own timers.
  */
 
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+import { Failure } from "../../src/diagnostics.ts";
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
-import { type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
+import { isLocked, lockFile, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
-import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundTimedOut } from "../../src/tools/background.ts";
+import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
+  leasePath,
   type LogOwner,
   type NoteEvent,
   type OwnerSegment,
@@ -24,12 +29,17 @@ import {
   BackgroundCancelledRecord,
   BackgroundSettledRecord,
   canonicalTyped,
+  encodeRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  NodeStepRecord,
   NodeWaitingRecord,
   PoolCommitRecord,
+  RecordEnvelope,
   RunCancelledRecord,
+  RunFailedRecord,
   type RunRecord,
+  SCHEMA_VERSION,
 } from "../../src/runtime/log.ts";
 import { DeliveryRefused, type DeliveryRefusal } from "../../src/runtime/state.ts";
 import { applyWaitsRecord, WaitsState } from "../../src/runtime/waits.ts";
@@ -44,7 +54,11 @@ const LOG2 = "/runs/s.jsonl";
 /** The run's recorded limits that cut a note. */
 const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024, maxNotes: 20 };
 /** What the segment that moved run `r` gives its owner. */
-const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS };
+const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS, watchSeconds: 1 };
+/** A lease that holds nothing, for logs that aren't files. */
+const NO_LEASE = () => ({ release() {} });
+/** The handles of this file's calls that `log` still has: it runs them, or still sends their ends. */
+const liveOf = (log: LogOwner) => [H, "r/chat/1/1", "r/chat/1/2"].filter((handle) => log.adopted(handle) !== null);
 /** A plain end. */
 const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
@@ -64,7 +78,7 @@ function owners(options: Partial<BackgroundOwnersOptions> = {}) {
     sent.push(op);
     return { seq: 20 + sent.length };
   };
-  const made = new BackgroundOwners({ deliver, newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0), ...options });
+  const made = new BackgroundOwners({ deliver, newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0), lease: NO_LEASE, ...options });
   return { owners: made, sent };
 }
 
@@ -76,7 +90,7 @@ test("an adopted call's end is sent once, keyed and signed by its label", async 
   expect(background.forLog(LOG, SEGMENT)).toBe(log);
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
-  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  expect(liveOf(log)).toEqual([H]);
   ended.resolve(END);
   await log.settledAll();
   expect(sent).toHaveLength(1);
@@ -88,7 +102,7 @@ test("an adopted call's end is sent once, keyed and signed by its label", async 
   });
   expect(sent[0]!.by).toEqual({ kind: "tool", name: "build", run: "r", node: "chat" });
   expect((sent[0] as { event: Message }).event).toMatchObject({ role: "user", author: "build 1" });
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("the owner sends with the delivery options, the clock and the limits of the segment that last moved the run", async () => {
@@ -142,7 +156,7 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   const timers = recordingSleeps(virtualScheduler(0), sleeps);
   const segmentSleeps: number[] = [];
   const scheduler = recordingSleeps(virtualScheduler(0), segmentSleeps);
-  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers }).forLog(LOG, { ...SEGMENT, scheduler });
+  const log = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers, lease: NO_LEASE }).forLog(LOG, { ...SEGMENT, scheduler });
   await adoptAndEnd(log, END);
   expect(sleeps).toEqual([100, 200, 400, 800, 1600, 3200, 5000]);
   // The run's clock never moved for it.
@@ -150,7 +164,7 @@ test("a note to a busy log is sent again, from 100 ms doubling to 5 s, on the ow
   expect(busy).toBe(-1);
   // The run's end stops the retries.
   const stopped = refusingAfter(2, "ended");
-  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0) }).forLog(LOG2, SEGMENT), END);
+  await adoptAndEnd(new BackgroundOwners({ deliver: stopped, newOwnerId: () => "o2", timers: virtualScheduler(0), lease: NO_LEASE }).forLog(LOG2, SEGMENT), END);
   expect(stopped.calls).toBe(3);
 });
 
@@ -176,7 +190,7 @@ test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
   const why = `background call build 1 (handle '${H}')'s end note was refused (key_reused), so it settles refused: refused: key_reused`;
   expect(warnings).toEqual(how === "warned" ? [why] : []);
   // The call is no longer this owner's.
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("an end note refused inbox_closed whose call settled meanwhile settles nothing, warns nothing and tells no one", async () => {
@@ -190,7 +204,7 @@ test("an end note refused inbox_closed whose call settled meanwhile settles noth
   const heard: NoteEvent[] = [];
   const log = owners({ deliver, warn: (text) => void warnings.push(text) }).owners.forLog(LOG, { ...SEGMENT, onNote: (note) => void heard.push(note) });
   await adoptAndEnd(log, END);
-  expect([ops, warnings, heard, log.live()]).toEqual([["send", "background_settled"], [], [], []]);
+  expect([ops, warnings, heard, liveOf(log)]).toEqual([["send", "background_settled"], [], [], []]);
 });
 
 test("a note or an end whose text can't be made is refused or warned of, and the owner never rejects", async () => {
@@ -224,7 +238,7 @@ test("a deliver or an end that fails is warned of, and nothing throws out of the
     `background call build 1 (handle '${H}') sent no end note, so it stays open: the disk is full`,
     `background call build 1 (handle '${H}') sent no end note, so it stays open: no end`,
   ]);
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("a warn that throws is caught, so the owner's end still never rejects", async () => {
@@ -239,7 +253,7 @@ test("a warn that throws is caught, so the owner's end still never rejects", asy
   const log = background.forLog(LOG, SEGMENT);
   await adoptAndEnd(log, END);
   expect(warned).toHaveLength(1);
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("a call this owner still has is refused a second adoption, and adopted again once it is done", async () => {
@@ -248,7 +262,7 @@ test("a call this owner still has is refused a second adoption, and adopted agai
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
   expect(() => log.adopt(buildCall(Promise.resolve(END)))).toThrow(new RangeError(`background call '${H}' is already adopted`));
-  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  expect(liveOf(log)).toEqual([H]);
   ended.resolve(END);
   await log.settledAll();
   await adoptAndEnd(log, END);
@@ -378,7 +392,7 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   expect(await log.note(H, "cleaning up", false)).toEqual({ sent: false, reason: "the call has ended" });
   ended.resolve(END);
   await log.settledAll();
-  expect([sent, log.live()]).toEqual([[], []]);
+  expect([sent, liveOf(log)]).toEqual([[], []]);
 });
 
 /** `map` with call `handle` settled as `outcome`. */
@@ -404,7 +418,7 @@ test("the owner aborts a live call only when a record settles it cancelled, with
   expect(whys).toEqual([[h1, "host"], [h3, "interrupt"]]);
   // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.
   await settleTicks();
-  expect(log.live().map((call) => call.handle)).toEqual([h2]);
+  expect(liveOf(log)).toEqual([h2]);
   expect(await log.note(h1, "still here", false)).toEqual({ sent: false, reason: "the call has ended" });
   expect(sent).toEqual([]);
 });
@@ -432,7 +446,7 @@ test("a call past its time limit is aborted on the owner's timers, and its end n
   // A tool that ignores its abort is dropped: its late value is never sent.
   late.resolve(END);
   await settleTicks();
-  expect([sent.length, log.live().map((each) => each.handle)]).toEqual([1, ["r/chat/1/1"]]);
+  expect([sent.length, liveOf(log)]).toEqual([1, ["r/chat/1/1"]]);
 });
 
 test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
@@ -484,7 +498,7 @@ function holding() {
     } else ops.push(op.kind);
     return { seq: at, record: null };
   };
-  const owners = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0) });
+  const owners = new BackgroundOwners({ deliver, newOwnerId: () => "o1", timers: virtualScheduler(0), lease: NO_LEASE });
   const log = owners.forLog(LOG, SEGMENT);
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
@@ -618,7 +632,7 @@ test("a claim holds back a call's end note, gives the claimer the whole end, and
   expect(sent).toEqual([]); // no note while the claim stands
   log.lapse("r/chat/2/0", [H]); // its claimer's result showed it
   await log.settledAll();
-  expect([sent, log.live()]).toEqual([[], []]);
+  expect([sent, liveOf(log)]).toEqual([[], []]);
 
   // A claim that lapses unshown, before or after the end, lets the end note go once.
   for (const lapseFirst of [true, false]) {
@@ -633,4 +647,207 @@ test("a claim holds back a call's end note, gives the claimer the whole end, and
     expect(sent.map((op) => (op as { key?: string }).key)).toEqual([`background:${H}:end`]);
     sent.length = 0;
   }
+});
+
+test("a detach aborts the calls still running, stops a note retrying on a busy log, forgets the log, and warns of nothing", async () => {
+  const warned: string[] = [];
+  let tries = 0;
+  const { owners: background } = owners({ deliver: async () => (tries++, { busy: true }), warn: (message) => void warned.push(message) });
+  const log = background.forLog(LOG, SEGMENT);
+  const reasons: unknown[] = [];
+  const running = Promise.withResolvers<CallEnd>();
+  log.adopt({ ...buildCall(Promise.resolve(END)), handle: "r/chat/1/1", abort: (reason) => void reasons.push(reason) });
+  log.adopt({ ...buildCall(running.promise), abort: (reason) => void reasons.push(reason) });
+  await until(() => tries >= 3); // the first call's note retries
+  await background.detach(LOG);
+  expect(reasons).toEqual([expect.any(BackgroundDetached)]); // only the call still running
+  const tried = tries;
+  running.resolve(END);
+  await settleTicks();
+  expect([tries, liveOf(log), warned]).toEqual([tried, [], []]);
+  expect(background.ownerOf(LOG)).toBeUndefined();
+  expect(await log.note(H, "50%", false)).toEqual({ sent: false, reason: "the call was detached" });
+});
+
+const dir = mkdtempSync(join(tmpdir(), "yian-background-owner-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A real, empty run log in this file's temp folder. */
+function realLog(name: string): string {
+  const path = join(dir, name);
+  writeFileSync(path, "");
+  return realpathSync(path);
+}
+
+test("an owner holds its lease from its first move to its last settling append, then removes the file", async () => {
+  const log = realLog("lease.jsonl");
+  const ids = ["o1", "o2"];
+  const deliver: BackgroundDeliver = async () => ({ seq: 1 });
+  const background = new BackgroundOwners({ deliver, newOwnerId: () => ids.shift()!, timers: virtualScheduler(0) });
+  const owner = background.forLog(log, { ...SEGMENT, log });
+  expect(owner.owner()).toBe("o1"); // the first move takes it
+  expect(isLocked(leasePath(log, "o1"))).toBe(true);
+  await adoptAndEnd(owner, END);
+  expect(existsSync(leasePath(log, "o1"))).toBe(false);
+  expect(owner.owner()).toBe("o2"); // a new taking, a new id
+  const other = new BackgroundOwners({ deliver, newOwnerId: () => "p1", timers: virtualScheduler(0) });
+  expect(other.forLog(log, { ...SEGMENT, log }).owner()).toBe("p1"); // a second owner of the same run
+  expect([isLocked(leasePath(log, "o2")), isLocked(leasePath(log, "p1"))]).toEqual([true, true]);
+  // A move that is dropped (its yield's write refused) with nothing else live gives the lease back.
+  const third = new BackgroundOwners({ deliver, newOwnerId: () => "q1", timers: virtualScheduler(0) });
+  const claim = third.forLog(log, { ...SEGMENT, log }).claimLabel("build", new BackgroundState(), "build", "build", LABELS);
+  expect(isLocked(leasePath(log, "q1"))).toBe(true);
+  claim.drop();
+  expect(existsSync(leasePath(log, "q1"))).toBe(false);
+  // A detach gives it back, and the owner forgets the log.
+  const fourth = background.forLog(log, { ...SEGMENT, log });
+  await background.detach(log);
+  expect(existsSync(leasePath(log, "o2"))).toBe(false); // a detach gives it back
+  const again = background.forLog(log, { ...SEGMENT, log });
+  expect(again).not.toBe(fourth);
+  await other.detach(null);
+  expect(existsSync(leasePath(log, "p1"))).toBe(false);
+});
+
+test("a committed yield whose call is never adopted gives the lease back; a cancel of the last live call does too", async () => {
+  const log = realLog("committed.jsonl");
+  let ids = 0;
+  const background = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), newOwnerId: () => `o${++ids}`, timers: virtualScheduler(0) });
+  const owner = background.forLog(log, { ...SEGMENT, log });
+  owner.claimLabel("build", new BackgroundState(), "build", "build", LABELS).committed(); // cancelled at its yield
+  await settleTicks();
+  expect(existsSync(leasePath(log, "o1"))).toBe(false);
+  owner.claimLabel("build", new BackgroundState(), "build", "build", LABELS).committed();
+  owner.adopt(buildCall(Promise.withResolvers<CallEnd>().promise));
+  await settleTicks();
+  expect(isLocked(leasePath(log, "o2"))).toBe(true); // adopted: held while it runs
+  owner.sawRecord(new RunCancelledRecord(), null);
+  expect(existsSync(leasePath(log, "o2"))).toBe(false); // at once, so a terminal result reads it dead
+  await owner.settledAll();
+});
+
+/** The line of `record` at `seq` of run `r`, as a log holds it. */
+function recordLine(seq: number, record: RunRecord): string {
+  return `${encodeRecord(new RecordEnvelope(SCHEMA_VERSION, "r", seq, record, "2026-01-01T00:00:00.000Z"))}\n`;
+}
+
+/** The yield of call `handle`, `build 1` of agent `chat`, which opens it. */
+function yieldOf(handle: string): NodeStepRecord {
+  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", cancelled: false };
+  return new NodeStepRecord("chat", 2, { kind: "tool_result", call_id: "c1", started_at: "2026-01-01T00:00:00.000Z", output: "Still running.", is_error: false, background });
+}
+
+/** A host's cancel of call `handle` of inbox `m`. */
+const cancelOf = (handle: string) => new BackgroundCancelledRecord({ inbox: "m", handles: [handle], why: "host" });
+
+/**
+ * An owner of the real, empty log `name` whose call `build 1` runs after its segment let go of the
+ * run, so its watch runs on `timers`; `seen` lists the records the owner took in, `aborts` the call's
+ * abort reasons, and `ended` ends it.
+ */
+function watchingOwner(name: string, how: { timers: Scheduler; scheduler?: Scheduler }) {
+  const log = realLog(name);
+  const background = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), newOwnerId: () => "o1", timers: how.timers });
+  const owner = background.forLog(log, { ...SEGMENT, log, scheduler: how.scheduler ?? SEGMENT.scheduler });
+  const records: RunRecord[] = [];
+  const saw = owner.sawRecord.bind(owner);
+  owner.sawRecord = (record, calls) => (records.push(record), saw(record, calls));
+  const moved = owner.moving();
+  const ended = Promise.withResolvers<CallEnd>();
+  const aborts: unknown[] = [];
+  owner.adopt({ ...buildCall(ended.promise), abort: (reason) => void aborts.push(reason) });
+  moved();
+  return { log, owner, background, ended, aborts, seen: () => records.map((record) => record.constructor.name) };
+}
+
+test("the watch reads records another writer appended, on the owner's timers, and reads a torn tail again next time", async () => {
+  const timers = virtualScheduler(0);
+  const run = virtualScheduler(0);
+  const { log, seen, background } = watchingOwner("watch.jsonl", { timers, scheduler: run });
+  appendFileSync(log, recordLine(0, cancelOf("r/other/1/0")));
+  const torn = recordLine(1, cancelOf(H));
+  appendFileSync(log, torn.slice(0, 20));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["BackgroundCancelledRecord"]);
+  appendFileSync(log, torn.slice(20));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
+  expect(run.now()).toBe(0); // the run's clock never moved for the watch
+  await background.detach(null);
+});
+
+test("the watch reads the run's end only once no process holds the log, then aborts the call with run_end", async () => {
+  const timers = virtualScheduler(0);
+  const { log, background, aborts: reasons } = watchingOwner("ended.jsonl", { timers });
+  const writer = lockFile(`${log}.lock`); // the writer that ends the run still holds the log
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  appendFileSync(log, recordLine(1, new RunFailedRecord(new Failure({ code: "graph.terminal_unreachable", message: "END is unreachable", nodeId: "chat" }))));
+  await timers.sleep(1_000);
+  expect(reasons).toEqual([]);
+  writer.release();
+  await timers.sleep(1_000);
+  expect(reasons.map((reason) => (reason as BackgroundCancelled).why)).toEqual(["run_end"]);
+  await background.detach(null);
+});
+
+/** `scheduler`, counting the sleeps that haven't woken or aborted yet. */
+function countingScheduler(scheduler: Scheduler): Scheduler & { pending(): number } {
+  let pending = 0;
+  return {
+    now: () => scheduler.now(),
+    sleep: (ms, signal) => {
+      pending++;
+      return scheduler.sleep(ms, signal).finally(() => void pending--);
+    },
+    pending: () => pending,
+  };
+}
+
+test("the watch arms no timer once the owner's last call settles, or once it detaches", async () => {
+  const timers = countingScheduler(virtualScheduler(0));
+  const { owner, ended, background } = watchingOwner("stops.jsonl", { timers });
+  await timers.sleep(1_000).then(() => timers.sleep(1_000)); // the watch looks, and sleeps again
+  expect(timers.pending()).toBe(1);
+  ended.resolve(END);
+  await owner.settledAll();
+  await settleTicks();
+  expect(timers.pending()).toBe(0);
+  const detached = watchingOwner("detached.jsonl", { timers });
+  expect(timers.pending()).toBe(1);
+  await detached.background.detach(null);
+  await settleTicks();
+  expect(timers.pending()).toBe(0);
+  await background.detach(null);
+});
+
+test("a look an abort listener starts within a look does nothing, so each record is taken in once", async () => {
+  const timers = virtualScheduler(0);
+  const { log, owner, background, seen } = watchingOwner("reenter.jsonl", { timers });
+  const moved = owner.moving();
+  // A tool whose abort listener reports progress, which looks at the log.
+  owner.adopt({ ...buildCall(new Promise(() => {})), handle: "r/chat/1/1", abort: () => owner.look() });
+  moved();
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  appendFileSync(log, recordLine(1, yieldOf("r/chat/1/1")));
+  appendFileSync(log, recordLine(2, cancelOf("r/chat/1/1")));
+  appendFileSync(log, recordLine(3, cancelOf(H)));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord", "BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
+  await background.detach(null);
+});
+
+test("an owner whose last call settled keeps no scan: its next watch reads the log from its start", async () => {
+  const timers = virtualScheduler(0);
+  const { log, owner, ended, background, seen } = watchingOwner("idle.jsonl", { timers });
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord"]);
+  ended.resolve(END);
+  await owner.settledAll();
+  const moved = owner.moving();
+  owner.adopt({ ...buildCall(new Promise(() => {})), handle: "r/chat/1/1" });
+  moved();
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord"]);
+  await background.detach(null);
 });

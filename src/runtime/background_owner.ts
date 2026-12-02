@@ -6,23 +6,28 @@
  * An owner outlives the segment that moved a call, so it keeps the delivery options, clock and
  * limits of the segment that last moved the run, reads that clock only for the time, and sleeps
  * only on its own timers. It aborts a call a record cancelled (a cancel, or the run's end), and
- * waits no longer for it.
+ * waits no longer for it. While it runs calls it holds a lease beside the log, and while no
+ * segment here moves the run it watches the log for records another process made. A host's detach
+ * lets go of all of it.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/background, runtime/background_notes (the notes' texts), runtime/engine (`DeliveryOp`),
- * runtime/log (`BackgroundSend`, records), runtime/state (`DeliveryRefused`), runtime/waits
- * (`withdrawableEvents`), tools/background (label rules, abort reasons), tools/gate (`isThenable`),
- * typesys.
+ * runtime/background, runtime/background_notes (the notes' texts), runtime/background_owed (unread
+ * and owed notes), runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records, the log's
+ * reader and lock probe), runtime/run_index (the run scan), runtime/state (`DeliveryRefused`),
+ * runtime/waits, tools/background (label rules, abort reasons), tools/gate (`isThenable`), typesys.
  */
+
+import { rmSync, statSync } from "node:fs";
 
 import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { lockFile, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
   type BackgroundCancelWhy,
+  BackgroundDetached,
   type BackgroundLabels,
   BackgroundTimedOut,
   labelStem,
@@ -33,17 +38,22 @@ import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
+import { isMoot, OwedNotes, type Told } from "./background_owed.ts";
 import type { DeliveryOp } from "./engine.ts";
 import {
   BackgroundCancelledRecord,
   type BackgroundSend,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  isRunLogLocked,
+  iterRunRecords,
   RunCancelledRecord,
+  RunLogChangedError,
   type RunRecord,
 } from "./log.ts";
+import { backgroundOf, emptyRunScan, foldRunScan, type RunScan, scanStatus } from "./run_index.ts";
 import { DeliveryRefused } from "./state.ts";
-import { type WaitsState, withdrawableEvents } from "./waits.ts";
+import type { WaitsState } from "./waits.ts";
 
 /** The owner's first wait before it sends a note to a busy log again; each later wait doubles. */
 const BUSY_FIRST_MS = 100;
@@ -56,17 +66,6 @@ const BUSY_MOST_MS = 5_000;
  */
 export type DeliverResult = { readonly seq: number | null; readonly record?: RunRecord | null } | { readonly busy: true };
 
-/** A note an owner sent: whose it is, what it says, and how the host hears of it once it is out. */
-interface Sent {
-  readonly call: AdoptedCall;
-  readonly event: object;
-  readonly kind: "end" | "note";
-  readonly quiet: boolean;
-  readonly outcome: CallEnd["outcome"] | null;
-  /** The seq it was first owed under, which keeps its place among owed notes; absent until owed. */
-  readonly first?: number;
-}
-
 /**
  * Deliver `op` to the run at `log` (its real path) with `options`, the delivery options of the
  * segment that last moved the run.
@@ -77,6 +76,8 @@ export type BackgroundDeliver = (log: string, op: DeliveryOp, options: unknown) 
 
 /** What `note()` answers once the call's end is out of its hands. */
 const ENDED = "the call has ended";
+/** What `note()` answers once this process detached from the run's calls. */
+const DETACHED = "the call was detached";
 
 /**
  * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
@@ -112,6 +113,8 @@ export interface OwnerSegment {
   readonly scheduler: Scheduler;
   /** From the run's recorded defaults. */
   readonly limits: NoteLimits;
+  /** `YIAN_BACKGROUND_WATCH_SECONDS`, from the run's recorded defaults: how often the watch reads the log. */
+  readonly watchSeconds: number;
 }
 
 /** How a process's owner reaches its runs, makes its ids, waits and warns. */
@@ -123,6 +126,8 @@ export interface BackgroundOwnersOptions {
   readonly timers?: Scheduler;
   /** Where the owner's warnings go: yian's `warn` by default. */
   readonly warn?: (message: string) => void;
+  /** Take the lease at a path (`leasePath`): `fileLease` by default. */
+  readonly lease?: (path: string) => Lease;
 }
 
 /** The parts of `BackgroundOwnersOptions` each `LogOwner` shares, with the defaults filled in, and whether a log's notes are held. */
@@ -131,7 +136,40 @@ interface OwnerPorts {
   readonly newOwnerId: () => string;
   readonly timers: Scheduler;
   readonly warn: (message: string) => void;
+  readonly lease: (path: string) => Lease;
   readonly held: (key: string) => boolean;
+}
+
+/** An owner's lease, held while it runs calls of a run; `release` gives it up. */
+export interface Lease {
+  release(): void;
+}
+
+/**
+ * The lease of owner `owner` of the run whose log's real path is `key`: a lock file beside the log,
+ * which only that owner's process locks, so a process sees from it alone whether the owner lives.
+ */
+export function leasePath(key: string, owner: string): string {
+  return `${key}.bg-${owner}.lock`;
+}
+
+/**
+ * Take the lock file at `path` (`lockFile`), made if missing; its release removes the file, then
+ * lets go of the lock, so a clean exit leaves none behind.
+ *
+ * @throws FileLockError when another holder has it, and `lockFile`'s other errors.
+ */
+export function fileLease(path: string): Lease {
+  const lock = lockFile(path);
+  return {
+    release: () => {
+      try {
+        rmSync(path, { force: true });
+      } finally {
+        lock.release();
+      }
+    },
+  };
 }
 
 /** A hold of a log's notes (`BackgroundOwners.hold`). */
@@ -153,8 +191,8 @@ export class BackgroundOwners {
   readonly #holds = new Map<string, number>();
 
   constructor(options: BackgroundOwnersOptions) {
-    const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn } = options;
-    this.#ports = { deliver, newOwnerId, timers, warn, held: (key) => this.#holds.has(key) };
+    const { deliver, newOwnerId = defaultRunId, timers = unrefScheduler, warn = yianWarn, lease = fileLease } = options;
+    this.#ports = { deliver, newOwnerId, timers, warn, lease, held: (key) => this.#holds.has(key) };
     this.timers = timers;
   }
 
@@ -200,6 +238,16 @@ export class BackgroundOwners {
     }
     return log;
   }
+
+  /**
+   * Detach this process from the calls of the log at `key` (its real path), or of every log for
+   * `null`, and forget the log (`LogOwner.detach`): a later segment starts it afresh.
+   */
+  async detach(key: string | null): Promise<void> {
+    const logs = key === null ? [...this.#logs.values()] : [this.#logs.get(key)].filter((log) => log !== undefined);
+    for (const log of logs) this.#logs.delete(log.key);
+    await Promise.all(logs.map((log) => log.detach()));
+  }
 }
 
 /** A claim on a call's end: the claimer's id, and whether its result showed the end once the claim lapses. */
@@ -230,9 +278,9 @@ function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
   return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
-/** Whether the run refused a delivery because it ended or the call settled, so no one waits for it. */
-function moot(error: unknown): boolean {
-  return error instanceof DeliveryRefused && (error.reason === "ended" || error.reason === "settled");
+/** The log as a watch that read none of it knows it. */
+function freshRead(): { scan: RunScan; end: number; runId: string | null; seq: number | null } {
+  return { scan: emptyRunScan(), end: 0, runId: null, seq: null };
 }
 
 /** One run log's owner in this process: the calls that moved here, and their ends. */
@@ -242,7 +290,9 @@ export class LogOwner {
   readonly #ports: OwnerPorts;
   #segment: OwnerSegment;
   #onNote: NoteListener | null = null;
+  /** The id of this taking of the lease, and the lease; both `null` between takings. */
   #id: string | null = null;
+  #lease: Lease | null = null;
   /**
    * The calls this owner still runs or still sends the end of, by handle, in adoption order, each
    * with the notes it numbered and whether its function returned.
@@ -256,10 +306,20 @@ export class LogOwner {
   readonly #warned = new Set<string>();
   /** The live calls a record cancelled, whose ends the run would refuse. */
   readonly #cancelled = new Set<string>();
-  /** The notes this owner sent that may be unread, by seq; read ones are dropped as the run is seen. */
-  readonly #unread = new Map<number, Sent>();
-  /** The notes this owner owes, by the seq they are owed under: withheld by a hold, or an end it held. */
-  readonly #owed = new Map<number, Sent>();
+  /** The notes this owner sent that may be unread, and those it owes. */
+  readonly #notes: OwedNotes;
+  /** Aborted, with a `BackgroundDetached`, once this process detached from the run's calls. */
+  readonly #detached = new AbortController();
+  /** How many segments of this process move the run now; the watch waits while one does. */
+  #moving = 0;
+  /** Stops the watch's sleep; `null` while no watch runs. */
+  #watch: AbortController | null = null;
+  /** The log as the watch read it, while a call is live: the scan of its records, and where the next one starts. */
+  #read = freshRead();
+  /** Whether the watch warned that it can't read the log. */
+  #watchWarned = false;
+  /** Whether a look is reading the log now: a look a call's abort starts within it does nothing. */
+  #looking = false;
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -267,6 +327,15 @@ export class LogOwner {
     this.#ports = ports;
     this.#segment = segment;
     this.refresh(segment);
+    this.#notes = new OwedNotes({
+      send: (op) => this.#send(op),
+      sendOp: (call, event, key, background) => this.#sendOp(call, event, key, background),
+      by: (call) => this.#by(call),
+      tell: (call, told) => this.#tell(call, told),
+      warn: (what, error) => this.#warn(what, error),
+      held: () => ports.held(key),
+      drained: () => this.#letGo(),
+    });
   }
 
   /** @internal Take `segment`'s delivery options, clock, limits and `onNote` from now on. */
@@ -280,18 +349,49 @@ export class LogOwner {
     this.#onNote = onNote;
   }
 
-  /** This process's owner id in the run: made at the first call, then kept for the log. */
+  /**
+   * This process's owner id in the run. The first call of a taking makes a fresh id and takes its
+   * lease (`leasePath`), held until no call or label claim of this owner is live and it owes no
+   * note: then the next call starts a new taking.
+   *
+   * @throws FileLockError, and `lockFile`'s other errors, when the lease can't be taken.
+   */
   owner(): string {
-    this.#id ??= this.#ports.newOwnerId();
+    if (this.#id === null) {
+      const id = this.#ports.newOwnerId();
+      this.#lease = this.#ports.lease(leasePath(this.key, id));
+      this.#id = id;
+    }
     return this.#id;
   }
 
   /**
-   * Take on `call`, whose yield committed: when it ends, send its end to its agent once.
+   * Give the lease back once this taking has nothing live: every call it adopted has sent or dropped
+   * its end, or was cancelled, no label claim stands, and it owes no note. A lease that won't go is
+   * warned of.
+   */
+  #letGo(): void {
+    if (this.#lease === null || this.#claims.size > 0 || this.#notes.owes()) return;
+    for (const handle of this.#live.keys()) if (!this.#cancelled.has(handle)) return;
+    const lease = this.#lease;
+    this.#lease = null;
+    this.#id = null;
+    try {
+      lease.release();
+    } catch (error) {
+      this.#warn(`the lease of background calls of run log ${this.#segment.log} wasn't given back`, error);
+    }
+  }
+
+  /**
+   * Take on `call`, whose yield committed: when it ends, send its end to its agent once. Once this
+   * process detached from the run, as a segment still running here moves a call, the call is
+   * detached at once: aborted with `BackgroundDetached`, its handle left open.
    *
    * @throws RangeError when this owner still has a call with its handle.
    */
   adopt(call: AdoptedCall): void {
+    if (this.#detached.signal.aborted) return call.abort(new BackgroundDetached());
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
     const live: LiveCall = { call, notes: 0, over: false, claim: null, claimed: [], stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
@@ -304,6 +404,12 @@ export class LogOwner {
       this.#live.delete(call.handle);
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
+      this.#letGo();
+      // An owner with no call left watches nothing, and keeps no scan of the log.
+      if (this.#live.size === 0) {
+        this.#stopWatch();
+        this.#read = freshRead();
+      }
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
@@ -314,11 +420,12 @@ export class LogOwner {
    * Send `text` to the agent as the next note of the adopted call `handle`, keyed
    * `background:<handle>:<n>` and signed as its end note is (`runningNote`); a quiet one is an
    * action. It resolves once the note lands, after any wait while another writer holds the log.
-   * Refused, saying why, once the call's function returned or the run's end cancelled it, past the
-   * run's `maxNotes`, or when the run refuses the send (it ended, the call settled, the inbox
-   * closed, a host took the key). Never rejects.
+   * Refused, saying why, once the call's function returned or the run's end cancelled it, once this
+   * process detached from the run's calls, past the run's `maxNotes`, or when the run refuses the
+   * send (it ended, the call settled, the inbox closed, a host took the key). Never rejects.
    */
   async note(handle: string, text: string, quiet: boolean): Promise<{ sent: boolean; reason?: string }> {
+    if (this.#detached.signal.aborted) return { sent: false, reason: DETACHED };
     const live = this.#live.get(handle);
     if (live === undefined || live.over || this.#cancelled.has(handle)) return { sent: false, reason: ENDED };
     const { limits } = this.#segment;
@@ -333,9 +440,10 @@ export class LogOwner {
       event = runningNote(call, text, quiet, limits);
       seq = (await this.#send(this.#sendOp(call, event, `background:${handle}:${n}`, { handle, note: n }))).seq!;
     } catch (error) {
-      return { sent: false, reason: moot(error) ? ENDED : error instanceof Error ? error.message : String(error) };
+      if (error instanceof BackgroundDetached) return { sent: false, reason: DETACHED };
+      return { sent: false, reason: isMoot(error) ? ENDED : error instanceof Error ? error.message : String(error) };
     }
-    await this.#landed(seq, { call, event, kind: "note", quiet, outcome: null });
+    await this.#notes.landed(seq, { call, event, kind: "note", quiet, outcome: null });
     return { sent: true };
   }
 
@@ -348,8 +456,9 @@ export class LogOwner {
    * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
    * being the tool's own label, which the run checked at its start; `k` is the first number above
    * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
-   * why it named no label. A fallback warns once, in the caller's context. The claim holds until
-   * `committed()` or `drop()`; a dropped number is free again.
+   * why it named no label. A fallback warns once, in the caller's context. The claim takes this
+   * owner's lease (`owner()`), and holds until `committed()` or `drop()`; a dropped number is free
+   * again, and a drop that leaves nothing live gives the lease back.
    *
    * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
@@ -387,9 +496,16 @@ export class LogOwner {
       yianWarn(failed === null ? `${why}, so it is signed \`${fallback}\`` : `${failed}, so its call is signed \`${fallback}\``);
       claimed = fallback;
     }
+    this.owner();
     this.#claims.add(claimed);
     const release = () => void this.#claims.delete(claimed);
-    return { label: claimed, committed: release, drop: release };
+    return {
+      label: claimed,
+      // The agent adopts the call synchronously right after this, unless its yield cancelled it,
+      // so a microtask later the lease is held only by an adopted call.
+      committed: () => (release(), queueMicrotask(() => this.#letGo())),
+      drop: () => (release(), this.#letGo()),
+    };
   }
 
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */
@@ -409,7 +525,7 @@ export class LogOwner {
       const settled = background.calls.get(call.handle);
       if (settled?.outcome === "cancelled") this.#cancel(call, settled.why ?? "run_end");
     }
-    for (const [seq, { call }] of this.#unread) if (!withdrawableEvents(waits, call.inbox).includes(seq)) this.#unread.delete(seq);
+    this.#notes.read(waits);
   }
 
   /**
@@ -427,26 +543,10 @@ export class LogOwner {
       for (const { call } of this.#live.values()) {
         if (why === "run_end" || background?.calls.get(call.handle)?.outcome === "cancelled") this.#cancel(call, why);
       }
-      if (record instanceof RunCancelledRecord) this.#forget();
+      if (record instanceof RunCancelledRecord) this.#notes.forget();
       return;
     }
-    if (!(record instanceof InboxWithdrawnRecord)) return;
-    const owes = record.by?.kind === "tool";
-    for (const seq of record.events) {
-      const sent = this.#unread.get(seq);
-      if (sent === undefined) continue;
-      this.#unread.delete(seq);
-      if (owes) this.#owed.set(seq, { ...sent, first: sent.first ?? seq });
-      else this.#tell(sent.call, { kind: "taken", quiet: sent.quiet, seq, outcome: sent.outcome });
-    }
-    // After the delivery that told of it has let go of the log.
-    if (owes && !this.#ports.held(this.key)) void Promise.resolve().then(() => this.sendOwed());
-  }
-
-  /** Forget the notes this owner owes or may withhold: the run ended, so none can go again. */
-  #forget(): void {
-    this.#unread.clear();
-    this.#owed.clear();
+    if (record instanceof InboxWithdrawnRecord) this.#notes.sawWithdraw(record);
   }
 
   /**
@@ -461,9 +561,8 @@ export class LogOwner {
     live?.stopped.resolve(null);
     // A claim whose end came already keeps it.
     for (const claimed of live?.claimed ?? []) claimed.resolve({ outcome: "cancelled", text: `${call.label} (handle \`${call.handle}\`) was cancelled.` });
-    for (const notes of [this.#owed, this.#unread]) {
-      for (const [seq, sent] of notes) if (sent.call.handle === call.handle) notes.delete(seq);
-    }
+    this.#notes.forgetCall(call.handle);
+    this.#letGo();
   }
 
   /** Stop `live`, still running at its time limit of `seconds`: abort it, and end it as timed out. */
@@ -530,9 +629,107 @@ export class LogOwner {
     return this.#ports.held(this.key);
   }
 
-  /** The calls this owner still runs, or whose end it still sends, in adoption order. */
-  live(): readonly AdoptedCall[] {
-    return [...this.#live.values()].map(({ call }) => call);
+  /**
+   * @internal This process's engine moves the run until the returned function is called: it hands
+   * the owner the run's records itself, so the watch stops, and starts again once no segment moves
+   * the run while a call is live.
+   */
+  moving(): () => void {
+    this.#moving++;
+    this.#stopWatch();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.#moving--;
+      this.#startWatch();
+    };
+  }
+
+  /** Watch the log every `watchSeconds`, on the owner's timers, while a call is live and no segment here moves the run. */
+  #startWatch(): void {
+    if (this.#watch !== null || this.#moving > 0 || this.#live.size === 0 || this.#detached.signal.aborted) return;
+    const watch = new AbortController();
+    this.#watch = watch;
+    void (async () => {
+      for (;;) {
+        try {
+          await this.#ports.timers.sleep(this.#segment.watchSeconds * 1000, watch.signal);
+        } catch {
+          return;
+        }
+        this.look();
+      }
+    })();
+  }
+
+  /** Stop the watch's sleep. */
+  #stopWatch(): void {
+    this.#watch?.abort();
+    this.#watch = null;
+  }
+
+  /**
+   * While the watch runs, read the records another process appended to the log since the last
+   * look, up to its last complete line (a torn tail is read again next time), and take in each as
+   * `sawRecord` does; once they end the run and no process holds the log, so no node it just made
+   * ready is missed, stop the calls the run's end cancelled. Never throws: a log the writer cut back
+   * is read again from its start, and any other failure is warned of once. A look started within a
+   * look, as a cancelled call's abort listener reports progress, does nothing.
+   */
+  look(): void {
+    if (this.#watch === null || this.#looking) return;
+    this.#looking = true;
+    const read = this.#read;
+    try {
+      if (statSync(this.key).size !== read.end) {
+        const after = read.end === 0 ? {} : { afterOffset: read.end, runId: read.runId, afterSeq: read.seq };
+        for (const { envelope, end, runId, seq } of iterRunRecords(this.key, after)) {
+          foldRunScan(read.scan, envelope);
+          Object.assign(read, { end, runId, seq });
+          this.sawRecord(envelope.record, read.scan.background);
+        }
+      }
+      const status = scanStatus(read.scan);
+      if ((status === "succeeded" || status === "failed" || status === "cancelled") && !isRunLogLocked(this.key)) this.#sawEnd(read.scan);
+    } catch (error) {
+      if (error instanceof RunLogChangedError) this.#read = freshRead();
+      else if (!this.#watchWarned) {
+        this.#watchWarned = true;
+        this.#warn(`background calls can't watch run log ${this.#segment.log}`, error);
+      }
+    } finally {
+      this.#looking = false;
+    }
+  }
+
+  /** Stop each live call the run's end, read in `scan`, cancelled; forget the notes, which can't go now. */
+  #sawEnd(scan: RunScan): void {
+    for (const call of backgroundOf(scan)) {
+      const live = this.#live.get(call.handle);
+      if (live !== undefined && call.outcome === "cancelled") this.#cancel(live.call, call.why ?? "run_end");
+    }
+    this.#notes.forget();
+  }
+
+  /**
+   * Detach this process from the run's calls: abort each with `BackgroundDetached`, wait no longer
+   * for its end (one that comes later is dropped), and send no more notes, owed ones included.
+   * Nothing is appended, so their handles stay open. Resolves once the notes being sent have landed
+   * or stopped.
+   */
+  async detach(): Promise<void> {
+    this.#detached.abort(new BackgroundDetached());
+    this.#stopWatch();
+    for (const live of this.#live.values()) {
+      if (!live.over) live.call.abort(new BackgroundDetached());
+      live.stopped.resolve(null);
+      live.claim?.shown.resolve(false);
+    }
+    this.#notes.forget();
+    await this.settledAll();
+    this.#claims.clear();
+    this.#letGo();
   }
 
   /** Resolve once every adopted call's end has been sent or dropped. */
@@ -570,54 +767,22 @@ export class LogOwner {
       }
       // The claimer's result that showed it settled it, as a cancel meanwhile did.
       if (live.claim !== null && ((await live.claim.shown.promise) || this.#cancelled.has(call.handle))) return;
+      if (this.#detached.signal.aborted) return;
       if (this.#ports.held(this.key)) return this.#settle(call, end, note, "held");
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;
     } catch (error) {
-      if (moot(error)) return;
+      if (isMoot(error)) return;
       if (!(error instanceof DeliveryRefused)) return this.#warn(`${named} sent no end note, so it stays open`, error);
       if (error.reason !== "inbox_closed") this.#warn(`${named}'s end note was refused (${error.reason}), so it settles refused`, error);
       return this.#settle(call, end, note, "refused");
     }
-    await this.#landed(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome });
+    await this.#notes.landed(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome });
   }
 
-  /** Keep `sent`, which landed at `seq`, as maybe unread: withheld at once while notes are held, else told to the host. */
-  async #landed(seq: number, sent: Sent): Promise<void> {
-    this.#unread.set(seq, sent);
-    if (this.#ports.held(this.key)) await this.withhold();
-    else this.#tell(sent.call, { kind: sent.kind, quiet: sent.quiet, seq, outcome: sent.outcome });
-  }
-
-  /**
-   * @internal Withdraw each note of this owner's that may be unread, by its seq and its call's own
-   * `by`; the notes the withdraw takes are owed, and the others were read. A refusal is warned of,
-   * unless the run ended, which forgets them. If no hold stands once the withdraws land, the owed
-   * notes go again.
-   */
-  async withhold(): Promise<void> {
-    const groups = new Map<string, [number, Sent][]>();
-    for (const [seq, sent] of this.#unread) {
-      const { inbox, tool, node } = sent.call;
-      const key = JSON.stringify([inbox, tool, node]);
-      groups.set(key, [...(groups.get(key) ?? []), [seq, sent]]);
-    }
-    for (const group of groups.values()) {
-      const { call } = group[0]![1];
-      for (const [seq] of group) this.#unread.delete(seq);
-      let taken: readonly number[];
-      try {
-        const { record } = await this.#send({ kind: "withdraw", inbox: call.inbox, events: group.map(([seq]) => seq), by: this.#by(call) });
-        taken = record instanceof InboxWithdrawnRecord ? record.events : [];
-      } catch (error) {
-        if (error instanceof DeliveryRefused && error.reason === "ended") return this.#forget();
-        this.#warn(`background call ${call.label}'s notes weren't withheld`, error);
-        continue;
-      }
-      for (const [seq, sent] of group) if (taken.includes(seq)) this.#owed.set(seq, { ...sent, first: sent.first ?? seq });
-    }
-    // The last hold may have been released while the withdraws were sent.
-    if (!this.#ports.held(this.key)) await this.sendOwed();
+  /** @internal Withhold this owner's unread notes (`OwedNotes.withhold`). */
+  withhold(): Promise<void> {
+    return this.#notes.withhold();
   }
 
   /**
@@ -631,38 +796,18 @@ export class LogOwner {
     try {
       seq = (await this.#send(op)).seq!;
     } catch (error) {
-      if (moot(error)) return;
+      if (isMoot(error)) return;
       return this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled ${delivered}, so it stays open`, error);
     }
-    if (delivered === "held") this.#owed.set(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome, first: seq });
+    if (delivered === "held") this.#notes.owe(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome, first: seq });
     this.#tell(call, { kind: delivered, quiet: false, seq, outcome: end.outcome });
     // The hold may have ended while the settle was sent.
     if (delivered === "held" && !this.#ports.held(this.key)) await this.sendOwed();
   }
 
-  /**
-   * @internal Send each owed note again, in the order they were first owed, until notes are held
-   * again: keyed `background:<handle>:end:again:<seq>`, `seq` the one it is owed under now, saying
-   * what it said. One the run refuses is dropped, warned of unless the inbox closed or the note
-   * went already; once the run ended, the rest are forgotten.
-   */
-  async sendOwed(): Promise<void> {
-    for (const [seq, sent] of [...this.#owed].sort(([, a], [, b]) => a.first! - b.first!)) {
-      if (this.#ports.held(this.key)) return;
-      // Another release may have sent it meanwhile.
-      if (!this.#owed.delete(seq)) continue;
-      const { call } = sent;
-      let again: number;
-      try {
-        again = (await this.#send(this.#sendOp(call, sent.event, `background:${call.handle}:end:again:${seq}`, { handle: call.handle, again: seq }))).seq!;
-      } catch (error) {
-        if (error instanceof DeliveryRefused && error.reason === "ended") return this.#forget();
-        const dropped = moot(error) || (error instanceof DeliveryRefused && error.reason === "inbox_closed");
-        if (!dropped) this.#warn(`background call ${call.label} (handle ${reprText(call.handle)})'s owed note wasn't sent`, error);
-        continue;
-      }
-      await this.#landed(again, sent);
-    }
+  /** @internal Send this owner's owed notes again (`OwedNotes.sendOwed`). */
+  sendOwed(): Promise<void> {
+    return this.#notes.sendOwed();
   }
 
   /** The send of `event`, a note of `call`, to its agent's inbox under `key`, for `background`. */
@@ -676,7 +821,7 @@ export class LogOwner {
   }
 
   /** Tell the host's `onNote` of what became of `call`'s note; one that throws or rejects is warned of. */
-  #tell(call: AdoptedCall, fields: Pick<NoteEvent, "kind" | "quiet" | "seq" | "outcome">): void {
+  #tell(call: AdoptedCall, fields: Told): void {
     const threw = (error: unknown) => this.#warn(`a host's onNote for background call ${call.label} threw`, error);
     try {
       const returned = this.#onNote?.({ log: this.#segment.log, handle: call.handle, ...fields });
@@ -698,12 +843,20 @@ export class LogOwner {
   /**
    * Deliver `op`, again after a wait on the owner's timers while another writer holds the log;
    * return its seq and record. A send always has a seq: a repeat's is the first send's.
+   *
+   * @throws BackgroundDetached once this process detached, before the next try.
    */
   async #send(op: DeliveryOp): Promise<{ readonly seq: number | null; readonly record: RunRecord | null }> {
+    const { signal } = this.#detached;
     for (let wait = BUSY_FIRST_MS; ; wait = Math.min(2 * wait, BUSY_MOST_MS)) {
+      signal.throwIfAborted();
       const delivered = await this.#ports.deliver(this.key, op, this.#segment.delivery);
-      if (!("busy" in delivered)) return { seq: delivered.seq, record: delivered.record ?? null };
-      await this.#ports.timers.sleep(wait);
+      if (!("busy" in delivered)) {
+        // Each note and settle is a time to read what others appended.
+        this.look();
+        return { seq: delivered.seq, record: delivered.record ?? null };
+      }
+      await this.#ports.timers.sleep(wait, signal);
     }
   }
 }

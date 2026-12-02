@@ -1,8 +1,10 @@
 /** Flows, tools and runs the tests of background tool calls share. */
 
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleepMs } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { buildGrow } from "../../src/compile/expand.ts";
 import { copyGraph } from "../../src/compile/model.ts";
@@ -292,6 +294,8 @@ export function replayLog(log: string, flow: ComposedFlow, options: { through?: 
 /** A stand-in `NodeBackground` (`fakeBackground`), which keeps what it adopted and the labels it holds claimed. */
 export interface FakeBackground extends NodeBackground {
   readonly adopted: AdoptedCall[];
+  /** How many times a moved call's progress asked to read the log. */
+  looks(): number;
   /** The labels claimed and neither committed nor dropped. */
   claims(): readonly string[];
   /** Each claim of a call's end made, as `[claimer, handle]`, and each lapse, as `[claimer, shown]`. */
@@ -330,8 +334,9 @@ export function fakeBackground(
 ): FakeBackground {
   const adopted: AdoptedCall[] = [];
   const labels = options.labels ?? { people: DEFAULT_PEOPLE, reserved: {} };
-  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0) });
-  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 } };
+  // The log isn't a file, so its lease holds nothing.
+  const owners = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
+  const segment = { runId: "r", log: "/fake/run.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 }, watchSeconds: 1 };
   const owner = owners.forLog("/fake/run.jsonl", segment);
   const run = new BackgroundState();
   // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
@@ -346,6 +351,7 @@ export function fakeBackground(
   const ends = new Map<string, PromiseWithResolvers<ClaimedEnd>>();
   const claimedEnds: [string, string][] = [];
   const lapsed: [string, readonly string[]][] = [];
+  let looks = 0;
   /** The progress of a call that runs here, by handle. */
   const here = new Map<string, () => string | null>();
   for (const call of run.calls.values()) {
@@ -390,6 +396,8 @@ export function fakeBackground(
     labels,
     holdsMessages: () => options.holds ?? true,
     cancelledSince: (inbox, _node, seq) => (options.cancels?.get(inbox) ?? -1) > seq,
+    look: () => void looks++,
+    looks: () => looks,
     adopt: (call) => {
       adopted.push(call);
       sign(call.label, true, call.handle, Number.MAX_SAFE_INTEGER);
@@ -624,4 +632,59 @@ export async function until(check: () => boolean): Promise<void> {
 /** Let the current tick's microtasks and timers run. */
 export async function settleTicks(): Promise<void> {
   for (let i = 0; i < 5; i++) await sleepMs(5);
+}
+
+/** A bounded child process of a test: its stdout's lines, one at a time, and its exit code. */
+export interface TestChild {
+  /** The next line it writes; rejects once it closes before one. */
+  line(): Promise<string>;
+  /** Its exit code once it closes (`null` when a signal ended it). */
+  readonly exited: Promise<number | null>;
+  /** Kill it unless it has exited. */
+  kill(): void;
+}
+
+/**
+ * Spawn the helper script `name` (in `tests/helpers/`) with `args` on this runtime, piping its
+ * stdout; it is killed after 20 s, and each helper also exits on its own by then.
+ */
+export function spawnChild(name: string, args: readonly string[]): TestChild {
+  const script = fileURLToPath(new URL(`./${name}`, import.meta.url));
+  // Without `--no-install`, Bun may try to install the script's imports from the network.
+  const flags = process.versions.bun === undefined ? [] : ["--no-install"];
+  const child = spawn(process.execPath, [...flags, script, ...args], { stdio: ["ignore", "pipe", "inherit"], timeout: 20_000 });
+  const lines: string[] = [];
+  const waiting: { resolve: (line: string) => void; reject: (error: Error) => void }[] = [];
+  let text = "";
+  let closed = false;
+  child.stdout!.on("data", (chunk: Buffer) => {
+    text += chunk.toString("utf8");
+    for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
+      const line = text.slice(0, end);
+      text = text.slice(end + 1);
+      const next = waiting.shift();
+      if (next === undefined) lines.push(line);
+      else next.resolve(line);
+    }
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("close", (code) => {
+      closed = true;
+      for (const next of waiting.splice(0)) next.reject(new Error(`${name} closed before a line: ${JSON.stringify(text)}`));
+      resolve(code);
+    });
+    child.once("error", reject);
+  });
+  return {
+    line: () => {
+      const line = lines.shift();
+      if (line !== undefined) return Promise.resolve(line);
+      if (closed) return Promise.reject(new Error(`${name} closed before a line: ${JSON.stringify(text)}`));
+      return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    },
+    exited,
+    kill: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    },
+  };
 }

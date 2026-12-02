@@ -1382,6 +1382,7 @@ test("inspectRun reads the run id, schema, fingerprint and last seq, with and wi
     wakeAt: null,
     unread: [],
     closedInboxes: [],
+    background: [],
   });
 
   const crashed = join(dir, "crash.jsonl");
@@ -1428,6 +1429,7 @@ test("inspectRun reads a running log with no record yet as running with nothing 
       wakeAt: null,
       unread: [],
       closedInboxes: [],
+      background: [],
     });
   } finally {
     log[Symbol.dispose]();

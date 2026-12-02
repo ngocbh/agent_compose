@@ -12,7 +12,7 @@ runs on disk, move messages and answers into them, and watch what they do. Insta
 | Import | What it's for |
 |---|---|
 | `@ngocbh/yian` | Load and run flows: `loadFlow`, `runFlow`, `advance`; `inputSchema` and `checkInputs` (see [Check inputs before a run](#check-inputs-before-a-run)); the host calls `send`, `withdraw`, `close`, `complete`, `release`, `interrupt`, `cancel`, `pendingCalls` and their errors `DeliveryRefused` and `RunBusyError`; `nodeView`, which reads one node of a run log (see [Inspect runs](#inspect-runs)); the types of the [`beforeToolCall`](#gate-tool-calls) hook (`BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource`, `FlowCallScope`); host tools (`tool`, `ToolContext`, `pending`, the tool errors); memories (`FileMemory`, `VectorDBMemory`, `MemoryBase`, `MemoryBusyError`, `ChangeIdReusedError`); `LoadError`, `Failure`, `Diagnostic`, and `FLOW_TEMPLATE`, the code of a load refused because the flow is a [flow template](/flows/#flow-templates) (`compose.flow_template`); `authoredText` and `escapeAuthorTags` (see [Label speakers for an outside agent](#label-speakers-for-an-outside-agent)) |
-| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, `inputSchema`, `checkInputs`, the host calls and their errors, `holdNotes` and its `NoteHold`, `cancelBackground` and its `CancelBackgroundOptions`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
+| `@ngocbh/yian/run` | Everything about runs: `runFlow`, `advance`, `inputSchema`, `checkInputs`, the host calls and their errors, `holdNotes` and its `NoteHold`, `cancelBackground` and its `CancelBackgroundOptions`, `disposeBackground`, `backgroundCalls`, plus `RunResult`, `runLogPath`, `inspectRun`, `loadRecordedFlow`, the types `RunFlowOptions`, `AdvanceOptions`, `BackgroundRunOptions`, `ReleaseOptions`, `MemoryDrift`, `EventHook`, `StreamHook` and the `beforeToolCall` types; for hosts that show runs, `LiveChannel`, `iterRunRecords`, `iterRunRecordsBackwards`, `runRecordAt`, `foldRunLog`, `agentCalls`, `agentCall`, `nodeView`, `updateRunIndex` and `readRunIndex`; `takeInboxes`, which reads a wait's `inbox` (one name, or the list a take of several reads) as a list; for runs that start flows of their own, `ChildFlows` and `childFlows`, and the checks they make of labels, `labelRefusal`, `labelsAlike` and `labelClashes` (see [Child flows](#child-flows)) |
 | `@ngocbh/yian/tools` | Tools without the run API: `registerTool`, `registeredTools`, `invokeTool`, `mcpServer` and the `Mcp*` errors, `pending`, `isPending`, the ask handler types `AskHandler` and `AskRequest`, and the `beforeToolCall` types |
 | `@ngocbh/yian/skills` | `loadSkills`, `loadSkillDir`, `defaultSkillRoots`, `Skill`, `SkillError` |
 | `@ngocbh/yian/platform` | yian's file lock and SQLite wrapper, for hosts that lock files the same way: `lockFile`, `waitForLock`, `isLocked`, `FileLockError`, `openSqlite`, `sqliteErrorCode`; and `syncFolder`, which makes a folder's new entries durable |
@@ -126,7 +126,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `events` | The events of this call |
 | `waits` | What a waiting run waits on: `node`, `callId`, `tool`, `inbox` (a list, for a take of several inboxes), `deadline`, `settled`, and `held` (whether [`beforeToolCall`](#gate-tool-calls) held the call) |
 | `unread` | At the end of a run, the messages no take read, as send seqs by inbox |
-| `background` | A waiting run's open [background calls](/agents/#background-calls): `handle`, `inbox`, `tool`, `label`, `node`, `owner`, `startedAt` (epoch ms), `state`, `outcome`, `delivered`, and `live` (whether this process runs it) |
+| `background` | A waiting run's open [background calls](/agents/#background-calls), or at a terminal status the calls the run's end cancelled: `handle`, `inbox`, `tool`, `label`, `node`, `owner`, `startedAt` (epoch ms), `state` (see [Background calls' lifetime](#background-calls-lifetime)), `outcome`, `delivered`, and `live` (whether its owner's lease is held) |
 | `crashedAttempts` | Node attempts a resume ran again after a crash, by node id |
 | `memoryDrift` | After `advance` recovers a crash or a stop, each memory that changed since the run started, the run's own writes included: `input`, `identity`, and the `recorded` and `current` versions |
 
@@ -422,6 +422,42 @@ of the run, for a policy of your own such as a cost cap, and returns `{release()
   hold stands.
 - `onNote` hears `taken` when this process sees the withdraw: one made here, or through the run's
   engine here. The `inbox_withdrawn` record, not `onNote`, is the source of truth.
+
+### Background calls' lifetime
+
+A run that returns `waiting` with [background calls](/agents/#background-calls) open holds only
+their work, in the process that runs them. Keep that process alive while it has open calls (the
+owner's own timers never hold it open), or detach them:
+
+```ts check=fragment
+import { backgroundCalls, disposeBackground } from "@ngocbh/yian/run";
+
+await disposeBackground(log); // or disposeBackground() for every run of this process
+const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ... }]
+```
+
+- `disposeBackground(log?)` detaches this process from the run's calls: each is aborted with a
+  `BackgroundDetached`, an end that comes later is dropped, and no more of its notes go. Nothing is
+  appended, so the calls stay open, as after a crash. A call a segment still running here moves
+  afterwards is detached as it moves. It never throws for a log that is gone. A tool that keeps its work outside the
+  process, such as a shell, may leave it running on `BackgroundDetached` and stop it on any other
+  reason. Detaching is no stop: abort the run's `signal`, or `cancelBackground`, to end the calls.
+- Each process that runs calls of a run is an **owner** with an id of its own, recorded on each
+  call, and holds a lease while it does: the lock file `<log>.bg-<owner>.lock` beside the log,
+  removed once its last call settles and it owes no note, or at detach. A crash leaves the file,
+  unlocked. Several processes can each own calls of one run.
+- An owner sees a record that settles its call, a cancel or the run's end made by another process,
+  within `YIAN_BACKGROUND_WATCH_SECONDS` (1 s): while it has open calls and isn't moving the run, it
+  reads the log's new records. It reads the run's end only while no process holds the log.
+- A call's `state` is `open` until it settles; then `owed` while a note of it is owed (a hold
+  withheld it, or it ended while held); `held` once a held end went after all, or once the run
+  ended with a note still owed, which can never go now; `withdrawn` when your `withdraw` took its
+  end; else `settled`. `live` says whether its owner's lease is held.
+- `backgroundCalls(log)` lists the calls a host must still mind, in yield order: those `open`,
+  `owed` or `withdrawn`, and none once the run ended. It reads the log only and writes nothing.
+  `inspectRun(log).background` gives every call of the run.
+- A later process doesn't pick up the calls of one that exited or detached yet: they stay open
+  until `cancelBackground` settles them, and a settled call's owed notes stay owed.
 
 ### Pending host calls
 
@@ -1017,10 +1053,10 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   far. The move waits for the answer up to `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) on the run's
   clock; a hook that throws, answers late or gives text that isn't well-formed costs the label,
   never the call. Once moved, its
-  `ctx.signal` is its own, aborted with a `BackgroundCancelled` when this process sees a record
-  cancel it (`why`: `model`, `host`, `interrupt`, `stop` or `run_end`), or a `BackgroundTimedOut` at its time
-  limit; a cancel or a run's end made by another process stops it when this process next advances
-  the run. Its
+  `ctx.signal` is its own, aborted with a `BackgroundCancelled` when a record cancels it (`why`:
+  `model`, `host`, `interrupt`, `stop` or `run_end`), made here or, within
+  `YIAN_BACKGROUND_WATCH_SECONDS`, by another process; a `BackgroundTimedOut` at its time limit; or
+  a `BackgroundDetached` when the host [detaches](#background-calls-lifetime) it. Its
   value, or what it throws, becomes the end note. Return `backgroundEnd({reply, note})` for two
   texts: `reply` is the result when the call ends in its window, `note` the end note's text once
   it moved. A `pending()` or a flow call returned after the move fails it. `backgroundEnd`, the
@@ -1057,7 +1093,8 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
 
 | Call | Gives |
 |---|---|
-| `inspectRun(log)` | Where a run stands, without the lock: `status` (`running`, `succeeded`, `failed`, `cancelled`, `unstarted`, `waiting`, `stopped`, `crashed`), `inFlight`, `waits`, `ready`, `wakeAt`, `unread`, the messages nothing has read yet as `{inbox, seq, by}`, and `closedInboxes`. Pass `{ flow }` (from `loadRecordedFlow`) for an exact `status` |
+| `inspectRun(log)` | Where a run stands, without the lock: `status` (`running`, `succeeded`, `failed`, `cancelled`, `unstarted`, `waiting`, `stopped`, `crashed`), `inFlight`, `waits`, `ready`, `wakeAt`, `unread`, the messages nothing has read yet as `{inbox, seq, by}`, `closedInboxes`, and `background`, the run's [background calls](#background-calls-lifetime). Pass `{ flow }` (from `loadRecordedFlow`) for an exact `status` |
+| `backgroundCalls(log)` | The run's background calls a host must still mind, and whether each owner's lease is held (see [Background calls' lifetime](#background-calls-lifetime)) |
 | `loadRecordedFlow(log)` | The flow the log recorded |
 | `iterRunRecords(log)` | The log's records, one by one, while another process may still be writing |
 | `iterRunRecordsBackwards(log)` | The same records newest first, read from the end, so a long run's latest records show without reading it all |

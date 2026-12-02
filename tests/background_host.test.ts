@@ -5,8 +5,8 @@
  * temp logs, with scripted models.
  */
 
-import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -19,11 +19,15 @@ import { virtualScheduler, withWarnings } from "../src/platform.ts";
 import { isActionMessage } from "../src/nodes/base.ts";
 import {
   advance,
+  backgroundCalls,
   cancel,
   cancelBackground,
   close,
+  disposeBackground,
   holdNotes,
+  inspectRun,
   interrupt,
+  loadRecordedFlow,
   type NoteEvent,
   pendingCalls,
   release,
@@ -51,6 +55,7 @@ import type { GatedCall } from "../src/tools/gate.ts";
 import type { ToolEntry } from "../src/tools/registry.ts";
 import {
   type BackgroundCancelled,
+  BackgroundDetached,
   type BackgroundOptions,
   DEFAULT_PEOPLE,
   isBackgroundCancelled,
@@ -71,6 +76,7 @@ import {
   settled,
   settleTicks,
   slowTool,
+  spawnChild,
   stepsOf,
   resultText,
   toolResultText,
@@ -82,6 +88,8 @@ import { callReply, rejected, serving, textReply, userText } from "./helpers/run
 
 const dir = mkdtempSync(join(tmpdir(), "yian-background-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// No test leaves a call running into the next.
+afterEach(() => disposeBackground());
 
 const env = hostEnv(dir);
 const model = new ScriptedModel([], { provider: "openai", model: "test-model" });
@@ -630,7 +638,7 @@ async function deliverElsewhere(log: string, flowText: string, op: DeliveryOp): 
   }
 }
 
-test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run", async () => {
+test("a call another process cancelled is stopped, with the cancel's reason, at this process's next advance of the run, if its watch hasn't yet", async () => {
   const flowText = chatLoop({ times: 3 });
   const moved = async () => {
     const build = slowTool({ wait: 0 });
@@ -639,8 +647,6 @@ test("a call another process cancelled is stopped, with the cancel's reason, at 
   };
   const cancelled = await moved();
   await deliverElsewhere(cancelled.log, flowText, { kind: "background_cancel", inbox: "m", why: "host" });
-  await settleTicks();
-  expect(cancelled.build.calls[0]!.ctx.signal.aborted).toBe(false);
   await send(cancelled.log, "m", userText("again"), { env: cancelled.env });
   await advance(cancelled.drive);
   expect((cancelled.build.calls[0]!.ctx.signal.reason as BackgroundCancelled).why).toBe("host");
@@ -1063,6 +1069,7 @@ test("a host withdraw that takes a call's end note leaves it withdrawn, and yian
   const taken = await withdraw(log, "m", { env }); // no by: every unread send
   expect(taken.map((event) => [event.seq, event.by])).toEqual([[endSeq, { kind: "tool", name: "build", run: expect.any(String), node: "loop#0/chat" }]]);
   expect(callOf(log, H)).toMatchObject({ delivered: "withdrawn", owed: [] });
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state])).toEqual([[H, "withdrawn"]]);
   expect(notes.at(-1)).toEqual({ log, handle: H, kind: "taken", quiet: false, seq: endSeq, outcome: "done" });
   // A hold has nothing left to withhold, and its release nothing to send.
   const records = readRunLog(log).length;
@@ -1527,4 +1534,167 @@ test("a cut end note says background_wait with the call's handle returns all of 
   expect((sendsOf(log).at(-1)!.value["parts"] as { text: string }[])[0]!.text).toEndWith("… cut at 5 characters; background_wait with its handle returns all of it");
   await advance(drive);
   expect(resultText(stepsOf(log, "loop#1/chat"), "w1")).toBe("No background calls are open.");
+});
+
+test("disposeBackground detaches: the calls abort with BackgroundDetached and their handles stay open", async () => {
+  const { log, build } = await movedCallWithNotes();
+  await disposeBackground(log);
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  expect(backgroundOfLog(log).map((call) => call.state)).toEqual(["open"]);
+  build.finish("too late");
+  await settleTicks();
+  expect(sendsOf(log).filter((send) => send.key?.startsWith("background:"))).toEqual([]);
+  await disposeBackground(); // every log; nothing left, no throw
+});
+
+test("an owner learns of a cancel made by another process and aborts its call", async () => {
+  const log = freshLog();
+  const child = spawnChild("yian-background-child.ts", [log, "move-and-wait"]);
+  try {
+    expect(await child.line()).toBe("moved");
+    await cancelBackground(log, "m", { env: hostEnv(dirname(log)) });
+    expect(await child.line()).toBe("aborted: BackgroundCancelled host");
+    expect(await child.exited).toBe(0);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // it let its lease go
+  } finally {
+    child.kill();
+  }
+}, 30_000);
+
+test("an owner learns that another process ended the run, once the log is at rest, and aborts its call", async () => {
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const child = spawnChild("yian-background-child.ts", [log, "move-and-wait"]);
+  try {
+    expect(await child.line()).toBe("moved");
+    await send(log, "m", userText("last"), { env });
+    const models = serving(new ScriptedModel([textReply("bye")], CONFIG));
+    // The loop's second turn answers, which ends the run here, in this process.
+    expect((await advance({ log, env, tools: { build: slowTool({ wait: 0 }).tool }, models })).status).toBe("succeeded");
+    expect(await child.line()).toBe("aborted: BackgroundCancelled run_end");
+    expect(await child.exited).toBe(0);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+  } finally {
+    child.kill();
+  }
+}, 30_000);
+
+test("a run that ends lists the background calls its end cancelled, and inspectRun shows them", async () => {
+  const { log, env, drive, H } = await movedCallWithNotes(2);
+  await send(log, "m", userText("last"), { env });
+  const result = await advance(drive); // the turn's answer ends the run
+  expect(result.status).toBe("succeeded");
+  expect(result.background.map((call) => [call.handle, call.outcome, call.state, call.delivered, call.live])).toEqual([[H, "cancelled", "settled", "none", false]]);
+  expect(inspectRun(log).background.map((call) => [call.state, call.outcome])).toEqual([["settled", "cancelled"]]);
+  expect(inspectRun(log, { flow: await loadRecordedFlow(log, { env }), env }).background.map((call) => call.state)).toEqual(["settled"]);
+  expect((await advance(drive)).background.map((call) => call.handle)).toEqual([H]); // an ended run's result, again
+});
+
+test("a cancelled run lists the background calls its end cancelled; a waiting run's open calls read live", async () => {
+  const { log, env, drive, H } = await movedCallWithNotes();
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["open", true]]);
+  await cancel(log, { env });
+  const result = await advance(drive);
+  expect([result.status, result.background.map((call) => [call.handle, call.outcome, call.live])]).toEqual(["cancelled", [[H, "cancelled", false]]]);
+});
+
+test("backgroundCalls lists open and owed calls, and whether each owner's lease is held; a held end that went is no longer listed", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"], ["build", {}, "c2"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const [H1, H2] = [handleOf(log, "c1"), handleOf(log, "c2")];
+  const hold = await holdNotes(log);
+  build.finish("built"); // the first call ends while held: it settles held, its end owed
+  await until(() => settled(log, H1));
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state, call.live])).toEqual([[H1, "owed", true], [H2, "open", true]]);
+  await hold.release();
+  await until(() => inspectRun(log).background[0]!.state === "held"); // its held end went after all
+  expect(backgroundCalls(log).map((call) => [call.handle, call.state])).toEqual([[H2, "open"]]);
+  await disposeBackground(log);
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["held", false], ["open", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]); // nothing left behind
+});
+
+test("a call that moves after its host detached the run, while a segment of it runs here, is detached at once", async () => {
+  const build = slowTool({ wait: 1 });
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const options = { log, env, tools: { build: build.tool }, models: serving(new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG)) };
+  await runFlow(await loadFlow(chatLoop({ times: 2 })), {}, options);
+  await send(log, "m", userText("go"), { env });
+  const going = advance(options);
+  await until(() => build.calls.length === 1);
+  await disposeBackground(); // the call is still in its 1 s window
+  const result = await going;
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  expect(result.background.map((call) => [call.state, call.live])).toEqual([["open", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+  build.finish("too late");
+  await settleTicks();
+  expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
+});
+
+test("an owner keeps its lease while it owes a note: a lone call that ended under a hold reads owed and live", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const H = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  build.finish("built");
+  await until(() => settled(log, H));
+  await settleTicks();
+  expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["owed", true]]);
+  await hold.release(); // its end goes, and the owner owes nothing more
+  await until(() => inspectRun(log).background[0]!.state === "held");
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["held", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+});
+
+test("once the run ends, a call that still owes its note reads held, and backgroundCalls lists nothing", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("bye")], CONFIG);
+  const { log, env, drive } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const H = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  build.finish("built"); // it ends under the hold: settled held, its end owed
+  await until(() => settled(log, H));
+  expect(backgroundCalls(log).map((call) => call.state)).toEqual(["owed"]);
+  await send(log, "m", userText("last"), { env });
+  const result = await advance(drive); // the hold still stands as the run ends
+  expect([result.status, result.background]).toEqual(["succeeded", []]);
+  expect(inspectRun(log).background.map((call) => [call.state, call.delivered])).toEqual([["held", "held"]]);
+  const flow = await loadRecordedFlow(log, { env });
+  expect(inspectRun(log, { flow, env }).background.map((call) => call.state)).toEqual(["held"]);
+  expect(backgroundCalls(log)).toEqual([]); // an ended run has nothing left to mind
+  await hold.release(); // its note can never go now
+  await until(() => readdirSync(dirname(log)).every((name) => !name.includes(".bg-")));
+});
+
+test("a lease that can't be probed reads its owner as not alive, with one warning, and never costs the result", async () => {
+  const { log, drive, H } = await movedCallWithNotes();
+  await disposeBackground(log);
+  const owner = callOf(log, H)!.owner;
+  // A lease file nobody may read, as another user's would be.
+  const lease = `${realpathSync(log)}.bg-${owner}.lock`;
+  writeFileSync(lease, "");
+  chmodSync(lease, 0o000);
+  try {
+    const warned: string[] = [];
+    const listed = withWarnings((message) => void warned.push(message), () => backgroundCalls(log));
+    expect(listed.map((call) => [call.handle, call.live])).toEqual([[H, false]]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toStartWith(`can't tell whether the owner of background call ${H} is alive: `);
+    const result = await withWarnings(() => {}, () => advance(drive));
+    expect([result.status, result.background.map((call) => call.live)]).toEqual(["waiting", [false]]);
+  } finally {
+    chmodSync(lease, 0o600);
+  }
+});
+
+test("disposeBackground of a log that is gone detaches its calls all the same, and of one never owned does nothing", async () => {
+  const { log, build } = await movedCallWithNotes();
+  rmSync(log);
+  await disposeBackground(log);
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  await disposeBackground(join(dirname(log), "never.jsonl"));
 });

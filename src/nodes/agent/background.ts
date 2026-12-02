@@ -412,6 +412,8 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         warned = true;
         warn(`tool \`${call.tool}\`'s progress isn't well-formed text, so it is left out`);
       }
+      // A moved call's progress is a time to learn of a cancel made elsewhere.
+      if (state === "moved") ports.background.look();
     },
     // A note before the yield is written is refused; once moved, the process sends it.
     note: async (text, options) => {

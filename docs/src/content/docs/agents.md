@@ -647,20 +647,23 @@ background**:
   follows. A call that interrupt's reply was still moving is cancelled as it moves: the model reads
   `Cancelled by the interrupt after 3 s.`
 - The run's end (success, failure or cancel) and a host stop settle the calls still running
-  `cancelled`, and no note follows. So a flow whose answer ends the run gains nothing from
-  `background_tools`. A call this process runs is stopped when such a record lands here. One that
-  another process cancelled, or whose run it ended, is stopped when this process next advances the
-  run; until then it runs on, to its own end or time limit at most, and its note is dropped.
+  `cancelled`, and no note follows; the run's result lists the calls its end cancelled
+  ([`RunResult.background`](/embedding/#runresult)). So a flow whose answer ends the run gains
+  nothing from `background_tools`. The process that runs a call stops it once it reads such a
+  record: at once when it lands there, else within `YIAN_BACKGROUND_WATCH_SECONDS` (1 s), the
+  watch on the log. Until then the call runs on, and its note is dropped.
 - A moved call runs beside the model's later calls, even for a tool whose calls never run together:
   such a tool must order its own work.
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
   `Inbox(str)`) runs its calls to their end, with one warning.
-- A call still running when its process exits is lost, as is a note still being sent again while
-  another writer holds the log: nothing settles the call yet, the run keeps listing it as open,
-  and it counts toward the cap. So does a call whose end note can't be sent at all (a disk error,
-  say), which is only warned of. A note a [hold](/embedding/#hold-background-notes) withheld stays
-  owed, and no later process sends it. `cancelBackground`, or the model's `background_cancel`,
-  settles the calls a process left open, and a cancelled call's owed notes are never sent.
+- A call still running when its process exits, or that its host
+  [detaches](/embedding/#background-calls-lifetime), is lost, as is a note still being sent again
+  while another writer holds the log: nothing settles the call yet, the run keeps listing it as
+  open, and it counts toward the cap. So does a call whose end note can't be sent at all (a disk
+  error, say), which is only warned of. A note a [hold](/embedding/#hold-background-notes)
+  withheld stays owed, and no later process sends it. `cancelBackground`, or the model's
+  `background_cancel`, settles the calls a process left open, and a cancelled call's owed notes
+  are never sent.
 
 ## Skills
 

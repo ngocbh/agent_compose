@@ -221,6 +221,7 @@ function backgroundCapability(
     cancelledSince: (inbox, node, seq) => background.cancelledSince(inbox, node, seq),
     claimLabel: (label, tool, stem, failed) => guarded(() => background.claimLabel(label, tool, stem, failed)),
     adopt: (call) => guarded(() => background.adopt(call)),
+    look: () => background.look(),
     note: (handle, text, quiet) => background.note(handle, text, quiet),
     claim: (inbox, handle, claimer) => background.claim(inbox, handle, claimer),
     lapse: (claimer, shown) => background.lapse(claimer, shown),
