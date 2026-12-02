@@ -60,9 +60,15 @@ describe("host fills", () => {
     expect(error.message).toBe(message);
   });
 
-  test("a root named <fill> is refused with fills", async () => {
-    const error = await loadErrorAsync(loadFlow(GREET, { searchPaths: [tmp], sourceLabel: "<fill>", env: NO_ENV, fill: { who: "A" } }));
-    expect(error.message).toBe("<fill> is the host layer's name; rename the file");
+  test.each([
+    ["<fill>", { who: "A" }],
+    ["<fill>", null],
+    ["<fill>~2", null],
+    ["sub/<fill>~1~1", { who: "A" }],
+  ])("a root labelled %j is refused, with fills or without (%j): only a host layer is keyed so", async (label, fill) => {
+    const name = label.replace(/^sub\//, "");
+    const error = await loadErrorAsync(loadFlow(GREET, { searchPaths: [tmp], sourceLabel: label, env: NO_ENV, fill }));
+    expect(error.message).toBe(`${name} is the host layer's name; rename the file`);
   });
 
   test("an !include of a file named <fill> beside the root is refused with fills, at the !include", async () => {
@@ -153,6 +159,51 @@ describe("host layers in a chain and under a host", () => {
     const again = await loadFlowSource(flow.source!, { env: NO_ENV });
     expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
     expect(await output(again)).toBe("Ada: hi");
+  });
+});
+
+describe("a host layer is known by its place: a run's root, or a host child's", () => {
+  /** A host resolver that fills each child it loads with `w`, by file name, and is the child's own resolver. */
+  const nested: ChildResolver = async (path, _version, from) => {
+    const label = `${path.replace(/^\.\//, "")}.yaml`;
+    const fill = { w: label === "leaf.yaml" ? "L" : "M" };
+    return loadFlow(readFileSync(join(from, label), "utf8"), { childResolver: nested, baseDir: from, sourceLabel: label, env: NO_ENV, fill });
+  };
+
+  test("three host-filled levels in one folder resume, the deepest host layer keyed <fill>~1~1", async () => {
+    writeFileSync(join(tmp, "leaf.yaml"), 'id: leaf\nname: leaf\nnodes:\n  v: !str "{{w}}"\noutput: ${v.output}\n');
+    const MID = 'id: mid\nname: mid\nuses:\n  l: ./leaf\nnodes:\n  a: {kind: call, call: l}\n  v: !str "{{w}}+${a.output}"\noutput: ${v.output}\n';
+    writeFileSync(join(tmp, "mid.yaml"), MID);
+    const main = MID.replace("id: mid\nname: mid", "id: main\nname: main").replace("l: ./leaf", "l: ./mid");
+    const flow = await loadFlow(main, { childResolver: nested, baseDir: tmp, sourceLabel: "main.yaml", env: NO_ENV, fill: { w: "T" } });
+    expect(Object.keys(flow.source!.files)).toContain("<fill>~1~1");
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+    expect([await output(flow), await output(again)]).toEqual(["T+M+L", "T+M+L"]);
+  });
+
+  /** A recorded source under the code root `code/`, whose file `named` fills `../out/t.yaml`, outside it. */
+  function forged(root: string, named: string, text: string) {
+    mkdirSync(join(tmp, "code"));
+    const t = 'id: t\nname: t\nnodes:\n  v: !str "OUTSIDE {{w}} {{z}}"\noutput: ${v.output}\n';
+    const files: Record<string, { text: string; refs: Record<string, string> }> = {
+      [named]: { text, refs: { "template:../out/t": "../out/t.yaml" } },
+      "../out/t.yaml": { text: t, refs: {} },
+    };
+    if (root !== named) files[root] = { text: "id: run\ntemplate: ./x\nfill: {z: Z}\n", refs: { "template:./x": named } };
+    return { root, dir: join(tmp, "code"), codeRoot: join(tmp, "code"), files };
+  }
+
+  test("a file named <fill> that a filling's template: reaches is no host layer: its own template: is held to the code root", async () => {
+    const source = forged("run.yaml", "<fill>", "id: x\ntemplate: ../out/t\nfill: {w: W}\n");
+    const error = await loadErrorAsync(loadFlowSource(source, { env: NO_ENV }));
+    expect(error.message).toStartWith("`template:` file '../out/t.yaml' is outside the code root");
+  });
+
+  test("a host layer's template: skips the code-root check only for the file beside it", async () => {
+    const source = forged("<fill>", "<fill>", 'template: ../out/t\nverbatim:\n  w: "W"\n');
+    const error = await loadErrorAsync(loadFlowSource(source, { env: NO_ENV }));
+    expect(error.message).toStartWith("`template:` file '../out/t.yaml' is outside the code root");
   });
 });
 

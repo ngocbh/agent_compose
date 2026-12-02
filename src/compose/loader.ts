@@ -966,10 +966,11 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const ownDir = await realOr(resolvePath(baseDir ?? searchPaths?.[0] ?? process.cwd()));
   const ctx = await newLoadCtx(codeRoot, memoryTools);
   const host = hostFills(options);
-  const reserved = `${FILL_LAYER} is the host layer's name; rename the file`;
-  if (host !== null && rootName(sourceLabel) === FILL_LAYER) {
-    throw new LoadDiagnostics(sourceLabel, text).error(reserved);
+  // A recorded root of such a name is read as a host layer, so no other root may take it.
+  if (isHostLayer(rootName(sourceLabel))) {
+    throw new LoadDiagnostics(sourceLabel, text).error(`${rootName(sourceLabel)} is the host layer's name; rename the file`);
   }
+  const reserved = `${FILL_LAYER} is the host layer's name; rename the file`;
   const rootFile: ReadFile = { text, refs: new Map() };
   const disk = diskIncludes(ownDir, ctx, rootFile);
   // While a host fills, the host layer is keyed `<fill>` beside the root, so no included file may take it.
@@ -1081,10 +1082,12 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
     if (!(child instanceof ComposedFlow) || child.source === null) continue;
     const { dir, files } = child.source;
     for (const [key, file] of Object.entries(files)) {
-      if (isHostLayer(key)) continue;
+      // A host layer's `template:` names the child's root, beside it.
+      const hostLayer = key === child.source.root && isHostLayer(key);
       for (const [ref, target] of Object.entries(file.refs)) {
         const include = ref.startsWith(INCLUDE_REF);
         if (!include && !ref.startsWith(TEMPLATE_REF)) continue;
+        if (hostLayer && !include && dirname(target) === dirname(key)) continue;
         if (!leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
         const named = include
           ? includeFile(ref.slice(INCLUDE_REF.length))
@@ -1344,7 +1347,8 @@ export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
  * `template:<ref>`), never read from disk; `named` is how messages name it, and `naming` how they
  * speak of naming it. As when it was read from disk, its key must be inside `source.codeRoot`
  * when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`; a `root`, the text a host
- * gave `loadFlow`, which no load read from disk, is held to neither.
+ * gave `loadFlow`, which no load read from disk, is held to neither when it sits beside `from`,
+ * the host layer, as every host layer's own root does.
  */
 function recordedFile(
   source: FlowSource,
@@ -1361,7 +1365,7 @@ function recordedFile(
     throw fail(`${named} is not among the recorded files; record it under ${naming.owner}'s \`${ref}\` ref`);
   }
   const key = refs[ref]!;
-  if (root) return key;
+  if (root && dirname(key) === dirname(from)) return key;
   if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
     throw fail(outsideRoot(named, naming));
   }
@@ -1411,22 +1415,30 @@ export async function loadFlowSource(
  * flow template's own refs.
  */
 async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Promise<ComposedFlow> {
-  const root = sourceLayer(source, key, basename(key));
+  // Only a root, the run's or a host child's, is a host layer: `loadFlow` refuses a root of its name.
+  const root = sourceLayer(source, key, basename(key), isHostLayer(key));
   const { document, base, chain } = await parseFlowText(root, sourceChain(source), ctx.memoryTools.keys());
   const identity = chain === null ? null : chainIdentity(chain);
   return loadFlowFile(document, sourceResolver(source, base.key, ctx), null, ctx, base.dir, null, identity);
 }
 
-/** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
-function sourceLayer(source: FlowSource, key: string, label: string): Layer {
+/**
+ * Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs;
+ * `host` reads it as a host layer.
+ */
+function sourceLayer(source: FlowSource, key: string, label: string, host = false): Layer {
   const text = flowText(source.files[key]!.text);
   const dir = resolvePath(source.dir, dirname(key));
-  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null, host: isHostLayer(key) };
+  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null, host };
 }
 
-/** Say whether a recorded source's file `key` is a host layer: `<fill>`, or `<fill>~1`, ... beside another. */
+/**
+ * Say whether `key`, a root's, names a host layer: `<fill>`, or `<fill>~1`, `<fill>~1~1`, ... as
+ * a source keys one beside another.
+ */
 function isHostLayer(key: string): boolean {
-  return /^<fill>(~\d+)?$/.test(basename(key));
+  const name = basename(key);
+  return name.startsWith(FILL_LAYER) && /^(~\d+)*$/.test(name.slice(FILL_LAYER.length));
 }
 
 /**

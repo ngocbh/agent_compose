@@ -141,7 +141,8 @@ The fills make one more filling, the outermost: yian writes them once as text, a
 `YIAN_MAX_INCLUDE_BYTES`, and reads that text back. A run records it as its source's root,
 `<fill>`, beside the file it fills, so a resume reads the same values and compiles the same flow.
 On a resume the file it fills is read as a root is, with no size cap and no `codeRoot` check.
-While a host fills, a root or an `!include` named `<fill>` is refused.
+A root named `<fill>` (or `<fill>~1`, ...) is always refused, and while a host fills, so is an
+`!include` of `<fill>` beside the root.
 
 ### `RunResult`
 
