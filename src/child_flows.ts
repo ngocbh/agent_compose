@@ -107,6 +107,7 @@ import {
 } from "./runtime/log.ts";
 import { seqList, wakeAt } from "./runtime/waits.ts";
 import type { Skill } from "./skills/catalog.ts";
+import { DEFAULT_PEOPLE } from "./tools/background.ts";
 import { pending, TAKE, type ToolContext } from "./tools/context.ts";
 import { ReportedToolError } from "./tools/errors.ts";
 import { checkGateText } from "./tools/gate.ts";
@@ -324,8 +325,8 @@ export interface ChildFlowsOptions {
   onStatus?: ((status: ChildStatus) => void) | null;
   /**
    * The children's background calls: the label stems kept for some tools, as `runFlow`'s
-   * `background.reserved`. Their labels also may not read as a child's owner's, its people's or a
-   * label above it.
+   * `background.reserved`. Their labels also may not read as `the user`, nor as a child's owner's,
+   * its people's or a label above it.
    */
   background?: { readonly reserved?: BackgroundRunOptions["reserved"] } | null;
   /** @internal For tests: the `advance` the drivers call. */
@@ -1841,8 +1842,9 @@ export class ChildFlows {
         child.fresh.push({ kind: "reply", text: writeAsText(event.output as Value) });
       }
     };
-    // Its calls' labels may not read as its owner's, its people's or a label above it.
-    const people = [child.owner.label, ...child.owner.people, ...child.owner.heard];
+    // Its calls' labels may not read as a run's default person, its owner's, its people's or a label
+    // above it: what it heard as an owner.
+    const people = [...DEFAULT_PEOPLE, ...(this.#owners.get(child.runId)?.heard ?? [])];
     // A call's end, or a loud note, moves it; a quiet note waits for its next turn.
     const onNote = (note: NoteEvent) => {
       if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);

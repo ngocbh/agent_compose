@@ -4184,7 +4184,7 @@ describe("background calls", () => {
   );
 
   test(
-    "a child's background labels may not read as its owner's, its people's or a label above it, nor take a reserved stem",
+    "a child's background labels may not read as the user, its owner, its people or a label above it, nor take a reserved stem",
     async () => {
       const children = childRuns({ env: KEYED, llmConfig: XAI, background: { reserved: { shell: ["terminal_run"] } } });
       const owner = children.owner({ runId: CHAT, group: "flows", label: "yian-chat", people: ["Ada"] });
@@ -4192,6 +4192,8 @@ describe("background calls", () => {
         flow(BUILDS).then((builds) => by.start(builds, {}, { tools: { build: slowTool({ label }).tool } }));
       await expect(starting(owner, "Yian-Chat")).rejects.toThrow("tool `build`'s label `Yian-Chat` reads as `yian-chat`, one of the people");
       await expect(starting(owner, "ada")).rejects.toThrow("tool `build`'s label `ada` reads as `Ada`, one of the people");
+      // As in any run, whoever the owner's people are.
+      await expect(starting(owner, "The User")).rejects.toThrow("tool `build`'s label `The User` reads as `the user`, one of the people");
       await expect(starting(owner, "shell")).rejects.toThrow("tool `build`'s label stem `shell` is reserved for terminal_run");
       // A run its child starts: its owner is the child, and the chat's labels are above it.
       await owner.start(await flow(ECHO), {});
