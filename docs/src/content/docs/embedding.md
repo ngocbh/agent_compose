@@ -438,7 +438,8 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 
 - `disposeBackground(log?)` detaches this process from the run's calls: each is aborted with a
   `BackgroundDetached`, an end that comes later is dropped, and no more of its notes go. Nothing is
-  appended, so the calls stay open, as after a crash. A tool that keeps its work outside the
+  appended, so the calls stay open, as after a crash. A call a segment still running here moves
+  afterwards is detached as it moves. It never throws for a log that is gone. A tool that keeps its work outside the
   process, such as a shell, may leave it running on `BackgroundDetached` and stop it on any other
   reason. Detaching is no stop: abort the run's `signal`, or `cancelBackground`, to end the calls.
 - Each process that runs calls of a run is an **owner** with an id of its own, recorded on each
@@ -455,8 +456,8 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
 - `backgroundCalls(log)` lists the calls a host must still mind, in yield order: those `open`,
   `owed` or `withdrawn`, and none once the run ended. It reads the log only and writes nothing.
   `inspectRun(log).background` gives every call of the run.
-- A later process doesn't pick up the calls of one that exited or detached yet: they stay open, and
-  their owed notes owed, until `cancelBackground` settles them.
+- A later process doesn't pick up the calls of one that exited or detached yet: they stay open
+  until `cancelBackground` settles them, and a settled call's owed notes stay owed.
 
 ### Pending host calls
 

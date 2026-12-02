@@ -1690,3 +1690,11 @@ test("a lease that can't be probed reads its owner as not alive, with one warnin
     chmodSync(lease, 0o600);
   }
 });
+
+test("disposeBackground of a log that is gone detaches its calls all the same, and of one never owned does nothing", async () => {
+  const { log, build } = await movedCallWithNotes();
+  rmSync(log);
+  await disposeBackground(log);
+  expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
+  await disposeBackground(join(dirname(log), "never.jsonl"));
+});

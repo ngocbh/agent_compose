@@ -656,12 +656,19 @@ export async function holdNotes(log: string): Promise<NoteHold> {
  * `null` (the default), as a host does before it exits: each is aborted with `BackgroundDetached`,
  * an end that comes later is dropped, and no more of its notes go, owed ones included. Nothing is
  * appended, so the calls stay open in the log. A later segment here starts afresh. Detaching is no
- * stop: aborting a run's `signal` ends its calls instead.
- *
- * @throws Error (code `ENOENT`) when `log` doesn't exist.
+ * stop: aborting a run's `signal` ends its calls instead. It never throws for a log that is gone,
+ * since a teardown shouldn't: that log is named by its absolute path.
  */
 export async function disposeBackground(log: string | null = null): Promise<void> {
-  await BACKGROUND.detach(log === null ? null : realpathSync(resolve(log)));
+  if (log === null) return BACKGROUND.detach(null);
+  const locator = resolve(log);
+  let key = locator;
+  try {
+    key = realpathSync(locator);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+  }
+  await BACKGROUND.detach(key);
 }
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
