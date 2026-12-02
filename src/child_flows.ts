@@ -1852,7 +1852,8 @@ export class ChildFlows {
     // Its calls' labels may not read as a run's default person, its owner's, its people's or a label
     // above it: what it heard as an owner.
     const people = [...DEFAULT_PEOPLE, ...(this.#owners.get(child.runId)?.heard ?? [])];
-    // A call's end, or a loud note, moves it; a quiet note waits for its next turn.
+    // A note that lands moves it, and a pass after one held, refused or taken refreshes its count;
+    // a quiet note of a call still running waits for its next turn.
     const onNote = (note: NoteEvent) => {
       if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);
     };
