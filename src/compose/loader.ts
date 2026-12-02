@@ -108,7 +108,7 @@ import {
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
-import { FILL_LAYER, hostFills, writeHostLayer } from "./host_layer.ts";
+import { FILL_LAYER, type HostFills, hostFills, writeHostLayer } from "./host_layer.ts";
 import {
   type Chain,
   chainIdentity,
@@ -956,10 +956,27 @@ export async function loadFlow(text: string, options: LoadOptions = {}): Promise
   return withEnv(env, () => loadText(text, rest));
 }
 
-/** Load `text` as `loadFlow` does, under the `YIAN_*` values already in effect. */
-async function loadText(text: string, options: Omit<LoadOptions, "env">): Promise<ComposedFlow> {
-  const { childResolver = null, searchPaths = null, sourceLabel = "<flow>", baseDir = null, codeRoot = null } = options;
-  const { memoryTypes = [] } = options;
+/** What a live load reads its chain from. */
+interface LiveTop {
+  readonly ctx: LoadCtx;
+  /** The text `loadFlow` was given, as a layer. */
+  readonly root: Layer & { readonly file: ReadFile };
+  /** The chain's outermost layer: the host layer when a host fills, else `root`. */
+  readonly top: Layer;
+  readonly reader: ChainReader;
+  readonly host: HostFills | null;
+}
+
+/**
+ * Exported for tests. Return what a live load of `text` under `options` reads its chain from,
+ * reading no file: `loadText` and `inspectTemplate` both start here, so an inspect refuses what a
+ * load refuses before either compiles.
+ *
+ * @throws LoadError for a root named as a host layer, or a host layer over the cap.
+ * @throws TypeError or RangeError for options `hostFills` refuses, or a `sourceLabel` that isn't text.
+ */
+export async function liveTop(text: string, options: LoadOptions): Promise<LiveTop> {
+  const { searchPaths = null, sourceLabel = "<flow>", baseDir = null, codeRoot = null, memoryTypes = [] } = options;
   if (typeof sourceLabel !== "string") throw new YianTypeError("source_label must be a string");
   const memoryTools = memoryTypeTools(memoryTypes);
   // Absolute, so a CODE reference doesn't depend on the cwd when the node runs; real, as a child's
@@ -984,12 +1001,12 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
             ? Promise.reject(fail(reserved))
             : disk(path, fail, named);
   const key = join(ownDir, name);
-  const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
+  const root: LiveTop["root"] = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
   const chainOnDisk = diskChain(ctx, ownDir);
   // Without a folder (none given, or `""`), `ownDir` is the working folder, which never holds a
   // root's flow template; a deeper filling's `template:` resolves from that filling's own folder.
   const noFolder = (baseDir ?? searchPaths?.[0] ?? "") === "";
-  let outer = root;
+  let outer: Layer = root;
   if (host !== null) {
     outer = {
       key: join(ownDir, FILL_LAYER),
@@ -1011,6 +1028,13 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
           ? Promise.reject(fail(NO_TEMPLATE_FOLDER))
           : chainOnDisk.template(from, ref, fail),
   };
+  return { ctx, root, top: outer, reader, host };
+}
+
+/** Load `text` as `loadFlow` does, under the `YIAN_*` values already in effect. */
+async function loadText(text: string, options: Omit<LoadOptions, "env">): Promise<ComposedFlow> {
+  const { childResolver = null, searchPaths = null, sourceLabel = "<flow>", memoryTypes = [] } = options;
+  const { ctx, root, top: outer, reader, host } = await liveTop(text, options);
   const { document, base, chain } = await parseFlowText(outer, reader, ctx.memoryTools.keys());
   // A resolver replaces the search path, so the flow template's own `system.paths` would be ignored.
   const top = document.root._valueView();
@@ -1043,7 +1067,7 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   }
   const hostLayer = host === null ? null : { text: outer.text, ref: chain!.fillings[0]!.filling.ref.written };
   const flow = replaceFlow(loaded, {
-    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir, base === root ? null : base.key, hostLayer),
+    source: await flowSource(ctx, root.file, hosted, sourceLabel, root.dir, base === root ? null : base.key, hostLayer),
     memoryTypes: Object.freeze([...memoryTypes]),
   });
   return checkRoot(flow);
