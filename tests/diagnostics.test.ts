@@ -146,12 +146,13 @@ describe("escapeText", () => {
     ["abc", "abc"],
     ["first-name", "first-name"],
     ["it's \"x\"", "it's \"x\""],
-    ["back\\slash", "back\\\\slash"],
+    ["back\\slash", "back\\slash"],
+    ["\\ud83d", "\\ud83d"],
     ["tab\there", "tab\\there"],
     ["\ud83d", "\\ud83d"],
     ["a\udfffb", "a\\udfffb"],
     ["\ud83d\ude00", "\ud83d\ude00"],
-  ])("escapeText(%j) is %j: reprText's escapes, unquoted", (input, expected) => {
+  ])("escapeText(%j) is %j: reprText's escapes of what isn't printable, unquoted", (input, expected) => {
     expect(escapeText(input)).toBe(expected);
   });
 });

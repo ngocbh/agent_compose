@@ -144,20 +144,25 @@ export function reprText(text: string): string {
 }
 
 /**
- * Return `text` escaped as `reprText` escapes it, without the quotes: for a name shown inside a
- * snippet or a path, such as `${<name>.output}`, where quotes would change what it shows.
+ * Return `text` with each character CPython doesn't count as printable escaped as `reprText`
+ * escapes it, and nothing else changed: for a name shown inside a snippet or a path, such as
+ * `${<name>.output}`, where quotes would change what it shows. A name of printable characters,
+ * a backslash among them, reads as written, so a hint that shows it can be copied.
  */
 export function escapeText(text: string): string {
-  return escaped(text, "");
+  return escaped(text, null);
 }
 
-/** Return `text` as `reprText` writes it between its quotes, escaping `quote` (none when empty). */
-function escaped(text: string, quote: string): string {
+/**
+ * Return `text` as `reprText` writes it between its quotes: escaping `quote` and the backslash, or
+ * neither when `quote` is `null`, and each character CPython doesn't count as printable.
+ */
+function escaped(text: string, quote: string | null): string {
   let out = "";
   // Iterating by code point yields a lone surrogate as one unit, as CPython sees it.
   for (const ch of text) {
     const cp = ch.codePointAt(0)!;
-    if (ch === quote || ch === "\\") out += "\\" + ch;
+    if (quote !== null && (ch === quote || ch === "\\")) out += "\\" + ch;
     else if (ch === "\t") out += "\\t";
     else if (ch === "\n") out += "\\n";
     else if (ch === "\r") out += "\\r";
