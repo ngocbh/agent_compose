@@ -945,8 +945,8 @@ export interface LoadOptions {
  *   flow's agent would inherit before it is known.
  * @throws DefaultsError when a `YIAN_<NAME>` value in `env` isn't accepted.
  * @throws TypeError when `sourceLabel` isn't text, `memoryTypes` isn't a list of memory classes
- *   with contracts a tag can name, or a `fill` value is no plain value (a file, inbox or memory ref
- *   included).
+ *   with contracts a tag can name, a `fill` value is no plain value (a file, inbox or memory ref
+ *   included), `fillText` isn't `{text, label}`, both text, or `id` isn't text.
  * @throws RangeError for an `id` that isn't a plain id, or one with no fill.
  */
 export async function loadFlow(text: string, options: LoadOptions = {}): Promise<ComposedFlow> {

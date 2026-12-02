@@ -38,7 +38,8 @@ export interface HostFills {
  * one YAML document, a mapping, read under a filling's rules with no tag. Fill text with no entry
  * (empty, or comments only) fills nothing.
  *
- * @throws TypeError for a fill value that is a file, inbox or memory ref, or no plain value.
+ * @throws TypeError for a fill value that is a file, inbox or memory ref, or no plain value; for
+ *   `fillText` that isn't `{text, label}`, both text; or for an id that isn't text.
  * @throws RangeError for an id that isn't plain (`isPlainId`), or one with no fill.
  * @throws LoadError, located in `fillText`, for text that isn't one plain YAML mapping of fills.
  */
@@ -57,8 +58,15 @@ export function hostFills(options: {
     }
   }
   let fillText = options.fillText ?? null;
-  if (fillText !== null && Object.keys(checkFillText(fillText)).length === 0) fillText = null;
+  if (fillText !== null) {
+    const { text, label } = typeof fillText === "object" ? fillText : { text: null, label: null };
+    if (typeof text !== "string" || typeof label !== "string") {
+      throw new YianTypeError("fillText must be {text, label}, each of them text");
+    }
+    if (Object.keys(checkFillText(fillText)).length === 0) fillText = null;
+  }
   const id = options.id ?? null;
+  if (id !== null && typeof id !== "string") throw new YianTypeError("id must be text");
   const empty = fill.size === 0 && fillText === null;
   if (id !== null) {
     if (!isPlainId(id)) {

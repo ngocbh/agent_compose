@@ -149,6 +149,17 @@ describe("hostFills", () => {
   });
 
   test.each([
+    ["fillText as text", { fillText: "who: A\n" }, "fillText must be {text, label}, each of them text"],
+    ["fillText's text a number", { fillText: { text: 5, label: "a.yaml" } }, "fillText must be {text, label}, each of them text"],
+    ["fillText with no label", { fillText: { text: "who: A\n" } }, "fillText must be {text, label}, each of them text"],
+    ["an id that is a number", { fill: { a: 1 }, id: 5 }, "id must be text"],
+  ])("%s is a TypeError, never a crash in the reader", (_, options, message) => {
+    const run = () => hostFills(options as Parameters<typeof hostFills>[0]);
+    expect(run).toThrow(TypeError);
+    expect(run).toThrow(message);
+  });
+
+  test.each([
     ["a tag", "a: !include x.md\n", "fillText takes plain YAML; `!include` reads a file only in a filling file"],
     ["a document marker", "---\na: 1\n", "fillText is one YAML document, with no `%` directive and no `---` or `...` marker"],
     ["a list", "- a\n", "fillText is a YAML mapping of hole names to values"],
