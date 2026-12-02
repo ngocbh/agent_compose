@@ -9,7 +9,6 @@ import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-
 import { Failure } from "../../src/diagnostics.ts";
 import type { Message } from "../../src/llm/messages.ts";
 import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
@@ -58,6 +57,8 @@ const LIMITS = { noteChars: 16_000, maxEventBytes: 1024 * 1024, maxNotes: 20 };
 const SEGMENT: OwnerSegment = { runId: "r", log: LOG, delivery: {}, scheduler: virtualScheduler(0), limits: LIMITS, watchSeconds: 1 };
 /** A lease that holds nothing, for logs that aren't files. */
 const NO_LEASE = () => ({ release() {} });
+/** The handles of this file's calls that `log` still has: it runs them, or still sends their ends. */
+const liveOf = (log: LogOwner) => [H, "r/chat/1/1", "r/chat/1/2"].filter((handle) => log.adopted(handle) !== null);
 /** A plain end. */
 const END: CallEnd = { outcome: "done", text: "exit 0", result: "exit 0" };
 
@@ -89,7 +90,7 @@ test("an adopted call's end is sent once, keyed and signed by its label", async 
   expect(background.forLog(LOG, SEGMENT)).toBe(log);
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
-  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  expect(liveOf(log)).toEqual([H]);
   ended.resolve(END);
   await log.settledAll();
   expect(sent).toHaveLength(1);
@@ -101,7 +102,7 @@ test("an adopted call's end is sent once, keyed and signed by its label", async 
   });
   expect(sent[0]!.by).toEqual({ kind: "tool", name: "build", run: "r", node: "chat" });
   expect((sent[0] as { event: Message }).event).toMatchObject({ role: "user", author: "build 1" });
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("the owner sends with the delivery options, the clock and the limits of the segment that last moved the run", async () => {
@@ -189,7 +190,7 @@ test.each<[DeliveryRefusal, "dropped" | "settled" | "warned"]>([
   const why = `background call build 1 (handle '${H}')'s end note was refused (key_reused), so it settles refused: refused: key_reused`;
   expect(warnings).toEqual(how === "warned" ? [why] : []);
   // The call is no longer this owner's.
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("an end note refused inbox_closed whose call settled meanwhile settles nothing, warns nothing and tells no one", async () => {
@@ -203,7 +204,7 @@ test("an end note refused inbox_closed whose call settled meanwhile settles noth
   const heard: NoteEvent[] = [];
   const log = owners({ deliver, warn: (text) => void warnings.push(text) }).owners.forLog(LOG, { ...SEGMENT, onNote: (note) => void heard.push(note) });
   await adoptAndEnd(log, END);
-  expect([ops, warnings, heard, log.live()]).toEqual([["send", "background_settled"], [], [], []]);
+  expect([ops, warnings, heard, liveOf(log)]).toEqual([["send", "background_settled"], [], [], []]);
 });
 
 test("a note or an end whose text can't be made is refused or warned of, and the owner never rejects", async () => {
@@ -237,7 +238,7 @@ test("a deliver or an end that fails is warned of, and nothing throws out of the
     `background call build 1 (handle '${H}') sent no end note, so it stays open: the disk is full`,
     `background call build 1 (handle '${H}') sent no end note, so it stays open: no end`,
   ]);
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("a warn that throws is caught, so the owner's end still never rejects", async () => {
@@ -252,7 +253,7 @@ test("a warn that throws is caught, so the owner's end still never rejects", asy
   const log = background.forLog(LOG, SEGMENT);
   await adoptAndEnd(log, END);
   expect(warned).toHaveLength(1);
-  expect(log.live()).toEqual([]);
+  expect(liveOf(log)).toEqual([]);
 });
 
 test("a call this owner still has is refused a second adoption, and adopted again once it is done", async () => {
@@ -261,7 +262,7 @@ test("a call this owner still has is refused a second adoption, and adopted agai
   const ended = Promise.withResolvers<CallEnd>();
   log.adopt(buildCall(ended.promise));
   expect(() => log.adopt(buildCall(Promise.resolve(END)))).toThrow(new RangeError(`background call '${H}' is already adopted`));
-  expect(log.live().map((call) => call.handle)).toEqual([H]);
+  expect(liveOf(log)).toEqual([H]);
   ended.resolve(END);
   await log.settledAll();
   await adoptAndEnd(log, END);
@@ -391,7 +392,7 @@ test("a call the run's end cancelled is aborted, and its end and its notes send 
   expect(await log.note(H, "cleaning up", false)).toEqual({ sent: false, reason: "the call has ended" });
   ended.resolve(END);
   await log.settledAll();
-  expect([sent, log.live()]).toEqual([[], []]);
+  expect([sent, liveOf(log)]).toEqual([[], []]);
 });
 
 /** `map` with call `handle` settled as `outcome`. */
@@ -417,7 +418,7 @@ test("the owner aborts a live call only when a record settles it cancelled, with
   expect(whys).toEqual([[h1, "host"], [h3, "interrupt"]]);
   // A tool that ignores its abort is dropped at once: its end is never waited for, nor sent.
   await settleTicks();
-  expect(log.live().map((call) => call.handle)).toEqual([h2]);
+  expect(liveOf(log)).toEqual([h2]);
   expect(await log.note(h1, "still here", false)).toEqual({ sent: false, reason: "the call has ended" });
   expect(sent).toEqual([]);
 });
@@ -445,7 +446,7 @@ test("a call past its time limit is aborted on the owner's timers, and its end n
   // A tool that ignores its abort is dropped: its late value is never sent.
   late.resolve(END);
   await settleTicks();
-  expect([sent.length, log.live().map((each) => each.handle)]).toEqual([1, ["r/chat/1/1"]]);
+  expect([sent.length, liveOf(log)]).toEqual([1, ["r/chat/1/1"]]);
 });
 
 test("an onNote that rejects is warned of, never an unhandled rejection", async () => {
@@ -631,7 +632,7 @@ test("a claim holds back a call's end note, gives the claimer the whole end, and
   expect(sent).toEqual([]); // no note while the claim stands
   log.lapse("r/chat/2/0", [H]); // its claimer's result showed it
   await log.settledAll();
-  expect([sent, log.live()]).toEqual([[], []]);
+  expect([sent, liveOf(log)]).toEqual([[], []]);
 
   // A claim that lapses unshown, before or after the end, lets the end note go once.
   for (const lapseFirst of [true, false]) {
@@ -663,7 +664,7 @@ test("a detach aborts the calls still running, stops a note retrying on a busy l
   const tried = tries;
   running.resolve(END);
   await settleTicks();
-  expect([tries, log.live(), warned]).toEqual([tried, [], []]);
+  expect([tries, liveOf(log), warned]).toEqual([tried, [], []]);
   expect(background.ownerOf(LOG)).toBeUndefined();
   expect(await log.note(H, "50%", false)).toEqual({ sent: false, reason: "the call was detached" });
 });

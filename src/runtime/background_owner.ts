@@ -501,7 +501,8 @@ export class LogOwner {
     const release = () => void this.#claims.delete(claimed);
     return {
       label: claimed,
-      // The call is adopted right after its yield, unless the yield cancelled it.
+      // The agent adopts the call synchronously right after this, unless its yield cancelled it,
+      // so a microtask later the lease is held only by an adopted call.
       committed: () => (release(), queueMicrotask(() => this.#letGo())),
       drop: () => (release(), this.#letGo()),
     };
@@ -626,11 +627,6 @@ export class LogOwner {
   /** Whether a host's hold keeps this log's notes. */
   held(): boolean {
     return this.#ports.held(this.key);
-  }
-
-  /** The calls this owner still runs, or whose end it still sends, in adoption order. */
-  live(): readonly AdoptedCall[] {
-    return [...this.#live.values()].map(({ call }) => call);
   }
 
   /**
