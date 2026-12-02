@@ -150,16 +150,22 @@ A root named `<fill>` (or `<fill>~1`, ...) is always refused, and while a host f
 `loadFlow`'s options, its fills included, and compiles nothing. It checks the YAML, the holes and
 their places, and the chain: each file found, pins, each hole filled once, each name a hole, and
 rejects with a `LoadError` where one fails. A filled flow still needs `loadFlow` to compile it.
-`inspectTemplate(flow.source)` reads a loaded flow's recorded source as a resume does, so you can
-check the shape of what `loadFlow` loaded. It returns a `TemplateReport`:
+`inspectTemplate(flow.source, { env })` reads a loaded flow's recorded source as `loadFlowSource`
+does, so you can check the shape of what `loadFlow` loaded. It returns a `TemplateReport`:
 
 | Field | Holds |
 |---|---|
-| `chain` | Each layer's label, from the outermost (`<fill>` for a host's fills) to the flow template |
+| `chain` | Each layer's label, from the outermost to the flow template |
+| `host` | Whether `chain[0]` is the host layer (`<fill>`), which holds the fills from `fill` and `fillText` |
 | `id` | The id the filled flow takes, or `null` |
 | `inputs` | Each input the flow template declares, `{name, tag}`, its tag as written (`FileMemory`), or `null` |
-| `holes` | Each hole once, in document order: `{name, at, filledBy}`. `at` is where it first sits and `filledBy` where it was filled, each a `Place` (`{label, line, column}`), a `fillText` value in its own text's lines; `filledBy` is `null` while the hole is open |
-| `value` | The filled top level as plain data: an open hole reads as `{{name}}`, an `!include` as its path |
+| `holes` | Each hole once, in document order: `{name, at, filledBy, verbatim}`. `at` is where it first sits and `filledBy` where it was filled, or `null` while it is open. `verbatim` says a `fill` value filled it |
+| `value` | The filled top level as plain data: an open hole reads as `{{name}}`, the flow template's own `!include` as its path, and a filling's `!include` fill as its file's text |
+
+A `Place` is `{layer, label, line, column}`: `layer` is the index in `chain` of the file that
+holds it, so tell files apart by it, never by `label`. A `fillText` value is placed in its own
+text's lines, labelled with its `label`, on a live inspect; from `flow.source`, in the `<fill>`
+layer's.
 
 ### `RunResult`
 
