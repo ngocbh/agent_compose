@@ -541,6 +541,16 @@ test("run_started records, by module key, the tools agent grants reach, and no t
   expect(Object.hasOwn(started(only), "tool_modules")).toBe(false);
 });
 
+test("run_started records a module tool's background, its numbers resolved against the settings", async () => {
+  writeFileSync(join(dir, "b.ts"), tools(["build"], "background: { wait: 0, timeLimit: null, onYield: () => ({}) }, ") + tools(["plain"]));
+  const log = join(dir, "log.jsonl");
+
+  await run(app({ b: "./b.ts" }, ["a: {kind: agent, prompt: go, tools: [b]}"]), { log, models: serving(new ScriptedModel([textReply("done")])) });
+
+  const background = { wait_s: 0, max_wait_s: 120, time_limit_s: null, label: null, on_yield: true };
+  expect(started(log)["tool_modules"]).toEqual({ "b.ts": [{ ...recorded("build"), background }, recorded("plain")] });
+});
+
 /** A module whose `lookup` takes any arguments, beside `others` as `tools` writes them. */
 const looseLookup = (others: string[]) =>
   `${tools(others)}export const lookup = { name: "lookup", description: "lookup.", parameters: { type: "object" }, execute: () => 1 };\n`;
@@ -550,6 +560,7 @@ test.each([
   ["parameters", looseLookup(["create"]), "lookup parameters differs from the recorded one"],
   ["gained tool", tools(["create", "extra", "lookup"]), "extra isn't recorded; the run started without it"],
   ["lost tool", tools(["lookup"]), "create is recorded, but this run's tool_modules lack it"],
+  ["background", tools(["create", "lookup"], "background: { wait: 1 }, "), "create background differs from the recorded one"],
 ])("a resume imports each module again and refuses a group whose tools differ from the recorded ones: %s", async (_name, source, message) => {
   writeFileSync(join(dir, "crm.ts"), tools(["create", "lookup"]));
   const agent = "a: {kind: agent, input: {go: '${h.output}'}, prompt: '${go}', tools: [crm]}";

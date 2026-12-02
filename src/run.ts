@@ -252,6 +252,7 @@ import {
 import { startToolModule } from "./tools/module_thread.ts";
 import {
   checkModuleListing,
+  listedBackground,
   moduleKey,
   moduleScope,
   recordedModuleScope,
@@ -1847,7 +1848,7 @@ async function startRun(
       skills: recordedSkills(flow.compiled, skills),
       tools: recordedTools(flow.compiled, runTools, runDefaults),
       toolGroups: recordedToolGroups(flow.compiled, runTools),
-      toolModules: recordedToolModules(flow.compiled, runTools),
+      toolModules: recordedToolModules(flow.compiled, runTools, runDefaults),
       yianVersion: VERSION,
       gated: gate !== null,
     });
@@ -1987,7 +1988,7 @@ function recordedToolGroups(flow: CompiledFlow, tools: ToolSet): Record<string, 
  * a one-export alias names. A TOOL node's module isn't recorded, as a host tool a TOOL node calls
  * isn't: no request is rebuilt from it.
  */
-function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string, RecordedTool[]> {
+function recordedToolModules(flow: CompiledFlow, tools: ToolSet, defaults: Defaults): Record<string, RecordedTool[]> {
   const recorded = new Map<string, Map<string, RecordedTool>>();
   for (const [, node] of staticNodes(flow)) {
     const granted = new Set(node.moduleGrants().map((grant) => (grant.kind === "name" ? grant.name : grant.group)));
@@ -1997,10 +1998,12 @@ function recordedToolModules(flow: CompiledFlow, tools: ToolSet): Record<string,
       const { exportName } = splitModuleRef(ref);
       const module = recorded.get(key) ?? new Map<string, RecordedTool>();
       recorded.set(key, module);
-      for (const { name, description, parametersJsonSchema, resumable } of listing.tools) {
+      for (const listed of listing.tools) {
+        const { name, description, parametersJsonSchema, resumable } = listed;
         if (exportName !== null && name !== exportName) continue;
-        // A module's tools run in the foreground: a segment closes its threads when it ends.
-        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background: null });
+        // Only whether the tool has a hook is recorded.
+        const background = recordedBackground({ background: listedBackground(listed, () => ({})) }, defaults);
+        module.set(name, { name, description, parameters: parametersJsonSchema, resumable, background });
       }
     }
   }
@@ -2334,7 +2337,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       checkBackgroundLabels(flow.compiled, runTools, backgroundLabels(options.background ?? null));
       checkRecordedSpecs("tools", start.tools, recordedTools(flow.compiled, runTools, state.runDefaults));
       checkRecordedToolGroups(start.toolGroups, recordedToolGroups(flow.compiled, runTools));
-      checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools));
+      checkRecordedToolModules(start.toolModules, recordedToolModules(flow.compiled, runTools, state.runDefaults));
       const reopened = await RunMemories.reopen(
         memoryBound,
         recordedMemories,

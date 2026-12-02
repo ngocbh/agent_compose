@@ -185,7 +185,7 @@ export type RecordedBackground = {
  * never reaches its limit while it waits to move, and the default wait never passes the most a
  * call may ask for.
  */
-export function recordedBackground(tool: FunctionTool, defaults: Defaults): RecordedBackground | null {
+export function recordedBackground(tool: Pick<FunctionTool, "background">, defaults: Defaults): RecordedBackground | null {
   // A tool built by an older copy of yian has no `background` field, and runs in the foreground.
   const background = tool.background ?? null;
   if (background === null) return null;

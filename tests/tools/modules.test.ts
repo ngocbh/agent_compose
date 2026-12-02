@@ -9,6 +9,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { pending, ToolContext } from "../../src/tools/context.ts";
@@ -170,6 +171,32 @@ test("a stand-in sends its node's console with each request, and returns pending
     const error = await outcome(refused, ref);
     expect([isToolCheckError(error), (error as Error).message]).toEqual([true, `tool '${shown}' ${why}`]);
   }
+});
+
+test("a module tool's stand-in carries its listed background, whose onYield asks the call's thread; a call that ended there never answers", async () => {
+  const asked: string[] = [];
+  const yielding = {
+    askYield: async (ctx: ToolContext) => {
+      asked.push(ctx.callId);
+      return ctx.callId === "ended" ? { ended: true } : { answer: { label: "make 1", text: ctx.callId } };
+    },
+  } as unknown as ToolModuleThread;
+  const build = { ...listed("build"), background: { wait: 0, timeLimit: null, label: null }, hasOnYield: true };
+  const quiet = { ...listed("quiet"), background: { label: "q" } };
+  const listing = { tools: [build, quiet, listed("plain")], refused: [], others: [] };
+  const module: StartedToolModule = { path: "/w/b.ts", key: "b.ts", thread: yielding, listing };
+  const set = new ToolSet({}).withModules([module]);
+  const [stand, silent, plain] = moduleScope([{ alias: "b", ref: "./b.ts", path: "/w/b.ts" }], set).groups.get("b")!;
+  const at = (callId: string) => new ToolContext({ callId, attempt: 1, toolName: "build", runId: "r", node: "a", context: undefined, signal: new AbortController().signal });
+
+  expect([stand!.background, silent!.background, plain!.background]).toEqual([
+    { wait: 0, timeLimit: null, label: null, onYield: expect.any(Function) },
+    { label: "q", onYield: null },
+    null,
+  ]);
+  expect(await stand!.background!.onYield!({}, at("c1"))).toEqual({ label: "make 1", text: "c1" });
+  const late = await Promise.race([Promise.resolve(stand!.background!.onYield!({}, at("ended"))), sleep(50).then(() => "no answer")]);
+  expect([late, asked]).toEqual(["no answer", ["c1", "ended"]]);
 });
 
 /**
