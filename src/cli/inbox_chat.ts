@@ -93,7 +93,7 @@ import {
   waitingText,
 } from "./run.ts";
 import { sanitize } from "./sanitize.ts";
-import { cliLayer, freshLog, loadFlowFile, preflightKeys, resumedFillId } from "./startup.ts";
+import { cliLayer, freshLog, loadFlowFile, preflightKeys, resumedFillId, validateFillOptions } from "./startup.ts";
 import {
   type Draft,
   draftLabel,
@@ -566,6 +566,7 @@ export async function inboxChat(
   host: InboxChatHost = {},
 ): Promise<number> {
   validateRunLogOptions({ ...options, flow: flowPath });
+  validateFillOptions(options);
   const resumed = options.resume ?? null;
   const flow =
     resumed === null

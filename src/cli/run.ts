@@ -125,7 +125,6 @@ import {
   writeEngineTrace,
 } from "./render.ts";
 import {
-  checkFillId,
   cliLayer,
   defaultRunsDir,
   ensureProviderKeys,
@@ -133,10 +132,11 @@ import {
   loadFlowAt,
   loadFlowFile,
   NotUtf8Error,
-  parseFills,
+  parseKv,
   preflightKeys,
   readFlowText,
   resumedFillId,
+  validateFillOptions,
 } from "./startup.ts";
 import { cells, columnsOf, rowsOf } from "./cells.ts";
 import { showForTerminal } from "./sanitize.ts";
@@ -476,24 +476,6 @@ export class ProgressReporter {
   }
 }
 
-/**
- * Return the `--input k=v` flags as a record of names to values; values stay text, which the
- * run coerces to each input's declared type. The key is stripped; the value is everything after
- * the first `=`.
- *
- * @throws {UsageError} For a flag without `=`.
- */
-export function parseKv(pairs: readonly string[]): Record<string, string> {
-  // A null prototype, so an input named `__proto__` is an ordinary key.
-  const out: Record<string, string> = Object.create(null);
-  for (const pair of pairs) {
-    const at = pair.indexOf("=");
-    if (at === -1) throw new UsageError(`Invalid value: --input must be k=v (got ${reprText(pair)})`);
-    out[pair.slice(0, at).trim()] = pair.slice(at + 1);
-  }
-  return out;
-}
-
 /** Return the JSON name of a top-level value that isn't an object. */
 function jsonTypeName(value: JsonValue): string {
   if (value === null) return "null";
@@ -637,20 +619,19 @@ export const CHAT_INBOX = "owner_messages";
 export const CHAT_QUEUE = "queued";
 
 /**
- * Reject a flow file or fresh-only options on `--resume`, a fresh run without a flow file, a
- * malformed fill flag, and a `--log` path that already exists or whose folder doesn't. Absent
- * options are `undefined`; `inputValues` is empty when no `--input` is given.
+ * Reject a flow file or fresh-only options on `--resume`, a fresh run without a flow file, and a
+ * `--log` path that already exists or whose folder doesn't. Absent options are `undefined`;
+ * `inputValues` is empty when no `--input` is given.
  *
  * Run before input files are read, prompts are shown, or provider configuration is resolved.
  *
  * @throws {UsageError} When `resume` is given with `flow` (the resume runs the flow the log
  *   recorded), or with `--input`, `--inputs`, `--fill`, `--fill-file`, `--provider`, `--model`,
  *   `--embedding` or `--log` (each one given is named, in that order); when neither `flow` nor
- *   `resume` is given; as `checkFillId` and `parseFills` do; for a fresh run's `--fill-id` with
- *   neither `--fill` nor `--fill-file`; when a directory entry, even a dangling symlink, exists at
- *   `log`; or when `log`'s folder is missing (`folder does not exist: <folder>`) or isn't a folder
- *   (`not a folder: <folder>`). A folder that can't be checked for another reason is left to the
- *   log's creation to report.
+ *   `resume` is given; when a directory entry, even a dangling symlink, exists at `log`; or when
+ *   `log`'s folder is missing (`folder does not exist: <folder>`) or isn't a folder (`not a
+ *   folder: <folder>`). A folder that can't be checked for another reason is left to the log's
+ *   creation to report.
  */
 export function validateRunLogOptions(options: {
   flow?: string | undefined;
@@ -663,11 +644,9 @@ export function validateRunLogOptions(options: {
   resume?: string | undefined;
   fill?: readonly string[] | undefined;
   fillFile?: string | undefined;
-  fillId?: string | undefined;
 }): void {
-  const { flow, inputValues, inputs, provider, model, embedding, log, resume, fill = [], fillFile, fillId } = options;
+  const { flow, inputValues, inputs, provider, model, embedding, log, resume, fill = [], fillFile } = options;
   if (resume === undefined && flow === undefined) throw new UsageError("Missing argument 'FLOW'.");
-  checkFillId(fillId);
   if (resume !== undefined) {
     // An edited flow file means a new run, so a resume never reads one.
     if (flow !== undefined) {
@@ -686,10 +665,6 @@ export function validateRunLogOptions(options: {
       throw new UsageError(`Invalid value: --resume cannot be combined with ${conflicts.join(", ")}`);
     }
     return;
-  }
-  parseFills(fill);
-  if (fillId !== undefined && fill.length === 0 && fillFile === undefined) {
-    throw new UsageError("Invalid value: --fill-id names a filled flow; give --fill or --fill-file too");
   }
   if (log === undefined) return;
   if (lexists(log)) throw logExists(log);
@@ -1273,6 +1248,7 @@ async function startRun(
 ): Promise<number> {
   const { terminal, controller, reporter } = host;
   validateRunLogOptions({ ...options, flow: flowPath });
+  validateFillOptions(options);
   const { json, quiet, engineTrace } = options;
   const fail = async (diagnostic: Diagnostic) => {
     if (json) await printJson({ error: diagnosticJson(diagnostic) }, io.stdout);

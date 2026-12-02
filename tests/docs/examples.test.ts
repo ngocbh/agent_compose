@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 
 import { loadConfined } from "../../src/cli/confined_load.ts";
-import { parseKv } from "../../src/cli/run.ts";
+import { parseKv } from "../../src/cli/startup.ts";
 import type { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { loadFlow } from "../../src/compose/loader.ts";

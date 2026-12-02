@@ -41,21 +41,42 @@ export interface CliFills {
 export const NO_FILLS: CliFills = {};
 
 /**
- * Return `--fill` pairs as text by hole name, each value taken as given.
+ * Return the `k=v` pairs of the repeatable `flag` (`--input`, `--fill`) as text by name: the name
+ * stripped, the value everything after the first `=`, taken as given. A later pair wins over an
+ * earlier one of the same name; with `unique`, a name given twice is refused.
  *
- * @throws {UsageError} For a pair without `=`, or a name given twice.
+ * @throws {UsageError} For a pair without `=`, or with `unique`, a name given twice.
  */
-export function parseFills(pairs: readonly string[]): Record<string, string> {
-  // A null prototype, so a hole named `__proto__` is an ordinary key.
+export function parseKv(pairs: readonly string[], flag = "--input", { unique = false } = {}): Record<string, string> {
+  // A null prototype, so a name `__proto__` is an ordinary key.
   const out: Record<string, string> = Object.create(null);
   for (const pair of pairs) {
     const at = pair.indexOf("=");
-    if (at === -1) throw new UsageError(`Invalid value: --fill must be k=v (got ${reprText(pair)})`);
+    if (at === -1) throw new UsageError(`Invalid value: ${flag} must be k=v (got ${reprText(pair)})`);
     const name = pair.slice(0, at).trim();
-    if (Object.hasOwn(out, name)) throw new UsageError(`Invalid value: --fill gives ${reprText(name)} twice`);
+    if (unique && Object.hasOwn(out, name)) {
+      throw new UsageError(`Invalid value: ${flag} gives ${reprText(name)} twice`);
+    }
     out[name] = pair.slice(at + 1);
   }
   return out;
+}
+
+/**
+ * Refuse a `--fill` that isn't `k=v` or names a hole twice, a `--fill-id` that isn't a plain id,
+ * and a fresh run's `--fill-id` with no fill, before anything loads. A resume refuses `--fill` and
+ * `--fill-file` (`validateRunLogOptions`) and checks `--fill-id` against the log.
+ *
+ * @throws {UsageError} For any of them, naming the flag.
+ */
+export function validateFillOptions(options: CliFills & { resume?: string | undefined }): void {
+  const { fill = [], fillFile, fillId, resume } = options;
+  checkFillId(fillId);
+  if (resume !== undefined) return;
+  parseKv(fill, "--fill", { unique: true });
+  if (fillId !== undefined && fill.length === 0 && fillFile === undefined) {
+    throw new UsageError("Invalid value: --fill-id names a filled flow; give --fill or --fill-file too");
+  }
 }
 
 /**
@@ -106,7 +127,8 @@ export async function fillOptions(fills: CliFills, env: Env): Promise<Pick<LoadO
     }
     if (hostFills({ fillText }) === null) throw refused("fills no hole; give at least one fill");
   }
-  return { fill: pairs.length === 0 ? null : parseFills(pairs), fillText, id: fills.fillId ?? null };
+  const fill = pairs.length === 0 ? null : parseKv(pairs, "--fill", { unique: true });
+  return { fill, fillText, id: fills.fillId ?? null };
 }
 
 /**
