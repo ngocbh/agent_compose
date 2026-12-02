@@ -736,7 +736,7 @@ function recordLine(seq: number, record: RunRecord): string {
 
 /** The yield of call `handle`, `build 1` of agent `chat`, which opens it. */
 function yieldOf(handle: string): NodeStepRecord {
-  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", cancelled: false };
+  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", attempt: 1n, cancelled: false };
   return new NodeStepRecord("chat", 2, { kind: "tool_result", call_id: "c1", started_at: "2026-01-01T00:00:00.000Z", output: "Still running.", is_error: false, background });
 }
 

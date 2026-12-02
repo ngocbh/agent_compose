@@ -541,6 +541,7 @@ export class LogOwner {
       key: this.key,
       borrow: (owner) => this.#borrow(owner),
       owner: () => this.owner(),
+      detached: () => this.#detached.signal.aborted,
       adopt: (call, notes) => this.adopt(call, notes),
       by: (call) => this.#by(call),
       tell: (call, told) => this.#tell(call, told),

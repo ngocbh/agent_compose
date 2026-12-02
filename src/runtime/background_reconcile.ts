@@ -57,6 +57,8 @@ export interface ReconcileOwner {
   borrow(owner: string): boolean;
   /** This process's owner id in the run, taking its lease. */
   owner(): string;
+  /** Whether this process detached from the run's calls (`disposeBackground`). */
+  detached(): boolean;
   /** Take on `call`, re-attached, its notes numbered on from `notes`. */
   adopt(call: AdoptedCall, notes: number): void;
   /** Who a call's notes are from. */
@@ -80,23 +82,25 @@ function lostNote(call: BackgroundCall, limits: NoteLimits): object {
  * Take up the run's calls `loose` (`LogOwner.loose`), in yield order: pick up each open one, as
  * `ports.pickUp` says, and send each owed note of the settled ones again. Each tells the host.
  *
- * A call re-attached is recorded first (`background_attached`, attempt + 1), then invoked and
- * adopted here, its notes numbered on from the ones it sent. A refused re-attach settles the call
- * `failed` with a loud end note quoting the refusal; a lost call, or one whose re-attach the gate
- * held, gets a quiet lost note. A refusal or a hold is told with `reattach: true`.
+ * An open call's owed notes go first. A call re-attached is recorded first (`background_attached`,
+ * the attempt after the one that moved), then invoked and adopted here, its notes numbered on from
+ * the ones it sent. A refused re-attach settles the call `failed` with a loud end note quoting the
+ * refusal; a lost call, or one whose re-attach the gate held, gets a quiet lost note. A refusal or
+ * a hold is told with `reattach: true`. A call this process detached from while it was asked about
+ * is left open, for a later reconcile.
  */
 export async function reconcile(loose: readonly LooseCall[], ports: ReconcilePorts, owner: ReconcileOwner): Promise<void> {
   for (const { kind, call } of loose) {
-    if (kind === "owed") {
-      sendOwed(call, ports, owner);
-      continue;
-    }
+    if (call.owed.length > 0) sendOwed(call, ports, owner);
+    if (kind === "owed") continue;
     const how = await ports.pickUp(call);
+    if (owner.detached()) continue;
     if ("run" in how) {
       ports.append({ kind: "background_attached", handle: call.handle, owner: owner.owner(), attempt: call.attempt + 1 });
       owner.adopt(how.run(), call.notes);
     } else if ("refused" in how) {
-      const text = `The host refused to resume it after a restart: ${how.refused}`;
+      const said = /[.!?]$/.test(how.refused) ? how.refused : `${how.refused}.`;
+      const text = `The host refused to resume it after a restart: ${said} How its first run ended is unknown; check before retrying.`;
       const note = endNote(call, { outcome: "failed", text, result: text }, { ...owner.limits(), now: null });
       const background = { handle: call.handle, outcome: "failed", result: note.result } as const;
       settleWith(call, { outcome: "failed", result: note.result }, [note.message, "end", background], "refused", ports, owner);
@@ -155,11 +159,12 @@ function settleWith(
 }
 
 /**
- * Send again each note the settled `call` owes, whose owner is gone, in the order owed, read from
- * the log: a send a hold took back, or an end it held, written again with no time, since when it
- * ended is unknown here. While a hold stands they are owed here instead, under the dead owner's
- * lease, and go at its release. A refused one follows `refusedNote`: an end that can never go
- * settles the call `refused`, which drops what it owes; any other is dropped.
+ * Send again each note `call` owes (a settled call, or an open one before its pick-up), whose owner
+ * is gone, in the order owed, read from the log: a send a hold took back, or an end it held,
+ * written again with no time, since when it ended is unknown here. While a hold stands they are
+ * owed here instead, under the dead owner's lease, and go at its release. A refused one follows
+ * `refusedNote`: an end that can never go settles the call `refused`, which drops what it owes; any
+ * other is dropped.
  */
 function sendOwed(call: BackgroundCall, ports: ReconcilePorts, owner: ReconcileOwner): void {
   // A cancelled call owes nothing, so one that owes ended as an end note or a lost note says.

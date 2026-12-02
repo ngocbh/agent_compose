@@ -96,7 +96,7 @@ expect:
       [node_succeeded, loop#0/heard, {commit: 18}],
       [node_started, loop#0/chat],
       [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: a, type: tool_call}, {arguments: {}, id: c2, name: b, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 25fcafdaee316bfe89eb57301f151a41b79e9dfb559bb61d0c4ccc7da0739cdd, response_id: null, usage: null}}],
-      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: a 1, moved: at_once, owner: o1, tool: a}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `a 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: a 1, moved: at_once, owner: o1, tool: a, attempt: 1}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `a 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
       [
           pool_commit,
           __start__,
@@ -121,7 +121,7 @@ expect:
                 }
             }
         ],
-      [node_step, loop#0/chat, {n: 3, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/1, inbox: m, label: b 1, moved: steer, owner: o1, tool: b}, call_id: c2, is_error: false, kind: tool_result, output: "Still running in the background as `b 1` (handle `r1/loop#0/chat/1/1`, 0 s so far). You'll be told when it ends; don't poll it. A new message came, so it moved early."}}],
+      [node_step, loop#0/chat, {n: 3, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/1, inbox: m, label: b 1, moved: steer, owner: o1, tool: b, attempt: 1}, call_id: c2, is_error: false, kind: tool_result, output: "Still running in the background as `b 1` (handle `r1/loop#0/chat/1/1`, 0 s so far). You'll be told when it ends; don't poll it. A new message came, so it moved early."}}],
       [node_step, loop#0/chat, {n: 4, step: {from: [23], inbox: m, kind: steer}}],
       [node_step, loop#0/chat, {n: 5, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: a is half way, type: text}], role: assistant}, purpose: chat, request_sha256: 97a7d20c8c5590494aadcde8bbeb90c9aec33553ce3a7aa117c1b615cd0611d6, response_id: null, usage: null}}],
       [pool_commit, loop#0/chat, {value: a is half way}],

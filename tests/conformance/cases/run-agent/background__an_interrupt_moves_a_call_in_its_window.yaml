@@ -90,7 +90,7 @@ expect:
       [node_started, loop#0/chat],
       [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}, {arguments: {}, id: c2, name: lookup, type: tool_call}], role: assistant}, purpose: chat, request_sha256: f24eef3756499310d38f6e159976821c8e5ad3609a9170d134a0429856d6155b, response_id: null, usage: null}}],
       [interrupted, null, {inbox: m, nodes: [loop#0/chat]}],
-      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: interrupt, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it. The interrupt moved it to the background."}}],
+      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: build 1, moved: interrupt, owner: o1, tool: build, attempt: 1}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it. The interrupt moved it to the background."}}],
       [node_step, loop#0/chat, {n: 3, step: {call_id: c2, is_error: false, kind: tool_result, output: found}}],
       [node_step, loop#0/chat, {n: 4, step: {by: 22, kind: interrupted}}],
       [pool_commit, loop#0/chat],

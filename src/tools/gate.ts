@@ -5,14 +5,14 @@
  * decisions it may give, and the bound on the texts a decision carries. A run with a hook records
  * that it is gated, and a resume of it needs one.
  *
- * Knows about: tools/context, llm/messages (the JSON check) and typesys.
+ * Knows about: tools/context, llm/messages (the JSON check and copy) and typesys.
  */
 
-import { checkJsonValue, MessageFormatError } from "../llm/messages.ts";
+import { checkJsonValue, copyJson, MessageFormatError } from "../llm/messages.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { freezeParsed, type JsonObject } from "../typesys/json.ts";
 import { isRecord, jsTypeName } from "../typesys/values.ts";
-import type { PendingMarker } from "./context.ts";
+import { isPending, type PendingMarker } from "./context.ts";
 
 /**
  * Where a gated call's tool comes from:
@@ -174,4 +174,73 @@ export function checkGateTarget(value: unknown, what: string): Readonly<JsonObje
 export function isThenable(value: unknown): value is PromiseLike<unknown> {
   const object = (typeof value === "object" && value !== null) || typeof value === "function";
   return object && typeof (value as { then?: unknown }).then === "function";
+}
+
+/** A hook's decision as `checkDecision` reads it. */
+export type GateRuling = { readonly note: string | null } | { readonly refuse: string } | { readonly hold: true };
+
+/**
+ * Return `value` as a ruling when it is a valid decision: `undefined`, a plain object
+ * `{run: true}` or `{run: true, note}` (a `note` that is `undefined` is none), `{refuse}`, each
+ * text passing `checkGateText`, or `pending()`.
+ *
+ * @throws TypeError or RangeError for anything else.
+ */
+export function checkDecision(value: unknown): GateRuling {
+  if (value === undefined) return { note: null };
+  if (isPending(value)) return { hold: true };
+  const shapes = "a decision must be undefined, {run: true}, {run: true, note} or {refuse}";
+  if (!isRecord(value)) throw new YianTypeError(shapes);
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === "refuse") return { refuse: checkGateText(value["refuse"], "refuse") };
+  if (!keys.every((key) => key === "run" || key === "note") || value["run"] !== true) throw new YianTypeError(shapes);
+  const note = Object.hasOwn(value, "note") ? value["note"] : undefined;
+  return { note: note === undefined ? null : checkGateText(note, "note") };
+}
+
+/** The message of `error` for a warning; never throws. */
+export function faultText(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return typeof error;
+  }
+}
+
+/**
+ * Return the ruling of the hook's `answer`: what it gave, or, when it threw or rejected (`fault`)
+ * or gave no valid decision (`checkDecision`), a refusal with `GATE_FAILED_TEXT`, warning `where`
+ * and its error through `warn`; the model never reads the error.
+ */
+export function gateRuling(answer: { readonly value: unknown } | { readonly fault: unknown }, where: string, warn: (message: string) => void): GateRuling {
+  try {
+    if ("fault" in answer) throw answer.fault;
+    return checkDecision(answer.value);
+  } catch (error) {
+    warn(`${where}: ${faultText(error)}; the call is refused`);
+    return { refuse: GATE_FAILED_TEXT };
+  }
+}
+
+/**
+ * Return what the hook sees of a call, deep-frozen: a copy of the model's `arguments`, so the hook
+ * can't change what the tool gets, and the target its tool's `gateTarget` gives (`target()`,
+ * `checkGateTarget`), which `fits` may refuse, saying why. A target that fails is `null`, beside
+ * why.
+ */
+export function gatedCall(
+  fields: Omit<GatedCall, "arguments" | "target"> & { readonly arguments: Readonly<JsonObject> },
+  target: () => unknown,
+  fits: (target: Readonly<JsonObject>) => string | null = () => null,
+): { readonly call: GatedCall; readonly fault: string | null } {
+  let checked: Readonly<JsonObject> | null = null;
+  let fault: string | null = null;
+  try {
+    checked = checkGateTarget(target(), "its result");
+    if (checked !== null) fault = fits(checked);
+  } catch (error) {
+    fault = faultText(error);
+  }
+  const call: GatedCall = { ...fields, arguments: freezeParsed(copyJson(fields.arguments)), target: fault === null ? checked : null };
+  return { call: Object.freeze(call), fault };
 }

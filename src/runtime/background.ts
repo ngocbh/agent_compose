@@ -40,13 +40,6 @@ const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "
 const CANCEL_WHYS: readonly BackgroundCancelWhy[] = ["model", "host", "interrupt", "stop", "run_end"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
-/** What a re-attach after a restart reads of a call: its tool as its reply named it, the model's arguments, and its call's id there. */
-export interface Reattach {
-  readonly tool: string;
-  readonly arguments: Readonly<JsonObject>;
-  readonly toolCallId: string;
-}
-
 /**
  * One background call, opened by its yield. `state`, `outcome`, `delivered` and `settledAt` change
  * when it settles (and `delivered` again when a host takes its end); `notes`, `sent`, `owed` and
@@ -233,7 +226,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
 }
 
 /** The keys of a yield's `background`. */
-const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "cancelled"] as const;
+const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "attempt", "cancelled"] as const;
 /** The keys of a yield's `background` that hold texts. */
 const YIELD_TEXTS = ["handle", "inbox", "tool", "label", "owner"] as const;
 
@@ -245,13 +238,14 @@ export interface YieldFacts {
   readonly label: string;
   readonly owner: string;
   readonly moved: BackgroundMove;
+  readonly attempt: number;
   readonly cancelled: boolean;
   readonly startedAt: number;
 }
 
 /**
  * Return what the yield `step` (a `tool_result` with a `background`) says: its `background` holds
- * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove` and `cancelled` a bool,
+ * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove`, `attempt` a positive int and `cancelled` a bool,
  * and the step has no `closed`, `is_error` false and a record-time `started_at`. The reducer
  * refuses a step this refuses, and the fold skips it, so the two never disagree on a yield.
  *
@@ -271,6 +265,8 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
     throw new YianRangeError(`a yield's moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   }
   if (typeof cancelled !== "boolean") throw new YianRangeError("a yield's cancelled must be a bool");
+  const attempt = intOrNull(fields["attempt"]);
+  if (attempt === null || attempt < 1) throw new YianRangeError("a yield's attempt must be a positive int");
   if (Object.hasOwn(step, "closed")) throw new YianRangeError("a yield is no closer");
   if (step["is_error"] !== false) throw new YianRangeError("a yield is no error");
   let startedAt: number;
@@ -281,7 +277,7 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
   }
   const texts = fields as Record<(typeof YIELD_TEXTS)[number], string>;
   const { handle, inbox, tool, label, owner } = texts;
-  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, cancelled, startedAt };
+  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, attempt, cancelled, startedAt };
 }
 
 /** The outcomes of a call whose end a claimer's result may show: one that ran to its end. */
@@ -341,7 +337,7 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     label,
     node: record.nodeId,
     owner,
-    attempt: 1,
+    attempt: facts.attempt,
     startedAt,
     yieldSeq: seq,
     moved,

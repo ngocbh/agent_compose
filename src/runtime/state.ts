@@ -93,7 +93,6 @@ import {
   BackgroundState,
   backgroundSendRefusal,
   openOnInbox,
-  type Reattach,
   settleAtEnd,
   shownEnds,
   yieldFacts,
@@ -380,8 +379,8 @@ export class RunState {
   readonly waits = new WaitsState();
   /** The run's background calls by handle, kept for the whole run. */
   readonly background = new BackgroundState();
-  /** What a re-attach after a restart needs of each background call, by handle, kept for the whole run; a scan has none. */
-  readonly reattach = new Map<string, Reattach>();
+  /** The model's arguments of each open background call, by handle, which a re-attach after a restart needs; a scan has none. */
+  readonly reattach = new Map<string, Readonly<JsonObject>>();
   /** Each send's value by its seq, kept until its consumer settles. */
   readonly inboxEvents = new Map<number, TypedValue>();
   /** Who made each send whose call said, by its seq, kept as `inboxEvents` keeps its value. */
@@ -3582,17 +3581,21 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
 }
 
 /**
- * Keep what a re-attach after a restart needs of the call the yield `envelope` opened, since a
- * settled node forgets its reply: the tool its call names in the node's latest reply, the model's
- * arguments and the call's id there.
+ * Keep, while it is open, the model's arguments of the call the yield `envelope` opened, as the
+ * node's latest reply holds them, since a settled node forgets its reply; drop those of a call that
+ * settled. A re-attach after a restart reads them.
  */
 function keepReattach(state: RunState, { seq, record }: { readonly seq: number; readonly record: RunRecord }): void {
+  for (const handle of state.reattach.keys()) if (state.background.calls.get(handle)?.state !== "open") state.reattach.delete(handle);
   if (!(record instanceof NodeStepRecord) || record.step["kind"] !== "tool_result" || !isRecord(record.step["background"])) return;
   const handle = String(record.step["background"]["handle"]);
-  if (state.background.calls.get(handle)?.yieldSeq !== seq) return;
-  const reply = state.nodeSteps.get(record.nodeId)![latestReply(state, record.nodeId)! - 1]!["output"] as JsonObject;
-  const part = (reply["parts"] as JsonObject[]).find((each) => each["type"] === "tool_call" && each["id"] === record.step["call_id"])!;
-  state.reattach.set(handle, { tool: String(part["name"]), arguments: part["arguments"] as JsonObject, toolCallId: String(part["id"]) });
+  const call = state.background.calls.get(handle);
+  if (call?.yieldSeq !== seq || call.state !== "open") return;
+  const at = latestReply(state, record.nodeId);
+  const reply = at === null ? null : state.nodeSteps.get(record.nodeId)?.[at - 1]?.["output"];
+  const parts = isRecord(reply) && Array.isArray(reply["parts"]) ? reply["parts"] : [];
+  const part = parts.find((each): each is JsonObject => isRecord(each) && each["type"] === "tool_call" && each["id"] === record.step["call_id"]);
+  if (part !== undefined && isRecord(part["arguments"])) state.reattach.set(handle, part["arguments"] as JsonObject);
 }
 
 /**

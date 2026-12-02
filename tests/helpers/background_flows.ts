@@ -277,7 +277,7 @@ export function yieldIntoLog(log: string, callId: string, fields: Record<string,
     }
     if (record.step["kind"] !== "tool_result" || id === undefined || record.step["call_id"] !== id) return line;
     rewritten = true;
-    const background = { handle: callId, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", cancelled: false, ...fields };
+    const background = { handle: callId, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", attempt: 1n, cancelled: false, ...fields };
     const step = new NodeStepRecord(record.nodeId, record.n, { ...record.step, background });
     return encodeRecord(new RecordEnvelope(envelope.schema, envelope.runId, envelope.seq, step, envelope.at));
   });

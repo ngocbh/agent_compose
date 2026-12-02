@@ -1820,7 +1820,10 @@ test("a re-attach the gate refuses fails loudly; one it holds gets a lost note; 
   expect(again.calls).toEqual([]);
   expect(callOf(log, H1)).toMatchObject({ outcome: "failed", delivered: "note" });
   const failed = sendsOf(log).find((sent) => sent.key === `background:${H1}:end`)!;
-  expect(failed.value).toMatchObject({ author: "build 1", parts: [{ text: expect.stringContaining("The host refused to resume it after a restart: not now") }] });
+  expect(failed.value).toMatchObject({
+    author: "build 1",
+    parts: [{ text: expect.stringContaining("The host refused to resume it after a restart: not now. How its first run ended is unknown; check before retrying.") }],
+  });
   expect(callOf(log, H2)).toMatchObject({ outcome: "lost", delivered: "note" });
   expect(notes.filter((note) => [H1, H2].includes(note.handle)).map((note) => [note.handle, note.kind, note.outcome, note.reattach])).toEqual([
     [H1, "refused", "failed", true],
@@ -1958,4 +1961,105 @@ test("a call that ends while held on a closed inbox settles refused, and owes no
   expect(notes.map((note) => note.kind)).toEqual(["refused"]);
   await hold.release();
   expect(backgroundCalls(log)).toEqual([]);
+});
+
+test("a re-attach without a hook honours the tool's refuseUngated: it is refused, never run unchecked", async () => {
+  const { log, drive, handles } = await movedResumable();
+  const H = handles[0]!;
+  await disposeBackground(log);
+  const calls: unknown[] = [];
+  const guarded = tool({
+    name: "build",
+    description: "Build.",
+    parameters: { type: "object", properties: { target: { type: "string" } } },
+    background: { wait: 0 },
+    resumable: true,
+    refuseUngated: "never run unchecked",
+    execute: (args) => (calls.push(args), new Promise(() => {})),
+  });
+  await advance({ ...drive, tools: { build: guarded } });
+  expect(calls).toEqual([]);
+  expect(callOf(log, H)).toMatchObject({ outcome: "failed" });
+  expect(sendsOf(log).find((sent) => sent.key === `background:${H}:end`)!.value).toMatchObject({ parts: [{ text: expect.stringContaining("never run unchecked") }] });
+});
+
+test("a hook that fails refuses a re-attach with the loop's text, and a host stop while it is asked is the stop", async () => {
+  const one = await movedResumable({ gate: true });
+  await disposeBackground(one.log);
+  const again = slowTool({ wait: 0 }, { target: { type: "string" } }, { resumable: true });
+  await withWarnings(() => {}, () => advance({ ...one.drive, tools: { build: again.tool }, beforeToolCall: () => { throw new Error("hook bug"); } }));
+  expect(sendsOf(one.log).find((sent) => sent.key === `background:${one.handles[0]}:end`)!.value).toMatchObject({
+    parts: [{ text: expect.stringContaining("The host's permission check failed; the call didn't run.") }],
+  });
+  // A stop while the hook decides, even one that never answers, ends the advance with the stop.
+  const two = await movedResumable({ gate: true });
+  await disposeBackground(two.log);
+  const stop = new AbortController();
+  const asking = Promise.withResolvers<void>();
+  const never = () => (asking.resolve(), new Promise<undefined>(() => {}));
+  const going = advance({ ...two.drive, tools: { build: again.tool }, beforeToolCall: never, signal: stop.signal });
+  await asking.promise;
+  stop.abort(new Error("host stop"));
+  await expect(going).rejects.toThrow("host stop");
+  expect(again.calls).toEqual([]);
+  expect(callOf(two.log, two.handles[0]!)).not.toMatchObject({ outcome: "failed" });
+});
+
+test("a call resent after a crash and moved again re-attaches at the attempt after the one that moved", async () => {
+  const { log, env, drive } = await movedResumable();
+  // A copy cut after the reply that called c1, before its yield: the resume sends it again, at attempt 2.
+  const lines = readFileSync(log, "utf8").split("\n").filter((line) => line !== "");
+  const reply = lines.findIndex((line) => line.includes('"model_call"') && line.includes('"c1"'));
+  const copy = join(mkdtempSync(join(dirname(log), "cut-")), "run.jsonl");
+  writeFileSync(copy, `${lines.slice(0, reply + 1).join("\n")}\n`);
+  const again = slowTool({ wait: 0 }, { target: { type: "string" } }, { resumable: true });
+  await advance({ ...drive, log: copy, env, tools: { build: again.tool }, models: serving(new ScriptedModel([textReply("started"), textReply("heard")], CONFIG)) });
+  const H = handleOf(copy, "c1");
+  expect(callOf(copy, H)).toMatchObject({ state: "open", attempt: 2 });
+  await disposeBackground(copy);
+  await advance({ ...drive, log: copy, env, tools: { build: again.tool }, models: serving(new ScriptedModel([textReply("x")], CONFIG)) });
+  expect(again.calls.map(({ ctx }) => [ctx.callId === H, ctx.attempt])).toEqual([[true, 2], [true, 3]]);
+});
+
+test("a host that detaches while a re-attach is asked about leaves the call open, and no lease behind", async () => {
+  const { log, drive, handles } = await movedResumable({ gate: true });
+  const H = handles[0]!;
+  await disposeBackground(log);
+  const gate = async () => {
+    await disposeBackground(log); // a shutdown, meanwhile
+    return undefined;
+  };
+  const again = slowTool({ wait: 0 }, { target: { type: "string" } }, { resumable: true });
+  await advance({ ...drive, tools: { build: again.tool }, beforeToolCall: gate });
+  expect(again.calls).toEqual([]);
+  expect(callOf(log, H)).toMatchObject({ state: "open", attempt: 1 });
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+});
+
+test("a re-attached call's owed notes go first, at its re-attach", async () => {
+  const { log, drive, build, handles } = await movedResumable();
+  const H = handles[0]!;
+  const hold = await holdNotes(log);
+  await build.calls[0]!.ctx.background!.note("40%"); // withheld while it runs: owed
+  const [owed] = callOf(log, H)!.owed as [number];
+  await disposeBackground(log);
+  await hold.release();
+  const again = slowTool({ wait: 0 }, { target: { type: "string" } }, { resumable: true });
+  await advance({ ...drive, tools: { build: again.tool } });
+  expect(callOf(log, H)).toMatchObject({ state: "open", attempt: 2, owed: [] });
+  const keys = sendsOf(log).filter((sent) => sent.key?.startsWith(`background:${H}:`)).map((sent) => sent.key);
+  expect(keys).toEqual([`background:${H}:1`, `background:${H}:end:again:${owed}`]);
+});
+
+test("background_attached is in the log before the re-attached tool starts", async () => {
+  const { log, drive, handles } = await movedResumable();
+  const H = handles[0]!;
+  await disposeBackground(log);
+  let seen = false;
+  const again = slowTool({ wait: 0 }, { target: { type: "string" } }, {
+    resumable: true,
+    onStart: () => void (seen = readRunLog(log).some(({ record }) => record instanceof BackgroundAttachedRecord && record.handle === H)),
+  });
+  await advance({ ...drive, tools: { build: again.tool } });
+  expect(seen).toBe(true);
 });

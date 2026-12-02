@@ -75,7 +75,7 @@ expect:
       [node_succeeded, __start__, {commit: 6}],
       [node_started, chat],
       [node_step, chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {target: app}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 95bee174f31d6acf71b3e6bb02e220b54488301da7d85800d9382584a39c52c3, response_id: null, usage: null}}],
-      [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
+      [node_step, chat, {n: 2, step: {background: {cancelled: false, handle: r1/chat/1/0, inbox: m, label: build 1, moved: at_once, owner: o1, tool: build, attempt: 1}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `build 1` (handle `r1/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it."}}],
       [node_step, chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: 6d497f6dbf54466516fc3ca5054ec22e04a2fadd744272606f88bbdafdbd84b6, response_id: null, usage: null}}],
       [pool_commit, chat, {value: started}],
       [pool_commit, chat, {key: chat.new_messages, steps: [9, 10, 11]}],
@@ -85,7 +85,7 @@ expect:
           pool_commit,
           __start__,
           {
-              background: {handle: r1/chat/1/0, outcome: failed, result: 'The host refused to resume it after a restart: not after a restart'},
+              background: {handle: r1/chat/1/0, outcome: failed, result: 'The host refused to resume it after a restart: not after a restart. How its first run ended is unknown; check before retrying.'},
               by: {kind: tool, name: build, node: chat, run: r1},
               key: __start__.m,
               value:
@@ -94,10 +94,10 @@ expect:
                   parts:
                     [
                       {
-                          text: 'build 1 (handle `r1/chat/1/0`) ended after 0 s: failed.
+                          text: 'build 1 (handle `r1/chat/1/0`) ended: failed.
 
 
-                            The host refused to resume it after a restart: not after a restart',
+                            The host refused to resume it after a restart: not after a restart. How its first run ended is unknown; check before retrying.',
                           type: text
                         }
                     ],
@@ -110,7 +110,7 @@ expect:
       [pool_commit, heard, {closed: false, events: [16], inbox: m}],
       [node_succeeded, heard, {commit: 19}],
       [node_started, report],
-      [node_step, report, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: the host refused, type: text}], role: assistant}, purpose: chat, request_sha256: 5095b6e69fdb8762cf5c5976afa1141efdfc7d1fcdb9620ab252e6f0da4dc760, response_id: null, usage: null}}],
+      [node_step, report, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: the host refused, type: text}], role: assistant}, purpose: chat, request_sha256: 3b409e016895b23952490413b7129dd2db0d62b912b8c7c7e921fa596edb689a, response_id: null, usage: null}}],
       [pool_commit, report, {value: the host refused}],
       [pool_commit, report, {key: report.new_messages, steps: [22]}],
       [node_succeeded, report, {commit: 23, messages: 24}],

@@ -85,7 +85,7 @@ function yieldStep(fields: YieldStepFields = {}): JsonObject {
     started_at: FIXED_AT,
     output: "Still running in the background as `build 1`.",
     is_error: false,
-    background: { handle: H, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", cancelled: false, ...fields },
+    background: { handle: H, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", attempt: 1n, cancelled: false, ...fields },
   };
 }
 
@@ -613,19 +613,21 @@ test("a committed yield opens its handle, and a second yield for it is refused",
   expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toThrow(`call '${H}' already moved to the background`);
 });
 
-test("the run's copy of a moved call keeps its tool, the model's arguments and its call id for a restart; the scan keeps none", () => {
+test("the run's copy of a moved call keeps the model's arguments for a restart while it is open; the scan keeps none", () => {
   const args = { target: "a", wait: 0n };
   const { log, state } = runningAgent("chat", { args });
   commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
-  const reattach = { tool: "build", arguments: args, toolCallId: "c1" };
-  expect(state.reattach.get(H)).toEqual(reattach);
+  expect(state.reattach.get(H)).toEqual(args);
   const records = readRunLog(log.path);
-  expect(replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow }).reattach.get(H)).toEqual(reattach);
+  expect(replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow }).reattach.get(H)).toEqual(args);
   // The run's calls and the scan's agree, and the scan stores none of it.
   const scan = emptyRunScan();
   for (const envelope of records) foldRunScan(scan, envelope);
   expect(scan.background).toEqual(state.background);
   expect(JSON.stringify(scan)).not.toContain('"target"');
+  // Once the call settles, a re-attach needs nothing of it.
+  commitPrepared(log, state, prepareSend(state, "m", NOTE, END_KEY, BY, { handle: H, outcome: "done", result: "ok" }) as PreparedTransition);
+  expect(state.reattach.has(H)).toBe(false);
 });
 
 /** After `chat`, a code node that throws. */

@@ -190,6 +190,8 @@ export interface YieldFields {
   readonly moved: BackgroundMove;
   /** Whether the call was cancelled as it moved; its yield then settles it. */
   readonly cancelled: boolean;
+  /** The call's attempt as it moved: 1, or more for a call sent again after a cut. */
+  readonly attempt: number;
 }
 
 /** A pending call as its `pending` step records it (`AgentSteps.pending`). */
@@ -603,7 +605,8 @@ export class AgentSteps {
     };
     if (result.closed !== undefined) step["closed"] = result.closed;
     if (result.note != null) step["note"] = result.note;
-    if (result.background != null) step["background"] = { ...result.background };
+    // An int is written as one.
+    if (result.background != null) step["background"] = { ...result.background, attempt: BigInt(result.background.attempt) };
     if (result.shows !== undefined && result.shows.length > 0) step["shows"] = result.shows.map(({ handle, outcome }) => ({ handle, outcome }));
     const n = this.#record(step, options);
     this.#answered.add(result.callId);

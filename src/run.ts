@@ -117,7 +117,7 @@ import {
 } from "./llm_clients/connection.ts";
 import { validateHeaders } from "./llm_clients/connection_settings.ts";
 import { defaultModelAccess, type ModelAccess } from "./llm_clients/factory.ts";
-import { copyJson, Message, NamedTool, type Request, ToolCallPart, ToolSpec } from "./llm/messages.ts";
+import { Message, NamedTool, type Request, ToolCallPart, ToolSpec } from "./llm/messages.ts";
 import { type Author, isMemory, type MemoryBase } from "./memory/base.ts";
 import {
   type FoldedSteps,
@@ -128,7 +128,6 @@ import {
   type StepExchange,
 } from "./nodes/agent/messages.ts";
 import { callEnd } from "./nodes/agent/background.ts";
-import { checkDecision, type GateRuling } from "./nodes/agent/loop.ts";
 import { staticPathOf } from "./nodes/ids.ts";
 import { type CompleteResult, type LocalToolSpec, type Node, type NodeBackground, NodeKind, type RebuildCaps } from "./nodes/base.ts";
 import { applyDefaults, BindingError, checkInputNames, coerceInputs, copyValue } from "./nodes/binding.ts";
@@ -236,16 +235,7 @@ import { Skill } from "./skills/catalog.ts";
 import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, readWait, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, type BackgroundContext, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
-import {
-  type BeforeToolCall,
-  checkGateTarget,
-  checkGateText,
-  type FlowCallScope,
-  GATE_FAILED_TEXT,
-  type GatedCall,
-  isToolSource,
-  type ToolSource,
-} from "./tools/gate.ts";
+import { type BeforeToolCall, checkGateText, GATE_FAILED_TEXT, gatedCall, gateRuling, isToolSource, type ToolSource } from "./tools/gate.ts";
 import {
   checkVisibleNames,
   expandGrants,
@@ -280,7 +270,7 @@ import {
 } from "./tools/registry.ts";
 import { toolTypes } from "./tools/types.ts";
 import { YianRangeError, YianTypeError } from "./typesys/errors.ts";
-import { freezeParsed, type JsonObject, logJson } from "./typesys/json.ts";
+import { type JsonObject, logJson } from "./typesys/json.ts";
 import { NEW_MESSAGES, VariablePool } from "./typesys/pool.ts";
 import { defaultRunId, seedSystemClock } from "./typesys/seeding.ts";
 import { newMessagesType, shownTypeLabel } from "./typesys/types.ts";
@@ -778,38 +768,54 @@ async function reconcileCalls(
  */
 async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, tools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
   const lost = { lost: true, held: false } as const;
-  const reattach = state.reattach.get(call.handle);
+  const args = state.reattach.get(call.handle);
   const node = staticNodes(state.flow).find(([path]) => path === staticPathOf(call.node))?.[1];
-  const granted = node === undefined ? undefined : expandGrants(node.grantedTools(), tools.scopes()).find((each) => each.visible === call.tool);
-  if (reattach === undefined || granted === undefined) return lost;
+  if (args === undefined || node === undefined || !node.allowsBackgroundTools()) return lost;
+  const granted = expandGrants(node.grantedTools(), tools.scopes()).find((each) => each.visible === call.tool);
+  if (granted === undefined) return lost;
   const ref = { group: granted.group, name: granted.tool };
   const tool = tools.resolve([ref])[0]!;
   const shown = recordedBackground(tool, state.runDefaults);
   if (!tool.resumable || shown === null) return lost;
-  const read = readWait(reattach.arguments, shown);
+  const read = readWait(args, shown);
+  if ("error" in read) return { refused: read.error };
+  // `??`: a tool built by an older copy of yian has no `refuseUngated` field.
+  const refusal = tool.refuseUngated ?? null;
+  const gate = tools.gate;
+  // A tool that must never run unchecked doesn't run again without the hook either.
+  if (gate === null && refusal !== null) return { refused: refusal };
   const attempt = call.attempt + 1;
   const stop = signal ?? new AbortController().signal;
   let checked: CheckedCall;
   try {
-    checked = await tools.validate(ref, "error" in read ? reattach.arguments : read.args, { signal: stop });
+    checked = await tools.validate(ref, read.args, { signal: stop });
   } catch (error) {
+    // A stop that cut the check short is the stop, not the call's failure.
+    signal?.throwIfAborted();
     return { refused: errorMessage(error) };
   }
+  signal?.throwIfAborted();
   const never = new AbortController().signal;
   const options = { node: call.node, callId: call.handle, attempt, signal: stop, interrupted: never, steered: never };
-  const gate = tools.gate;
   if (gate !== null) {
-    let ruling: GateRuling;
-    try {
-      const target = checkGateTarget(tools.gateTarget(checked, options), "its result");
-      const scopes: readonly FlowCallScope[] = [];
-      const arguments_ = freezeParsed(copyJson(reattach.arguments));
-      const gated: GatedCall = { callId: call.handle, node: call.node, tool: call.tool, source: tools.sourceOf(ref), arguments: arguments_, target, scopes, attempt };
-      ruling = checkDecision(await gate(Object.freeze(gated), Object.freeze({ runId: tools.runId, signal: stop })));
-    } catch (error) {
-      warn(`node ${reprText(call.node)}: beforeToolCall failed for the re-attach of tool ${reprText(call.tool)}: ${errorMessage(error)}; it is refused`);
-      ruling = { refuse: tool.refuseUngated ?? GATE_FAILED_TEXT };
+    const fields = { callId: call.handle, node: call.node, tool: call.tool, source: tools.sourceOf(ref), arguments: args, scopes: [], attempt };
+    const { call: gated, fault } = gatedCall(fields, () => tools.gateTarget(checked, options));
+    if (fault !== null) {
+      warn(`node ${reprText(call.node)}: tool ${reprText(call.tool)}'s gateTarget failed: ${fault}; its re-attach is refused`);
+      return { refused: refusal ?? GATE_FAILED_TEXT };
     }
+    const asked = (async () => {
+      try {
+        return { value: await gate(gated, Object.freeze({ runId: tools.runId, signal: stop })) };
+      } catch (fault) {
+        return { fault };
+      }
+    })();
+    // A stop ends the wait for the hook's answer, which is then no longer wanted.
+    const stopped = new Promise<null>((resolve) => (stop.aborted ? resolve(null) : stop.addEventListener("abort", () => resolve(null), { once: true })));
+    const answer = await Promise.race([asked, stopped]);
+    signal?.throwIfAborted();
+    const ruling = gateRuling(answer!, `node ${reprText(call.node)}: beforeToolCall failed for the re-attach of tool ${reprText(call.tool)}`, warn);
     if ("refuse" in ruling) return { refused: ruling.refuse };
     if ("hold" in ruling) return { lost: true, held: true };
   }

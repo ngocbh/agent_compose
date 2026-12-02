@@ -324,6 +324,8 @@ export function link(from: AbortSignal | undefined, to: AbortController): () => 
 
 /** A call in background mode, starting. */
 export interface WindowedCall {
+  /** Its attempt: 1, or more for a call sent again after a cut. */
+  readonly attempt: number;
   readonly plan: WindowPlan;
   /** Its call id, `<run>/<node>/<n>/<index>`. */
   readonly handle: string;
@@ -447,7 +449,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         claim = background.claimLabel(label, call.tool, call.plan.stem, failed);
         const { handle, inbox, tool } = call;
         const cancelled = background.cancelledSince(inbox, call.node, call.replySeq);
-        fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled };
+        fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled, attempt: call.attempt };
         const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
         text = cancelled
           ? `Cancelled by the interrupt after ${seconds} s.`
