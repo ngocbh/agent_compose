@@ -56,13 +56,14 @@ import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ComposedFlow } from "./compose/build/pipeline.ts";
-import type { Env } from "./defaults.ts";
+import { current, type Env, withEnv } from "./defaults.ts";
 import { reprText } from "./diagnostics.ts";
 import { NodeSucceeded, type RunEvent, RunStarted } from "./events.ts";
-import { checkInputs, type InputCheck } from "./flow_inputs.ts";
+import { checkInputs, type InputCheck, type InputError } from "./flow_inputs.ts";
 import { labelClashes, labelRefusal, labelsAlike } from "./labels.ts";
 import type { ModelAccess } from "./llm_clients/factory.ts";
 import type { Author, MemoryBase } from "./memory/base.ts";
+import { checkInputNames } from "./nodes/binding.ts";
 import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
@@ -2673,14 +2674,9 @@ export class ChildFlowOwner {
     return (await sendToOwner(owner, message, { by, key }, this.#core.scheduler)).reason;
   }
 
-  /**
-   * @internal Check `inputs` as a run of `flow` this owner starts checks them (`checkInputs`, with
-   * the children's environment), its memory inputs left out for the host to bind.
-   *
-   * @throws What `checkInputs` throws.
-   */
-  checkStart(flow: ComposedFlow, inputs: Readonly<Record<string, unknown>>): Promise<InputCheck> {
-    return checkInputs(flow, inputs, { env: this.#core.env, memoriesBoundLater: true });
+  /** @internal The environment the runs it starts run with (`ChildFlowsOptions.env`). */
+  childEnv(): Env {
+    return this.#core.env;
   }
 
   /** @internal The last status seq of run `id` this owner's model has seen: shown or reported. */
@@ -2841,8 +2837,13 @@ function checkedRecord(record: PressRecord | null): PressRecord {
  * Where in `value` an object that reads as a `Message` (`checkMessage`) carries an author or an
  * action part, as a value path; `null` when none does. The value is read, not the type the question
  * declares: an untyped answer reaches an agent as a message too. Only the host signs a message.
+ * Only `levels` levels below `value` are read: a run refuses a value that nests deeper.
  */
-function signedMessageAt(value: unknown, path: readonly (string | number)[] = []): (string | number)[] | null {
+function signedMessageAt(
+  value: unknown,
+  levels = Infinity,
+  path: readonly (string | number)[] = [],
+): (string | number)[] | null {
   if (typeof value !== "object" || value === null) return null;
   const { author, parts } = value as { author?: unknown; parts?: unknown };
   const action = Array.isArray(parts) ? parts.findIndex((part) => (part as { type?: unknown } | null)?.type === "action") : -1;
@@ -2850,8 +2851,9 @@ function signedMessageAt(value: unknown, path: readonly (string | number)[] = []
   if (((author !== undefined && author !== null) || action !== -1) && isMessage(value)) {
     return author !== undefined && author !== null ? [...path, "author"] : [...path, "parts", action];
   }
+  if (levels <= 0) return null;
   for (const [key, item] of Array.isArray(value) ? value.entries() : Object.entries(value)) {
-    const at = signedMessageAt(item, [...path, key]);
+    const at = signedMessageAt(item, levels - 1, [...path, key]);
     if (at !== null) return at;
   }
   return null;
@@ -2861,16 +2863,17 @@ function signedMessageAt(value: unknown, path: readonly (string | number)[] = []
  * `value` with each user message in it that has no author signed by `label`: every object, at any
  * depth, that reads as a user `Message` (`checkMessage`) with no `author`. What the owner's model
  * passes speaks as the owner, never as the child's own user. A message with an author is
- * `signedMessageAt`'s to refuse.
+ * `signedMessageAt`'s to refuse. Only `levels` levels below `value` are read, as there.
  */
-function signedBy(value: unknown, label: string): unknown {
+function signedBy(value: unknown, label: string, levels = Infinity): unknown {
   // Only JSON's arrays and objects: a host's value, such as a `FileRef`, stays as it is.
   if (!Array.isArray(value) && !isRecord(value)) return value;
   const { role, author } = value as { role?: unknown; author?: unknown };
   const unsigned = role === "user" && (author === undefined || author === null);
   if (unsigned && isMessage(value)) return { ...value, author: label };
-  if (Array.isArray(value)) return value.map((item) => signedBy(item, label));
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, signedBy(item, label)]));
+  if (levels <= 0) return value;
+  if (Array.isArray(value)) return value.map((item) => signedBy(item, label, levels - 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, signedBy(item, label, levels - 1)]));
 }
 
 /** Whether `value` reads as a `Message`. */
@@ -2891,10 +2894,13 @@ function signedNote(path: readonly (string | number)[]): string {
 
 /**
  * Return `inputs` with each user message in them signed by `owner`'s label (`signedBy`), once a run
- * of `flow` would start with them (`ChildFlowOwner.checkStart`). They give no memory input, which the
- * host binds (`memories.bind`), and sign no message, as an answer's may not.
+ * of `flow` would start with them: `checkInputs` with the children's environment, the memory inputs
+ * left to the host (`memories.bind`). They may give no memory input, and sign no message, as an
+ * answer's may not.
  *
- * @throws {ReportedToolError} `bad inputs: <why>`, naming every input the run would refuse.
+ * @throws {ReportedToolError} `bad inputs: <why>`, with every reason the run would give.
+ * @throws {DefaultsError} When a `YIAN_*` value in the children's environment is bad; and what else
+ *   `checkInputs` throws.
  */
 async function checkStartInputs(
   owner: ChildFlowOwner,
@@ -2909,20 +2915,41 @@ async function checkStartInputs(
   const given = isRecord(inputs) ? inputs : {};
   const memory = flow.input.find((param) => isMemoryType(param.contract?.type) && Object.hasOwn(given, param.name));
   if (memory !== undefined) throw bad(`\`${memory.name}\` is a memory; leave it out, and the run gets its default`);
-  const signed = signedMessageAt(given);
+  const env = owner.childEnv();
+  // A run refuses a value nested deeper, which `checkInputs` reports, so the walks read no further.
+  const levels = withEnv(env, () => current().maxValueNesting);
+  const signed = signedMessageAt(given, levels);
   if (signed !== null) throw bad(signedNote(signed));
   // Checked as the run gets them, signed.
-  const own = signedBy(inputs, owner.label) as Readonly<Record<string, unknown>>;
+  const own = signedBy(inputs, owner.label, levels) as Readonly<Record<string, unknown>>;
   let check: InputCheck;
   try {
-    check = await owner.checkStart(flow, own);
+    check = await checkInputs(flow, own, { env, memoriesBoundLater: true });
   } catch (error) {
     // The run refuses inputs that aren't a record, as it does any other bad input.
     if (!(error instanceof TypeError) || isRecord(inputs)) throw error;
     throw bad(error.message);
   }
   if (check.ok) return own;
-  throw bad(...check.errors.map((each) => each.message));
+  throw bad(...startReasons(flow, check.errors));
+}
+
+/**
+ * The messages of `errors`, with every unknown input in one, as the run names them: it reads the
+ * names together (`checkInputNames`).
+ */
+function startReasons(flow: ComposedFlow, errors: readonly InputError[]): string[] {
+  const declared = new Set(flow.input.map((param) => param.name));
+  const unknown = errors.filter((each) => each.input !== null && !declared.has(each.input));
+  const messages = errors.map((each) => each.message);
+  if (unknown.length < 2) return messages;
+  try {
+    checkInputNames(flow.input, Object.fromEntries(unknown.map((each) => [each.input, null])));
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return [error.message, ...errors.filter((each) => !unknown.includes(each)).map((each) => each.message)];
+  }
+  return messages;
 }
 
 /** A message's text, its text parts joined; `null` for a value that isn't one or holds another part. */
@@ -2986,9 +3013,10 @@ function interruptText(group: string, inbox: string, done: ChildInterrupt): stri
  * With `options.start`, the group has `start` too, first. A call names a flow and its inputs; the
  * host's `resolve` finds the flow, a library is refused, the inputs (which give no memory input and
  * sign no message) are checked as the run will check them (`checkInputs`), the host's `approve` is
- * asked, and only then does the owner start it. A library, a refused approval or a start that fails
- * returns `not started: <why>`; bad inputs are a `ReportedToolError`, `bad inputs: <why>`, with
- * every reason the run would give. A crash-cut start isn't sent again, since it may have started.
+ * asked, and only then does the owner start it. A library, a refused approval, a check that can't
+ * be made (a bad `YIAN_*` value) or a start that fails returns `not started: <why>`; bad inputs are
+ * a `ReportedToolError`, `bad inputs: <why>`, with every reason the run would give, its unknown
+ * inputs in one. A crash-cut start isn't sent again, since it may have started.
  * No text names another tool of the group, since a host may pass only some of them.
  *
  * Each returns the run's status as `shownStatus` does; once the owner showed them, its replies and
@@ -3242,7 +3270,14 @@ export function childFlows<T extends ChildFlowTarget>(
         const target = await hooks.resolve({ flow: stringArg(args, "flow"), content });
         const { flow, name, project = null } = target;
         if (flow.library !== null) return `not started: ${libraryRunMessage(flow)}`;
-        const inputs = await checkStartInputs(owner, flow, args["inputs"]);
+        let inputs: Readonly<Record<string, unknown>>;
+        try {
+          inputs = await checkStartInputs(owner, flow, args["inputs"]);
+        } catch (error) {
+          // A check that can't be made, under a bad `YIAN_*` value say, fails the start as the run would.
+          if (error instanceof ReportedToolError || !(error instanceof Error)) throw error;
+          return `not started: ${error.message}`;
+        }
         const refused = await hooks.approve(target, inputs, ctx.signal);
         if (refused !== null) return `not started: ${refused}`;
         let id: string;

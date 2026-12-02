@@ -944,15 +944,16 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   3. No memory input may be given, as the host binds it (`memories.bind`), and no message may
      carry an `author` or an action part. A user message is signed with the owner's label. Then
      [`checkInputs`](#check-inputs-before-a-run) checks the signed inputs as the run will, with the
-     driver's `env` and `memoriesBoundLater`, so an approved start can't fail on the inputs given.
+     driver's `env` and `memoriesBoundLater`. An approved start can't fail at START on the inputs
+     given, except on an `llm_config` value that reads an input.
   4. `approve` returns `null` to let it start, or why not.
   5. The owner starts it.
 
-  A library, a refused approval or a start that fails returns `not started: <why>`. Bad inputs are
-  an error the model reads, `bad inputs: <why>` with each reason the run gives, one per line when
-  there are several. What `resolve` throws is an error the model reads too. `description` begins
-  the tool's description, so say there what `flow` names. A crash-cut start isn't sent again, since
-  it may have started.
+  A library, a refused approval, a check that can't be made (a bad `YIAN_*` value, say) or a start
+  that fails returns `not started: <why>`. Bad inputs are an error the model reads,
+  `bad inputs: <why>` with each reason the run gives, one per line when there are several. What
+  `resolve` throws is an error the model reads too. `description` begins the tool's description, so
+  say there what `flow` names. A crash-cut start isn't sent again, since it may have started.
 - **Approve.** `<group>_approve` takes `run`, `call` (a call in the status's `held`), `decision`
   (`approve` or `refuse`) and an optional `reason`: at most 1000 characters, with no control
   characters but line breaks and tabs. `approve` releases the call with the reason as its note.
