@@ -413,8 +413,7 @@ output: done
       expect(typed.message).toStartWith("bad inputs: ");
       expect(typed.message).toContain("who");
       const missing = await rejection(Promise.resolve(invoke("flows_start", { flow: "greet.yaml", inputs: {} })));
-      expect(missing.message).toStartWith("bad inputs: ");
-      expect(missing.message).toContain("who");
+      expect(missing.message).toBe("bad inputs: required input 'who' is unbound");
       // A failure inside the value names where, as the start's own check does.
       writeFileSync(join(root, "legs.yaml"), LEGS);
       const legs = [
@@ -557,13 +556,16 @@ output: done
   );
 
   test(
-    "inputs a flow doesn't declare, or not a record, are refused before asking",
+    "inputs a flow doesn't declare, or not a record, are refused before asking, with every reason",
     async () => {
       writeFileSync(join(root, "greet.yaml"), GREET);
       const { requests, invoke } = runTools();
       const error = await rejection(Promise.resolve(invoke("flows_start", { flow: "greet.yaml", inputs: { whom: "a" } })));
       expect(isReportedToolError(error)).toBe(true);
-      expect(error.message).toStartWith('bad inputs: unknown input "whom"');
+      // Every reason the run gives, each on a line of its own.
+      expect(error.message).toBe(
+        "bad inputs:\n- unknown input \"whom\"; declared inputs: who\n- required input 'who' is unbound",
+      );
       const notRecord = await rejection(Promise.resolve(invoke("flows_start", { flow: "greet.yaml", inputs: [] })));
       expect(isReportedToolError(notRecord)).toBe(true);
       expect(requests).toHaveLength(0);

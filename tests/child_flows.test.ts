@@ -2301,8 +2301,13 @@ describe("start", () => {
         "not started: lib.yaml is a library (defs: and no nodes:); import it with uses: and call a def",
       );
       await expect(call(tools, "start", { flow: "greet", inputs: { who: 3 } })).rejects.toThrow(/^bad inputs: .*who/);
-      await expect(call(tools, "start", { flow: "greet", inputs: {} })).rejects.toThrow(/^bad inputs: .*who/);
-      await expect(call(tools, "start", { flow: "greet", inputs: [] })).rejects.toThrow(/^bad inputs: /);
+      // In the words the run's START fails with.
+      await expect(call(tools, "start", { flow: "greet", inputs: {} })).rejects.toThrow(
+        new ReportedToolError("bad inputs: required input 'who' is unbound"),
+      );
+      await expect(call(tools, "start", { flow: "greet", inputs: [] })).rejects.toThrow(
+        new ReportedToolError("bad inputs: inputs must be a mapping of input names to values, got Array"),
+      );
       expect(asked).toEqual(["resolve nope", "resolve lib", "resolve greet", "resolve greet", "resolve greet"]);
       const started = await call(tools, "start", { flow: "ask", inputs: {}, content: "draft" });
       expect(asked.slice(5)).toEqual(["resolve ask with draft", "approve ask.yaml {}"]);
@@ -2355,6 +2360,83 @@ describe("start", () => {
       expect(asked).toEqual(["resolve heard", "resolve heard"]);
       const plain = { said: [{ role: "user", parts: [text] }] };
       expect(await call(tools, "start", { flow: "heard", inputs: plain })).toMatchObject({ run: "r1" });
+      expect(await settled(children, "r1")).toMatchObject({ status: "succeeded", output: 1n });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a start's inputs are checked as its run's START checks them, under the children's env, every error at once",
+    async () => {
+      // Its default is nine lists deep, one past the children's limit, which their tools' schemas
+      // fit; an assert reads `n`.
+      const CHECKED = `id: checked
+name: checked
+input:
+  n: !int
+  grid: !${"list(".repeat(9)}int${")".repeat(9)} ${"[".repeat(9)}1${"]".repeat(9)}
+asserts:
+  - n > 0
+nodes:
+  c: !int \${input.n}
+output: \${c.output}
+`;
+      const env = (name: string) => (name === "YIAN_MAX_VALUE_NESTING" ? "8" : NO_ENV(name));
+      const children = childRuns({ env });
+      const { start, asked } = starting({ checked: await flow(CHECKED) });
+      const tools = childFlows(chat(children), { start });
+      const deep =
+        `default for 'grid' at ${"[0]".repeat(8)}: value nests deeper than 8 levels, the limit for a yian value ` +
+        "(each record and list is a level)";
+      const refused = (inputs: Record<string, unknown>) => call(tools, "start", { flow: "checked", inputs });
+      await expect(refused({ n: 1 })).rejects.toThrow(new ReportedToolError(`bad inputs: ${deep}`));
+      await expect(refused({ n: 0, grid: [] })).rejects.toThrow(
+        new ReportedToolError("bad inputs: node '__start__' post-assert failed: n > 0"),
+      );
+      await expect(refused({ grid: [] })).rejects.toThrow(
+        new ReportedToolError("bad inputs: required input 'n' is unbound"),
+      );
+      await expect(refused({ n: "x", zap: 1 })).rejects.toThrow(
+        new ReportedToolError(
+          'bad inputs:\n- unknown input "zap"; declared inputs: n, grid\n' +
+            `- input 'n': "x" does not match declared type int\n- ${deep}`,
+        ),
+      );
+      expect(asked).toEqual(Array(4).fill("resolve checked"));
+      expect(await call(tools, "start", { flow: "checked", inputs: { n: "2", grid: [] } })).toMatchObject({ run: "r1" });
+      expect(asked.slice(4)).toEqual(["resolve checked", 'approve checked.yaml {"n":"2","grid":[]}']);
+      expect(await settled(children, "r1")).toMatchObject({ status: "succeeded", output: 2n });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a start leaves a memory input to its host, which binds it once approved, and still checks the asserts",
+    async () => {
+      const NOTED = `id: noted
+name: noted
+input:
+  lessons: !FileMemory
+  n: !int
+asserts:
+  - n > 0
+nodes:
+  c: !int \${input.n}
+output: \${c.output}
+`;
+      const lessons = new FileMemory({ root: join(root, "lessons") });
+      const memories = { bind: () => ({ lessons }), drift: () => "", scrub: (error: unknown) => error };
+      const children = childRuns({ memories });
+      const { start, asked } = starting({ noted: await flow(NOTED) });
+      const tools = childFlows(chat(children), { start });
+      await expect(call(tools, "start", { flow: "noted", inputs: { n: 0 } })).rejects.toThrow(
+        new ReportedToolError("bad inputs: node '__start__' post-assert failed: n > 0"),
+      );
+      await expect(call(tools, "start", { flow: "noted", inputs: { n: 1, lessons: "x" } })).rejects.toThrow(
+        new ReportedToolError("bad inputs: `lessons` is a memory; leave it out, and the run gets its default"),
+      );
+      expect(asked).toEqual(["resolve noted", "resolve noted"]);
+      expect(await call(tools, "start", { flow: "noted", inputs: { n: 1 } })).toMatchObject({ run: "r1" });
       expect(await settled(children, "r1")).toMatchObject({ status: "succeeded", output: 1n });
     },
     TIMEOUT,
