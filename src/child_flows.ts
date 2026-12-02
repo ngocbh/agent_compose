@@ -47,7 +47,7 @@
  * options and detach), the run log's records and their reader, input coercion, the waits'
  * `wakeAt` and seqs, the platform's scheduler, folder tidying and warnings, compose, memory's base
  * type, the run events, the host tool API and its errors, the tool registry and the `pending`
- * marker, skills, types and values, and the label checks.
+ * marker, skills, types and values, and the label checks and a run's default people.
  */
 
 import { randomUUID } from "node:crypto";
@@ -63,7 +63,7 @@ import { labelClashes, labelRefusal, labelsAlike } from "./labels.ts";
 import type { ModelAccess } from "./llm_clients/factory.ts";
 import type { Author, MemoryBase } from "./memory/base.ts";
 import { coerceInputs } from "./nodes/binding.ts";
-import { isSystemError, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
+import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
   type BackgroundRunOptions,
@@ -333,6 +333,8 @@ export interface ChildFlowsOptions {
   advance?: typeof advance;
   /** @internal For tests: the `cancel` `stop` and `dispose` call. */
   cancel?: typeof cancel;
+  /** @internal For tests: the `disposeBackground` that detaches a child's background calls. */
+  disposeBackground?: typeof disposeBackground;
 }
 
 /** How `ChildFlowOwner.start` starts a child. */
@@ -1683,8 +1685,7 @@ export class ChildFlows {
     });
     const move = this.#options.cancel ?? cancel;
     const stopping = [...this.#children.values()].map(async (child) => {
-      if (!this.#driving(child)) return;
-      if (child.status.status === "running") {
+      if (this.#driving(child) && child.status.status === "running") {
         try {
           const cancelled = await Promise.race([move(child.log, this.#deliveryOptions(child)), halted]);
           if (cancelled === "halted") left.push({ run: child.id, kind: "halted", log: child.log });
@@ -1693,11 +1694,12 @@ export class ChildFlows {
           // One that ended meanwhile needs nothing; any other failure leaves the stop to the halt.
           if (!(error instanceof DeliveryRefused)) child.halt.abort();
         }
-      } else {
+      } else if (this.#driving(child)) {
         left.push({ run: child.id, kind: this.#waitKind(child), log: child.log });
         child.halt.abort();
       }
-      // A halt ends the driver's pass; a pass slow to stop isn't waited for once halted.
+      // A halt ends the driver's pass; a pass slow to stop isn't waited for once halted. A child
+      // the driver no longer drives, as a fault stopped it, is let go of too.
       await Promise.race([this.#detach(child), halted]);
     });
     await Promise.all(stopping);
@@ -1706,16 +1708,21 @@ export class ChildFlows {
     return left.sort((a, b) => Number(a.run.slice(1)) - Number(b.run.slice(1)));
   }
 
-  /**
-   * Once `child`'s driver has stopped, detach this process from the background calls of its run
-   * that are left; a failure is a warning.
-   */
+  /** Once `child`'s driver has stopped, detach this process from the background calls of its run that are left. */
   async #detach(child: Child): Promise<void> {
+    await child.done;
+    await this.#letGo(child);
+  }
+
+  /**
+   * Detach this process from `child`'s background calls, which drops their owner and the delivery
+   * options it kept; a failure is the process's warning, as this may outlive the call that asked.
+   */
+  async #letGo(child: Child): Promise<void> {
     try {
-      await child.done;
-      await disposeBackground(child.log);
+      await (this.#options.disposeBackground ?? disposeBackground)(child.log);
     } catch (error) {
-      warn(`couldn't detach run ${child.id}'s background calls: ${(error as Error | null)?.message ?? String(error)}`);
+      processWarn(`couldn't detach run ${child.id}'s background calls: ${(error as Error | null)?.message ?? String(error)}`);
     }
   }
 
@@ -1877,6 +1884,8 @@ export class ChildFlows {
       let spent: string | null = null;
       for (;;) {
         for (const drift of result.memoryDrift) child.fresh.push({ kind: "memory", text: memories.drift(drift) });
+        // An ended run's calls are all settled: let go of their owner before the end is told.
+        if (result.status !== "waiting") await this.#letGo(child);
         this.#publish(child, this.#settledStatus(child, result));
         this.#settled(child);
         if (result.status !== "waiting") return;

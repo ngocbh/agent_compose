@@ -3940,18 +3940,25 @@ describe("background calls", () => {
 
   /**
    * The driver with `text` (`BUILDS`) started as `r1` by the chat, or by an owner reporting to the
-   * run at `log` (with `more`), its `build` moving each call at once; once the owner's model said "go", the
+   * run at `log` (with `more`), with `driver`'s options, its `build` moving each call at once; once the owner's model said "go", the
    * child's agent moved a call of `build` per call of the model's first reply (`builds`), said
    * "started" and waits at its take. The model then answers with `replies`.
    */
   async function movedCall(
-    options: { text?: string; builds?: number; log?: string | null; replies?: Response[]; more?: Partial<ChildFlowOwnerOptions> } = {},
+    options: {
+      text?: string;
+      builds?: number;
+      log?: string | null;
+      replies?: Response[];
+      more?: Partial<ChildFlowOwnerOptions>;
+      driver?: Partial<ChildFlowsOptions>;
+    } = {},
   ) {
-    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")], more = {} } = options;
+    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")], more = {}, driver = {} } = options;
     const build = slowTool({ wait: 0 });
     const calls = Array.from({ length: builds }, (_, at): [string, JsonObject, string] => ["build", {}, `c${at + 1}`]);
     const model = new ScriptedModel([callReply(...calls), textReply("started"), ...replies], XAI);
-    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED) });
+    const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED), ...driver });
     const owner = log === null ? chat(children) : reporting(children, log, more);
     const started = await owner.start(await flow(text), {}, { tools: { build: build.tool } });
     const first = await settled(children, "r1");
@@ -4157,6 +4164,33 @@ describe("background calls", () => {
       expect(shownStatus(ended)).toMatchObject({ cancelled: labels.slice(0, 20), not_shown: "3 more cancelled calls; the run's log has all" });
       const three = { ...ended, background: 3, cancelled: labels.slice(0, 3) };
       expect(childEvent(three)!.text).toBe('run r2 failed: "boom"; its end cancelled "build 1", "build 2" and "build 3"');
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child whose run ends lets go of its background calls at once, and a detach that fails is the process's warning",
+    async () => {
+      const detached: string[] = [];
+      const detach = (log: string | null = null) => {
+        detached.push(log!);
+        return detached.length === 1 ? disposeBackground(log) : Promise.reject(new Error("boom"));
+      };
+      const text = BUILDS.replace("times: 4", "times: 1");
+      const warned: string[] = [];
+      const listen = (warning: Error) => void warned.push(warning.message);
+      process.on("warning", listen);
+      try {
+        const { children, status, log } = await movedCall({ text, driver: { disposeBackground: detach } });
+        expect(status.status).toBe("succeeded");
+        // Before its end is published, with no host's dispose.
+        expect(detached).toEqual([log]);
+        await children.dispose();
+        await until(() => warned.length > 0);
+        expect(warned).toEqual(["couldn't detach run r1's background calls: boom"]);
+      } finally {
+        process.off("warning", listen);
+      }
     },
     TIMEOUT,
   );
