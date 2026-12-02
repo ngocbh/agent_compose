@@ -36,8 +36,9 @@ export function resolveFlowPath(path: string): string {
 /**
  * Load the flow at `path` from inside `root`, labelled with its path relative to `root`; its
  * `uses:` children load the same way, each ref only from `<ref>.yaml` resolved against the
- * importing file's real folder, as `yian run` resolves it (an absolute ref as written). Every
- * `./file.ts:fn` CODE reference must resolve inside `root` too.
+ * importing file's real folder (a filled flow's flow template's), as `yian run` resolves it (an
+ * absolute ref as written). Every `./file.ts:fn` CODE reference and each file a filling's chain
+ * reads must resolve inside `root` too.
  *
  * The loader puts the `uses:` alias frame on a child's `LoadError` and turns anything else a child
  * throws into a `compose.load` error there.
@@ -117,14 +118,14 @@ async function loadConfinedSource(
   }
   const dir = dirname(resolved);
   const importing = new Set([...loading, resolved]);
-  const childResolver = async (ref: string, version: string | null): Promise<ComposedFlow> => {
-    // Resolved as the default file resolver resolves it, so an absolute ref is the file `yian run`
-    // loads, not one under `dir`.
-    const childPath = resolveFlowPath(resolve(dir, `${ref}.yaml`));
+  const childResolver = async (ref: string, version: string | null, from: string): Promise<ComposedFlow> => {
+    // Resolved from the folder of the file that wrote the ref (a filled flow's flow template's), as
+    // the default file resolver resolves it, so an absolute ref is the file `yian run` loads.
+    const childPath = resolveFlowPath(resolve(from, `${ref}.yaml`));
     // A missing child outside the root is reported as outside, by `loadConfinedSource`.
     const inside = !leavesRoot(relative(root, childPath));
     if (inside && !statOrNull(childPath)?.isFile()) {
-      const yml = statOrNull(resolve(dir, `${ref}.yml`))?.isFile() === true;
+      const yml = statOrNull(resolve(from, `${ref}.yml`))?.isFile() === true;
       throw new Error(`flow ${reprText(ref)} not found: ${relative(root, childPath)}${usesRefHint(ref, yml)}`);
     }
     try {

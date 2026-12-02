@@ -363,7 +363,9 @@ describe("weight", () => {
     install({ ...BUILTIN, maxYamlNodes: 50 });
     const fills = fillsOf(`  s: ${JSON.stringify(Array.from({ length: 20 }, (_, i) => i))}\n`);
     expect(filled("a: {{s}}\n", fills).root.child("a").value).toHaveLength(20);
-    expect(() => filled("a: {{s}}\nb: {{s}}\nc: {{s}}\n", fills)).toThrow(/holds more than 50 YAML nodes/);
+    expect(() => filled("a: {{s}}\nb: {{s}}\nc: {{s}}\n", fills)).toThrow(
+      "counting each alias as a copy of what it names, each `!include(T)` as the value it reads and each filled hole as its fill;",
+    );
     expect(() => filled('a: "{{s}}"\nb: "{{s}}"\nc: "{{s}}"\n', fills)).toThrow(/holds more than 50 YAML nodes/);
   });
 

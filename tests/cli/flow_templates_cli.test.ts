@@ -1,7 +1,7 @@
-/** Flow templates on the command line: `yian run` and `yian check` refuse one, naming its holes. */
+/** Flow templates on the command line: `yian run` and `yian check` refuse one, naming its holes, and `yian run` runs a filling. */
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -68,4 +68,17 @@ test("yian check --json reports a bad {{ holding a lone surrogate as a clean dia
   const [diagnostic] = JSON.parse(stdout()).flows[0].diagnostics;
   expect(diagnostic.code).toBe("compose.load");
   expect(diagnostic.message).toStartWith("'{{\\ud83d}}' is not a hole");
+});
+
+test("yian run runs a filling that fills every hole, and its log records the chain", async () => {
+  writeFileSync(join(tmp, "greet.yaml"), GREET);
+  writeFileSync(join(tmp, "ada.yaml"), "id: ada\ntemplate: ./greet\nfill: {who: Ada}\n");
+  const { io, stdout, stderr } = testIo();
+  const code = await main(["run", join(tmp, "ada.yaml"), "-w", "0", "--log", join(tmp, "run.jsonl")], io);
+  expect(code).toBe(0);
+  // The filling names no flow, so the run takes the flow template's name.
+  expect(stderr()).toContain("Running flow: greet");
+  expect(stdout()).toContain("Hello Ada");
+  const started = JSON.parse(readFileSync(join(tmp, "run.jsonl"), "utf8").split("\n")[0]!);
+  expect(started.payload.flow.files["ada.yaml"].refs).toEqual({ "template:./greet": "greet.yaml" });
 });

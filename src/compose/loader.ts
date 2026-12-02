@@ -11,9 +11,9 @@
  *
  * A `call:` resolves a compiler-owned inline body, then an in-file `defs:` callable (built by the
  * same `assemble`), then a `uses:` alias resolved through the injected `childResolver`
- * (`(path, version) -> ComposedFlow`, sync or async). Every alias resolves, in source order, before
- * any def or the root assembles, so assembly itself stays synchronous and reads each import from
- * the scope's memo. A recursive or mutually recursive def is refused. The loader derives the
+ * (`(path, version, from) -> ComposedFlow`, sync or async). Every alias resolves, in source order,
+ * before any def or the root assembles, so assembly itself stays synchronous and reads each import
+ * from the scope's memo. A recursive or mutually recursive def is refused. The loader derives the
  * callable's signature and bakes its compiled flow onto the built `CallNode` so `run` drives the
  * embedded child. A `uses:` ref to a `.ts`, `.js` or `.mjs` file is a tool module instead, read
  * before any scheme and checked on disk as a CODE reference is, never imported.
@@ -82,6 +82,7 @@ import { INLINE_FLOW_PREFIX } from "./desugar/inline_bodies.ts";
 import { LoadDiagnostics, LoadError, rejectRemovedMemoryKey } from "./helpers/errors.ts";
 import { type MemoryClass, type MemoryTypeTable, memoryTypeTools, NO_MEMORY_TYPES } from "./helpers/memory.ts";
 import { boundaryFieldRanges, pathText } from "./helpers/source.ts";
+import { type IncludeReader, readIncluded, type ReadFile } from "./helpers/includes.ts";
 import { includeFile, rejectUnreadTags } from "./helpers/tags.ts";
 import { type ModuleRefParts, moduleRefParts, parseUsesRef } from "./helpers/uses.ts";
 import { checkEnvValues } from "./helpers/value_nesting.ts";
@@ -91,6 +92,7 @@ import { KINDS, REMOVED_KINDS } from "./nodes/index.ts";
 import { checkFlowCode, type CodeCheckOptions } from "./nodes/code.ts";
 import { callNestingScope } from "./nodes/resolver.ts";
 import {
+  type FlowIdentity,
   flowNodesCursor,
   keyProblem,
   parseFile,
@@ -100,21 +102,38 @@ import {
 } from "./parse/file.ts";
 import { scopeOrigin, SourceCatalog, SourceCatalogBuilder } from "./source/catalog.ts";
 import {
-  includeExample,
-  includeTag,
+  type Fill,
   SourceAccessError,
   SourceCursor,
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
-import { templateError } from "./template.ts";
+import {
+  type Chain,
+  chainIdentity,
+  type ChainReader,
+  gatherFills,
+  importedMessage,
+  isFilling,
+  type Layer,
+  readChain,
+  TEMPLATE_REF,
+  templateError,
+  templateFile,
+} from "./template.ts";
 
 /**
  * Resolves a `uses:` ref to its flow: `path` is the ref's flow path and `version` its
- * `@<version>` (`null` when unpinned). It may return the flow or a promise of it; a pinned ref's
- * flow must declare that `version`, or the load fails.
+ * `@<version>` (`null` when unpinned). `from` is the real path of the folder the ref resolves
+ * against: the folder of the file that wrote it, the flow template's for a filled flow, so a host
+ * resolves `resolve(from, path + ".yaml")`. It may return the flow or a promise of it; a pinned
+ * ref's flow must declare that `version`, or the load fails.
  */
-export type ChildResolver = (path: string, version: string | null) => ComposedFlow | Promise<ComposedFlow>;
+export type ChildResolver = (
+  path: string,
+  version: string | null,
+  from: string,
+) => ComposedFlow | Promise<ComposedFlow>;
 
 const UNLOCATED_DIAGNOSTICS = new LoadDiagnostics();
 
@@ -365,19 +384,6 @@ function rejectReservedCallableNames(
       );
     }
   }
-}
-
-/**
- * A file a load read from disk, a flow or a file one includes: its text, and the path each `uses:`
- * and `!include` path in it resolved to.
- */
-interface ReadFile {
-  readonly text: string;
-  /**
-   * Each `uses:` ref written in the file (`usesRef`) and each `!include` path as
-   * `include:<path>`, mapped to the real path it resolved to.
-   */
-  readonly refs: Map<string, string>;
 }
 
 /** The `refs` key prefix of an `!include` path; a local `uses:` ref never has a scheme. */
@@ -818,7 +824,7 @@ export function makeFileResolver(
         const own = dirname(real);
         const text = flowText(file.text);
         const read = diskIncludes(own, ctx, file);
-        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys(), { imported: true });
+        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys());
         return loadFlowFile(document, null, [own], ctx, own, file);
       });
     }
@@ -832,9 +838,10 @@ export function makeFileResolver(
 /**
  * Return the hint a `uses:` ref's not-found error ends with, else `""`: a ref written with its
  * extension (`./child.yaml`) drops it, and a flow saved as `.yml` (`ymlExists`) isn't imported.
+ * `key` names the ref, for a `template:` written as a `uses:` ref is.
  */
-export function usesRefHint(path: string, ymlExists: boolean): string {
-  if (/\.ya?ml$/.test(path)) return "; write a uses: ref without its extension";
+export function usesRefHint(path: string, ymlExists: boolean, key = "uses:"): string {
+  if (/\.ya?ml$/.test(path)) return `; write a ${key} ref without its extension`;
   return ymlExists ? "; uses: imports only .yaml files" : "";
 }
 
@@ -895,6 +902,8 @@ interface LoadOptions {
  * @param options.baseDir The directory a CODE node's `./file.ts:fn` reference and an `!include`
  *   path resolve against (default: the first search path, else the current directory), symlinks
  *   followed. A file read through the search path resolves its own against its own real directory.
+ *   A root filling's `template:` resolves from it too, else from the first search path; with
+ *   neither (an empty one counts as none), the load refuses it, never reading the current directory.
  * @param options.codeRoot A directory every CODE reference's file must resolve inside (a relative
  *   one against the current directory); symlinks are resolved on both sides. A reference outside
  *   it is a `LoadError` at its `code:` value. The files read through the search path are checked
@@ -935,27 +944,58 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const ownDir = await realOr(resolvePath(baseDir ?? searchPaths?.[0] ?? process.cwd()));
   const ctx = await newLoadCtx(codeRoot, memoryTools);
   const rootFile: ReadFile = { text, refs: new Map() };
-  const document = await parseIncluding(text, sourceLabel, diskIncludes(ownDir, ctx, rootFile), ctx.memoryTools.keys());
+  const includes = diskIncludes(ownDir, ctx, rootFile);
+  const key = join(ownDir, rootName(sourceLabel));
+  const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
+  const disk = diskChain(ctx, ownDir);
+  // Without a folder (none given, or `""`), `ownDir` is the working folder, which never holds a
+  // root's flow template; a deeper filling's `template:` resolves from that filling's own folder.
+  const noFolder = (baseDir ?? searchPaths?.[0] ?? "") === "";
+  const reader: ChainReader = {
+    template: (from, ref, fail) =>
+      noFolder && from === root ? Promise.reject(fail(NO_TEMPLATE_FOLDER)) : disk.template(from, ref, fail),
+  };
+  const { document, base, chain } = await parseFlowText(root, reader, ctx.memoryTools.keys());
+  // A resolver replaces the search path, so the flow template's own `system.paths` would be ignored.
+  const top = document.root._valueView();
+  const system = isRecord(top) && isRecord(top["system"]) ? top["system"] : null;
+  if (childResolver !== null && base !== root && system !== null && Object.hasOwn(system, "paths")) {
+    throw LoadDiagnostics.fromDocument(document).error(
+      "a flow template's `system.paths` isn't searched under a host's child resolver; " +
+        "write its uses: refs relative to the flow template",
+      { range: document.root.child("system").rangeOf("paths") },
+    );
+  }
   const hosted = new Map<string, unknown>();
   const resolver: ChildResolver | null =
     childResolver === null
       ? null
-      : async (path, version) => {
-          const child = await childResolver(path, version);
+      : async (path, version, from) => {
+          const child = await childResolver(path, version, from);
           hosted.set(usesRef(path, version), child);
           return child;
         };
-  const loaded = await loadFlowFile(document, resolver, searchPaths, ctx, ownDir, rootFile);
+  const identity = chain === null ? null : chainIdentity(chain);
+  // A flow template's refs resolve from its own folder, which replaces the root's (the first
+  // search path); the other entries stay.
+  const own = searchPaths === null || searchPaths.length === 0 || base === root;
+  const paths = own ? searchPaths : [base.dir, ...searchPaths.slice(1)];
+  const loaded = await loadFlowFile(document, resolver, paths, ctx, base.dir, base.file, identity);
   if (ctx.codeRoot !== null) {
     await checkHostedCode(hosted, document, ctx.codeRoot);
     checkHostedIncludes(hosted, ctx.codeRoot);
   }
   const flow = replaceFlow(loaded, {
-    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir),
+    source: await flowSource(ctx, rootFile, hosted, sourceLabel, ownDir, base === root ? null : base.key),
     memoryTypes: Object.freeze([...memoryTypes]),
   });
   return checkRoot(flow);
 }
+
+/** The refusal of a root's `template:` when the load names no folder to resolve it from. */
+const NO_TEMPLATE_FOLDER =
+  "`template:` resolves from baseDir or the first search path, and this load gives neither; pass one " +
+  "(a flow template is never read from the working folder)";
 
 /**
  * Check each CODE reference of every flow a host resolver returned, its own children and a
@@ -981,9 +1021,9 @@ async function checkHostedCode(
 }
 
 /**
- * Throw at the first file a host child's source includes from outside `codeRoot`: the host may
- * have loaded it under no root, and a load from the run's recorded source holds every included
- * file to the root.
+ * Throw at the first file a host child's source includes, or names as a filling's flow template,
+ * from outside `codeRoot`: the host may have loaded it under no root, and a load from the run's
+ * recorded source holds every such file to the root.
  *
  * @throws LoadError naming the including file and the path as written.
  */
@@ -993,23 +1033,34 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
     const { dir, files } = child.source;
     for (const [key, file] of Object.entries(files)) {
       for (const [ref, target] of Object.entries(file.refs)) {
-        if (!ref.startsWith(INCLUDE_REF) || !leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
-        const file = includeFile(ref.slice(INCLUDE_REF.length));
-        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(file)}`);
+        const include = ref.startsWith(INCLUDE_REF);
+        if (!include && !ref.startsWith(TEMPLATE_REF)) continue;
+        if (!leavesRoot(relative(codeRoot, resolvePath(dir, target)))) continue;
+        const named = include
+          ? includeFile(ref.slice(INCLUDE_REF.length))
+          : templateFile(parseUsesRef(ref.slice(TEMPLATE_REF.length)).path);
+        const naming = include ? INCLUDED : TEMPLATE;
+        throw UNLOCATED_DIAGNOSTICS.error(`${basename(key)}: ${outsideRoot(named, naming)}`);
       }
     }
   }
 }
 
-/**
- * Reads the file an `!include` path names; `fail` makes the error, at the value, for one it can't,
- * and `file` is how its messages name the file (`includeFile`).
- */
-type IncludeReader = (path: string, fail: (message: string) => LoadError, file: string) => Promise<string>;
+/** How messages speak of the file that names the one read, and of naming another. */
+interface Naming {
+  /** The file that names it: `<owner>'s folder`. */
+  readonly owner: string;
+  /** How a fix says to name another file. */
+  readonly verb: string;
+}
 
-/** The message for an included file, named as `includeFile` names it, outside the code root. */
-function outsideRoot(file: string): string {
-  return `${file} is outside the code root; include a file inside it`;
+/** An `!include`'s file, and a filling's `template:` file. */
+const INCLUDED: Naming = { owner: "the including file", verb: "include" };
+const TEMPLATE: Naming = { owner: "the filling", verb: "name" };
+
+/** The message for a file read as `naming` says, named as `file`, outside the code root. */
+function outsideRoot(file: string, naming: Naming = INCLUDED): string {
+  return `${file} is outside the code root; ${naming.verb} a file inside it`;
 }
 
 /** The message for an included file, named as `includeFile` names it, over the cap `limit`. */
@@ -1017,46 +1068,69 @@ function tooLarge(file: string, limit: number): string {
   return `${file} is larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES); shorten it or raise the cap`;
 }
 
+/** A flow text parsed for loading: its document, and the layer it loads from (a filling's base, else itself). */
+interface ParsedFlow {
+  readonly document: SourceDocument;
+  readonly base: Layer;
+  readonly chain: Chain | null;
+}
+
 /**
- * Parse `text` as `parseSourceDocument` does, each `!include` value reading the text `read` gives
- * its path. An `!include(T)` value reads that text too when `T` is text (`readsText`, against the
- * file's typedefs and the memory types named `memoryTypes`), else the value the text holds as YAML
- * (`readIncludedValue`). Each distinct path is read once, in document order.
+ * Parse `root` for loading. A flow parses as `parseIncluding` parses it, a flow template refused. A
+ * filling's chain is read through `reader`, its fills gathered, and its base template parsed with
+ * them, its includes read from its own folder; a hole still open refuses the load, naming `root`.
+ */
+async function parseFlowText(root: Layer, reader: ChainReader, memoryTypes: Iterable<string>): Promise<ParsedFlow> {
+  const first = parseSourceDocument(root.text, root.label);
+  if (!isFilling(first)) {
+    const document = await parseIncluding(root.text, root.label, root.includes, memoryTypes, { first });
+    return { document, base: root, chain: null };
+  }
+  const chain = await readChain(root, reader);
+  const holeFills = gatherFills(chain);
+  const { text, label, includes } = chain.base.layer;
+  const document = await parseIncluding(text, label, includes, memoryTypes, { holeFills, filling: root.label });
+  return { document, base: chain.base.layer, chain };
+}
+
+/**
+ * Parse `text` as `parseSourceDocument` does (`first`, when given, is its parse with no include
+ * read), each hole taking its fill from `holeFills` and each `!include` value reading the text
+ * `read` gives its path. An `!include(T)` value reads that text too when `T` is text (`readsText`,
+ * against the file's typedefs and the memory types named `memoryTypes`), else the value the text
+ * holds as YAML (`readIncludedValue`). Each distinct path is read once, in document order.
  *
- * @throws LoadError with `compose.flow_template` when the text is a flow template, before any
- *   `!include` is read (`imported` adds the fix an import needs); else at the first `!include`
- *   with an empty path, a path holding a NUL, a file `read` refuses, or a file
- *   `readIncludedValue` refuses.
+ * @throws LoadError with `compose.flow_template` when a hole is still open, before any `!include`
+ *   is read, naming `filling` when given, else the text; else at the first `!include` with an
+ *   empty path, a path holding a NUL, a file `read` refuses, or a file `readIncludedValue` refuses.
  */
 async function parseIncluding(
   text: string,
   label: string,
   read: IncludeReader,
   memoryTypes: Iterable<string>,
-  options: { imported?: boolean } = {},
+  options: { holeFills?: ReadonlyMap<string, Fill>; filling?: string; first?: SourceDocument } = {},
 ): Promise<SourceDocument> {
-  const document = parseSourceDocument(text, label);
-  if (document.holes.length > 0) throw templateError(document, options);
+  const { holeFills } = options;
+  const document = options.first ?? parseSourceDocument(text, label, undefined, undefined, holeFills);
+  if (document.holes.length > 0) throw templateError(document, options.filling);
   if (document.includes.length === 0) return document;
   const diagnostics = LoadDiagnostics.fromDocument(document);
   const textual = readsText(document, memoryTypes);
   const texts = new Map<string, string>();
   const values = new Map<string, SourceDocument>();
   const textTypes = new Set<string>();
-  for (const { path, range, type } of document.includes) {
+  for (const site of document.includes) {
+    const { path, range, type } = site;
     const fail = (message: string) => diagnostics.error(message, { range });
-    const file = includeFile(path, type);
-    if (!texts.has(path)) {
-      if (path === "") throw fail(`${includeTag(type)} needs a file path, e.g. ${includeExample(type)}`);
-      // No file system takes it; Node and Bun throw a TypeError naming the absolute path.
-      if (path.includes("\0")) throw fail(`${file} holds a NUL character; write the path without it`);
-      texts.set(path, await read(path, fail, file));
-    }
+    if (!texts.has(path)) texts.set(path, await readIncluded(site, read, fail));
     if (type === null) continue;
     if (textual(type)) textTypes.add(type);
-    else if (!values.has(path)) values.set(path, readIncludedValue(texts.get(path)!, path, file, fail));
+    else if (!values.has(path)) {
+      values.set(path, readIncludedValue(texts.get(path)!, path, includeFile(path, type), fail));
+    }
   }
-  return parseSourceDocument(text, label, texts, { values, textTypes });
+  return parseSourceDocument(text, label, texts, { values, textTypes }, holeFills);
 }
 
 /**
@@ -1114,90 +1188,137 @@ function readIncludedValue(
 }
 
 /**
- * Return the reader of the files `!include` paths name, resolved against `dir`. A file must
+ * Read the file `path` names, resolved against `dir`, by the `!include` reader's rules: it must
  * resolve, symlinks followed, inside `ctx.codeRoot` when it has one, which is checked first and
  * named without an absolute path; be a regular file, read through one descriptor that doesn't
  * wait for a FIFO's writer; hold at most `YIAN_MAX_INCLUDE_BYTES`, of which at most one byte more
  * is read; and be UTF-8 text, kept as decoded. Under a code root, the path must then still resolve
- * inside it, to the file read. The file is kept in `ctx.read` by its real path, which `file.refs`
- * records under `include:<path>`.
+ * inside it, to the file read. The file is kept in `ctx.read` by its real path; `named` is how
+ * messages name it, `naming` how they speak of naming it, `missing` ends a missing file's message,
+ * and `fail` makes each error.
+ */
+async function readDiskFile(
+  dir: string,
+  path: string,
+  ctx: LoadCtx,
+  fail: (message: string) => LoadError,
+  named: string,
+  naming: Naming = INCLUDED,
+  missing = "",
+): Promise<{ real: string; read: ReadFile }> {
+  const { codeRoot } = ctx;
+  const target = resolvePath(dir, path);
+  try {
+    let real: string;
+    try {
+      real = await fsp.realpath(target);
+    } catch (error) {
+      if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) {
+        throw fail(outsideRoot(named, naming));
+      }
+      if (!isMissingPath(error)) throw error;
+      const where = codeRoot === null ? ` in ${reprText(dir)}` : "";
+      throw fail(`${named} does not exist${where}; its path is relative to ${naming.owner}'s folder${missing}`);
+    }
+    if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named, naming));
+    const limit = current().maxIncludeBytes;
+    const opened = await readRegularFile(real, limit);
+    if (opened === null) throw fail(`${named} is not a regular file; ${naming.verb} a text file`);
+    if (opened.bytes.length > limit) throw fail(tooLarge(named, limit));
+    if (codeRoot !== null) {
+      // A folder on the path swapped for a symlink after the check opens another file, so the
+      // path must still resolve inside the root, to the file that was read.
+      const again = await fsp.realpath(target);
+      if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named, naming));
+      const now = await fsp.stat(again, { bigint: true });
+      if (now.dev !== opened.dev || now.ino !== opened.ino) {
+        throw fail(`${named} changed while it was read; load the flow again`);
+      }
+    }
+    let read = ctx.read.get(real);
+    if (read === undefined) {
+      let text: string;
+      try {
+        text = UTF8.decode(opened.bytes);
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        throw fail(`${named} is not UTF-8 text; save it as UTF-8`);
+      }
+      // Kept as decoded: `!include(str)` reads it exactly, and `!include` reads its line endings as LF.
+      read = { text, refs: new Map() };
+      ctx.read.set(real, read);
+    }
+    return { real, read };
+  } catch (error) {
+    // A system error's message holds absolute paths.
+    if (!isSystemError(error)) throw error;
+    throw fail(`${named} can't be read (${error.code}); ${naming.verb} a text file you can read`);
+  }
+}
+
+/**
+ * Return the reader of the files `!include` paths name, resolved against `dir` and read by
+ * `readDiskFile`'s rules; `file.refs` records each under `include:<path>`.
  */
 function diskIncludes(dir: string, ctx: LoadCtx, file: ReadFile): IncludeReader {
   return async (path, fail, named) => {
-    const { codeRoot } = ctx;
-    const target = resolvePath(dir, path);
-    try {
-      let real: string;
-      try {
-        real = await fsp.realpath(target);
-      } catch (error) {
-        if (codeRoot !== null && leavesRoot(relative(codeRoot, resolvedPath(target)))) throw fail(outsideRoot(named));
-        if (!isMissingPath(error)) throw error;
-        const where = codeRoot === null ? ` in ${reprText(dir)}` : "";
-        throw fail(`${named} does not exist${where}; its path is relative to the including file's folder`);
-      }
-      if (codeRoot !== null && leavesRoot(relative(codeRoot, real))) throw fail(outsideRoot(named));
-      const limit = current().maxIncludeBytes;
-      const opened = await readRegularFile(real, limit);
-      if (opened === null) throw fail(`${named} is not a regular file; include a text file`);
-      if (opened.bytes.length > limit) throw fail(tooLarge(named, limit));
-      if (codeRoot !== null) {
-        // A folder on the path swapped for a symlink after the check opens another file, so the
-        // path must still resolve inside the root, to the file that was read.
-        const again = await fsp.realpath(target);
-        if (leavesRoot(relative(codeRoot, again))) throw fail(outsideRoot(named));
-        const now = await fsp.stat(again, { bigint: true });
-        if (now.dev !== opened.dev || now.ino !== opened.ino) {
-          throw fail(`${named} changed while it was read; load the flow again`);
-        }
-      }
-      let read = ctx.read.get(real);
-      if (read === undefined) {
-        let text: string;
-        try {
-          text = UTF8.decode(opened.bytes);
-        } catch (error) {
-          if (!(error instanceof TypeError)) throw error;
-          throw fail(`${named} is not UTF-8 text; save it as UTF-8`);
-        }
-        // Kept as decoded: `!include(str)` reads it exactly, and `!include` reads its line endings as LF.
-        read = { text, refs: new Map() };
-        ctx.read.set(real, read);
-      }
-      file.refs.set(INCLUDE_REF + path, real);
-      return read.text;
-    } catch (error) {
-      // A system error's message holds absolute paths.
-      if (!isSystemError(error)) throw error;
-      throw fail(`${named} can't be read (${error.code}); include a text file you can read`);
-    }
+    const { real, read } = await readDiskFile(dir, path, ctx, fail, named);
+    file.refs.set(INCLUDE_REF + path, real);
+    return read.text;
   };
 }
 
 /**
- * Return the reader of the files `!include` paths in `source`'s file `from` name, through its
- * `refs`, never from disk. As when it was read from disk, a file's key must be inside
- * `source.codeRoot` when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`.
+ * Exported for tests. Return the reader of `template:` refs from disk: each file resolves against
+ * the filling's folder and is read by `readDiskFile`'s rules, and the filling's file records it as
+ * `template:<ref>`. A file is labelled by its path from `rootDir`, the root file's folder, so every
+ * label of a chain reads from one place.
  */
-function sourceIncludes(source: FlowSource, from: string): IncludeReader {
-  return async (path, fail, named) => {
-    const refs = source.files[from]!.refs;
-    const ref = INCLUDE_REF + path;
-    // A host may build a source by hand, its ref naming no file.
-    if (!Object.hasOwn(refs, ref) || !Object.hasOwn(source.files, refs[ref]!)) {
-      throw fail(
-        `${named} is not among the recorded files; record it under the including file's ` + `\`${ref}\` ref`,
-      );
-    }
-    const key = refs[ref]!;
-    if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
-      throw fail(outsideRoot(named));
-    }
-    const text = source.files[key]!.text;
-    const limit = current().maxIncludeBytes;
-    if (new TextEncoder().encode(text).length > limit) throw fail(tooLarge(named, limit));
-    return text;
+export function diskChain(ctx: LoadCtx, rootDir: string): ChainReader {
+  return {
+    async template(from, ref, fail) {
+      const named = templateFile(ref.path);
+      const missing = usesRefHint(ref.path, false, "`template:`");
+      const { real, read } = await readDiskFile(from.dir, `${ref.path}.yaml`, ctx, fail, named, TEMPLATE, missing);
+      from.file?.refs.set(TEMPLATE_REF + ref.written, real);
+      const dir = dirname(real);
+      const includes = diskIncludes(dir, ctx, read);
+      return { key: real, label: relative(rootDir, real), text: flowText(read.text), dir, includes, file: read };
+    },
   };
+}
+
+/**
+ * Return the key of the file `source`'s file `from` records under `ref` (`include:<path>` or
+ * `template:<ref>`), never read from disk; `named` is how messages name it, and `naming` how they
+ * speak of naming it. As when it was read from disk, its key must be inside `source.codeRoot`
+ * when it has one, and its text at most `YIAN_MAX_INCLUDE_BYTES`.
+ */
+function recordedFile(
+  source: FlowSource,
+  from: string,
+  ref: string,
+  fail: (message: string) => LoadError,
+  named: string,
+  naming: Naming = INCLUDED,
+): string {
+  const refs = source.files[from]!.refs;
+  // A host may build a source by hand, its ref naming no file.
+  if (!Object.hasOwn(refs, ref) || !Object.hasOwn(source.files, refs[ref]!)) {
+    throw fail(`${named} is not among the recorded files; record it under ${naming.owner}'s \`${ref}\` ref`);
+  }
+  const key = refs[ref]!;
+  if (source.codeRoot !== null && leavesRoot(relative(source.codeRoot, resolvePath(source.dir, key)))) {
+    throw fail(outsideRoot(named, naming));
+  }
+  const limit = current().maxIncludeBytes;
+  if (new TextEncoder().encode(source.files[key]!.text).length > limit) throw fail(tooLarge(named, limit));
+  return key;
+}
+
+/** Return the reader of the files `!include` paths in `source`'s file `from` name (`recordedFile`). */
+function sourceIncludes(source: FlowSource, from: string): IncludeReader {
+  return async (path, fail, named) => source.files[recordedFile(source, from, INCLUDE_REF + path, fail, named)]!.text;
 }
 
 /**
@@ -1230,11 +1351,37 @@ export async function loadFlowSource(
   });
 }
 
-/** Load `source`'s file `key`, its refs resolved through `source` too. */
+/**
+ * Load `source`'s file `key`, its refs resolved through `source` too. A filling's chain is read
+ * through its `template:` refs, as a live load read it; the filled flow's `uses:` refs are in its
+ * flow template's own refs.
+ */
 async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Promise<ComposedFlow> {
-  const read = sourceIncludes(source, key);
-  const document = await parseIncluding(flowText(source.files[key]!.text), basename(key), read, ctx.memoryTools.keys());
-  return loadFlowFile(document, sourceResolver(source, key, ctx), null, ctx, resolvePath(source.dir, dirname(key)));
+  const root = sourceLayer(source, key, basename(key));
+  const { document, base, chain } = await parseFlowText(root, sourceChain(source), ctx.memoryTools.keys());
+  const identity = chain === null ? null : chainIdentity(chain);
+  return loadFlowFile(document, sourceResolver(source, base.key, ctx), null, ctx, base.dir, null, identity);
+}
+
+/** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
+function sourceLayer(source: FlowSource, key: string, label: string): Layer {
+  const text = flowText(source.files[key]!.text);
+  const dir = resolvePath(source.dir, dirname(key));
+  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null };
+}
+
+/**
+ * Return the reader of `template:` refs in `source`, through the filling's `refs` (`recordedFile`).
+ * A file is labelled by its key, its path from the root's folder, as the live load labelled it.
+ */
+function sourceChain(source: FlowSource): ChainReader {
+  return {
+    async template(from, ref, fail) {
+      const named = templateFile(ref.path);
+      const key = recordedFile(source, from.key, TEMPLATE_REF + ref.written, fail, named, TEMPLATE);
+      return sourceLayer(source, key, key);
+    },
+  };
 }
 
 /** Return a resolver for the `uses:` refs written in `source`'s file `from`, through its `refs`. */
@@ -1271,7 +1418,9 @@ interface SourceNode {
  * Return the source of a loaded root: `rootFile`, every file the disk resolver read, and each host
  * child's own source, each keyed by its real path relative to the real `ownDir` (see `FlowSource`).
  * The root's path is `<real ownDir>/<file name of sourceLabel>`, as is any source's root; a label
- * with no file name (`""`, `.`, `..`, `/`) gives `<flow>`.
+ * with no file name (`""`, `.`, `..`, `/`) gives `<flow>`. A host child is recorded in the refs of
+ * the file whose `uses:` named it: `hostedUnder`, the flow template's real path, for a filled flow,
+ * where a resume looks; else the root's.
  *
  * @returns The source, or `null` when a host child has none (it was built in code).
  */
@@ -1281,6 +1430,7 @@ async function flowSource(
   hosted: ReadonlyMap<string, unknown>,
   sourceLabel: string,
   ownDir: string,
+  hostedUnder: string | null,
 ): Promise<FlowSource | null> {
   const dir = await realOr(ownDir);
   const fromDisk = new Map<string, SourceNode>();
@@ -1293,17 +1443,22 @@ async function flowSource(
     }
     return node;
   };
-  // A label with no file name (`""`, `.`, `..`, `/`) would key the root at the folder itself.
-  const name = basename(sourceLabel);
-  const rootName = name === "" || name === "." || name === ".." ? "<flow>" : name;
   // Built apart from the disk files: a file on disk may share the root's path with other text.
-  const root: SourceNode = { path: join(dir, rootName), text: rootFile.text, refs: new Map() };
+  const root: SourceNode = { path: join(dir, rootName(sourceLabel)), text: rootFile.text, refs: new Map() };
   for (const [ref, real] of rootFile.refs) root.refs.set(ref, diskNode(real, ctx.read.get(real)!));
+  const naming = hostedUnder === null ? root : diskNode(hostedUnder, ctx.read.get(hostedUnder)!);
   for (const [ref, child] of hosted) {
     if (!(child instanceof ComposedFlow) || child.source === null) return null;
-    root.refs.set(ref, sourceNodes(child.source));
+    naming.refs.set(ref, sourceNodes(child.source));
   }
   return sourceOf(root, dir, ctx.codeRoot);
+}
+
+/** Return the file name a root labelled `label` is keyed by: `<flow>` for one with none (`""`, `.`, `..`, `/`). */
+function rootName(label: string): string {
+  // Such a label would key the root at the folder itself.
+  const name = basename(label);
+  return name === "" || name === "." || name === ".." ? "<flow>" : name;
 }
 
 /** Return the graph of `source`'s files, from its root, each at its path below `source.dir`. */
@@ -1572,6 +1727,7 @@ function rejectIncludedTypedefs(root: SourceCursor, diagnostics: LoadDiagnostics
  * @param baseDir The directory the file's CODE references resolve against.
  * @param file The file as read, which records where the local file resolver sent each of its
  *   `uses:` paths; `null` records nothing.
+ * @param identity A filled flow's identity, in place of its flow template's (see `parseFile`).
  *
  * Exported for tests; hosts call `loadFlow`.
  */
@@ -1582,10 +1738,11 @@ export async function loadFlowFile(
   ctx: LoadCtx,
   baseDir: string,
   file: ReadFile | null = null,
+  identity: FlowIdentity | null = null,
 ): Promise<ComposedFlow> {
   const root = document.root;
   const diagnostics = LoadDiagnostics.fromDocument(document);
-  const f = parseFile(document);
+  const f = parseFile(document, identity);
   rejectReservedCallableNames(root, f.defs, f.uses, diagnostics);
   validateEnv(f.env, "flow ", root.has("env") ? root.child("env") : null, diagnostics);
   validateSystem(f.system, root.has("system") ? root.child("system") : null);
@@ -2093,7 +2250,8 @@ export class CallableScope implements AssemblyScope {
       if (active >= limit) throw this.#importTooDeep(alias, active + 1, limit);
       let child: unknown;
       try {
-        child = await ACTIVE_IMPORTS.run(active + 1, () => external(ref.path, ref.version));
+        const from = this.#baseDir ?? process.cwd();
+        child = await ACTIVE_IMPORTS.run(active + 1, () => external(ref.path, ref.version, from));
       } catch (error) {
         if (error instanceof LoadError) throw error;
         // A resolver's own failure is a load error.
@@ -2115,6 +2273,7 @@ export class CallableScope implements AssemblyScope {
       if (!(error instanceof LoadError)) throw error;
       throw this.#diagnostics.prepend(error, {
         range: this.#aliasRange(alias),
+        message: importedMessage(error),
         note: `uses alias ${reprText(alias)}`,
         cause: error,
       });

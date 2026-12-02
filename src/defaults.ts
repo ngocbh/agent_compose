@@ -129,7 +129,9 @@ export const ENTRIES = Object.freeze([
   // Measured maximum under a 1 MiB stack (Node) / a Bun Worker: 268 / at least 400.
   entry("MAX_CALL_NESTING", {
     default: 50,
-    description: "Deepest chain of call, map, and loop bodies a flow may nest, and of uses: files it may import",
+    description:
+      "Deepest chain of call, map, and loop bodies a flow may nest, of uses: files it may import, " +
+      "and of fillings over a flow template",
     group: "limit",
     minimum: 1,
     maximum: 50,

@@ -1,0 +1,22 @@
+# A fill names a hole of the flow template; a name that is none gets a "did you mean".
+kind: load
+flow: |
+  id: kai
+  template: ./greet
+  fill:
+    whom: Kai
+files:
+  greet.yaml: |
+    id: greet
+    name: greet
+    nodes:
+      v: !str "Hello {{who}}"
+    output: ${v.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "greet.yaml has no hole {{whom}}; did you mean {{who}}?"
+      frames:
+      - label: flow.yaml
+        range: [4, 3, 4, 7]

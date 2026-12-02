@@ -453,6 +453,7 @@ function readComposeFile(
   root: SourceCursor,
   diagnostics: LoadDiagnostics,
   library: boolean,
+  identity: FlowIdentity | null,
 ): ComposeFile {
   const fields = backMapToPlural(body) as ValueRecord;
   const fail = (message: string, path: readonly (string | number)[]) =>
@@ -523,10 +524,10 @@ function readComposeFile(
   }
 
   return new ComposeFile({
-    id: id!,
-    name: name!,
+    id: identity?.id ?? id!,
+    name: identity?.name ?? name!,
     description,
-    version,
+    version: identity === null ? version : identity.version,
     inputs,
     nodes: nodes!,
     outputs,
@@ -660,8 +661,17 @@ export function flowNodesCursor(document: SourceDocument, nodesSection: ValueRec
   return root.projectMapping(new Map([[nodeId, [nodeBody, bodyCursor]]]));
 }
 
+/** A filled flow's identity: a `null` id or name keeps the flow template's; `version` replaces the template's. */
+export interface FlowIdentity {
+  readonly id: string | null;
+  readonly name: string | null;
+  readonly version: string | null;
+}
+
 /**
- * Parse a flow into a strict `ComposeFile`; a text is parsed as a document labeled `<flow>`.
+ * Parse a flow into a strict `ComposeFile`; a text is parsed as a document labeled `<flow>`. A
+ * filled flow takes `identity` in place of its flow template's own `id`, `name` and `version`,
+ * which are still read and checked.
  *
  * @throws LoadError for malformed YAML, a non-mapping document, a retired `inputs:`/`outputs:`
  *   key, a removed `long_term_memory:`/`memory_policy:` key, a bad compact flow, an unknown
@@ -670,7 +680,7 @@ export function flowNodesCursor(document: SourceDocument, nodesSection: ValueRec
  *   non-text (flow `id:`/`name:`/`description:`/`version:`, a `uses:` ref, a flow `asserts:` item)
  *   names the field.
  */
-export function parseFile(source: string | SourceDocument): ComposeFile {
+export function parseFile(source: string | SourceDocument, identity: FlowIdentity | null = null): ComposeFile {
   const document = typeof source === "string" ? parseSourceDocument(source, "<flow>") : source;
   const root = document.root;
   const diagnostics = LoadDiagnostics.fromDocument(document);
@@ -716,5 +726,5 @@ export function parseFile(source: string | SourceDocument): ComposeFile {
       { range: root.keyRangeOf(refused) },
     );
   }
-  return readComposeFile(body, root, diagnostics, library);
+  return readComposeFile(body, root, diagnostics, library, identity);
 }

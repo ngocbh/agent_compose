@@ -328,7 +328,7 @@ test("rebasing an alias doesn't change the canonical path cache", async () => {
   write(tmp, "child", "child");
   const parent = flowText("parent", { call: "child_view", uses: { child_view: "child" } });
   const resolver = makeFileResolver([tmp], new LoadCtx());
-  const canonical = await resolver("child", null);
+  const canonical = await resolver("child", null, tmp);
   const canonicalOrigins = originKeys(canonical.compiled);
   const canonicalFingerprint = flowFingerprint(canonical.compiled);
   const canonicalResolver = canonical.originResolver!;
@@ -339,7 +339,7 @@ test("rebasing an alias doesn't change the canonical path cache", async () => {
   const loaded = await loadFlow(parent, { childResolver: resolver });
   const embedded = childOf(loaded.compiled, "a");
 
-  expect(await resolver("child", null)).toBe(canonical);
+  expect(await resolver("child", null, tmp)).toBe(canonical);
   expect(canonical.originResolver).toBe(canonicalResolver);
   expect(embedded).not.toBe(canonical.compiled);
   expect(originKeys(canonical.compiled)).toEqual(canonicalOrigins);
