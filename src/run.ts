@@ -147,15 +147,8 @@ import {
   openOnInbox,
   openOnInboxAt,
 } from "./runtime/background.ts";
-import {
-  BackgroundOwners,
-  type DeliverResult,
-  leasePath,
-  type LogOwner,
-  type NoteEvent,
-  type NoteHold,
-  type NoteListener,
-} from "./runtime/background_owner.ts";
+import { leasePath } from "./runtime/background_lease.ts";
+import { BackgroundOwners, type DeliverResult, type LogOwner, type NoteEvent, type NoteHold, type NoteListener } from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } from "./runtime/memories.ts";

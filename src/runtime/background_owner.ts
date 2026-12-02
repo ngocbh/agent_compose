@@ -11,19 +11,18 @@
  * lets go of all of it.
  *
  * Knows about: diagnostics, labels, memory/base (`Author`), nodes/base (`AdoptedCall`), platform,
- * runtime/background, runtime/background_notes (the notes' texts), runtime/background_owed (unread
- * and owed notes), runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records, the log's
- * reader and lock probe), runtime/run_index (the run scan), runtime/state (`DeliveryRefused`),
- * runtime/waits, tools/background (label rules, abort reasons), tools/gate (`isThenable`), typesys.
+ * runtime/background, runtime/background_lease (leases), runtime/background_notes (the notes'
+ * texts), runtime/background_owed (unread and owed notes), runtime/background_watch (the log's
+ * watch), runtime/engine (`DeliveryOp`), runtime/log (`BackgroundSend`, records),
+ * runtime/state (`DeliveryRefused`), runtime/waits, tools/background (label rules, abort reasons),
+ * tools/gate (`isThenable`), typesys.
  */
-
-import { rmSync, statSync } from "node:fs";
 
 import { reprText } from "../diagnostics.ts";
 import { labelsAlike } from "../labels.ts";
 import type { Author } from "../memory/base.ts";
 import type { AdoptedCall, CallEnd, ClaimedEnd, LabelClaim } from "../nodes/base.ts";
-import { lockFile, type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
+import { type Scheduler, unrefScheduler, warn as yianWarn } from "../platform.ts";
 import {
   BackgroundCancelled,
   type BackgroundCancelWhy,
@@ -37,21 +36,12 @@ import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
+import { fileLease, type Lease, leasePath } from "./background_lease.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
 import { isMoot, OwedNotes, type Told } from "./background_owed.ts";
+import { LogWatch } from "./background_watch.ts";
 import type { DeliveryOp } from "./engine.ts";
-import {
-  BackgroundCancelledRecord,
-  type BackgroundSend,
-  InboxWithdrawnRecord,
-  InterruptedRecord,
-  isRunLogLocked,
-  iterRunRecords,
-  RunCancelledRecord,
-  RunLogChangedError,
-  type RunRecord,
-} from "./log.ts";
-import { backgroundOf, emptyRunScan, foldRunScan, type RunScan, scanStatus } from "./run_index.ts";
+import { BackgroundCancelledRecord, type BackgroundSend, InboxWithdrawnRecord, InterruptedRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 import type { WaitsState } from "./waits.ts";
 
@@ -138,38 +128,6 @@ interface OwnerPorts {
   readonly warn: (message: string) => void;
   readonly lease: (path: string) => Lease;
   readonly held: (key: string) => boolean;
-}
-
-/** An owner's lease, held while it runs calls of a run; `release` gives it up. */
-export interface Lease {
-  release(): void;
-}
-
-/**
- * The lease of owner `owner` of the run whose log's real path is `key`: a lock file beside the log,
- * which only that owner's process locks, so a process sees from it alone whether the owner lives.
- */
-export function leasePath(key: string, owner: string): string {
-  return `${key}.bg-${owner}.lock`;
-}
-
-/**
- * Take the lock file at `path` (`lockFile`), made if missing; its release removes the file, then
- * lets go of the lock, so a clean exit leaves none behind.
- *
- * @throws FileLockError when another holder has it, and `lockFile`'s other errors.
- */
-export function fileLease(path: string): Lease {
-  const lock = lockFile(path);
-  return {
-    release: () => {
-      try {
-        rmSync(path, { force: true });
-      } finally {
-        lock.release();
-      }
-    },
-  };
 }
 
 /** A hold of a log's notes (`BackgroundOwners.hold`). */
@@ -278,11 +236,6 @@ function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
   return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
-/** The log as a watch that read none of it knows it. */
-function freshRead(): { scan: RunScan; end: number; runId: string | null; seq: number | null } {
-  return { scan: emptyRunScan(), end: 0, runId: null, seq: null };
-}
-
 /** One run log's owner in this process: the calls that moved here, and their ends. */
 export class LogOwner {
   /** The log's real path, which `deliver` is given. */
@@ -310,16 +263,8 @@ export class LogOwner {
   readonly #notes: OwedNotes;
   /** Aborted, with a `BackgroundDetached`, once this process detached from the run's calls. */
   readonly #detached = new AbortController();
-  /** How many segments of this process move the run now; the watch waits while one does. */
-  #moving = 0;
-  /** Stops the watch's sleep; `null` while no watch runs. */
-  #watch: AbortController | null = null;
-  /** The log as the watch read it, while a call is live: the scan of its records, and where the next one starts. */
-  #read = freshRead();
-  /** Whether the watch warned that it can't read the log. */
-  #watchWarned = false;
-  /** Whether a look is reading the log now: a look a call's abort starts within it does nothing. */
-  #looking = false;
+  /** The watch of the log for records another process made, while a call is live and no segment here moves the run. */
+  readonly #watch: LogWatch;
 
   /** @internal Made by `BackgroundOwners.forLog`. */
   constructor(key: string, ports: OwnerPorts, segment: OwnerSegment) {
@@ -335,6 +280,19 @@ export class LogOwner {
       warn: (what, error) => this.#warn(what, error),
       held: () => ports.held(key),
       drained: () => this.#letGo(),
+    });
+    this.#watch = new LogWatch({
+      key,
+      timers: ports.timers,
+      segment: () => this.#segment,
+      watching: () => this.#live.size > 0 && !this.#detached.signal.aborted,
+      sawRecord: (record, background) => this.sawRecord(record, background),
+      cancel: (handle, why) => {
+        const live = this.#live.get(handle);
+        if (live !== undefined) this.#cancel(live.call, why);
+      },
+      forget: () => this.#notes.forget(),
+      warn: (what, error) => this.#warn(what, error),
     });
   }
 
@@ -405,11 +363,7 @@ export class LogOwner {
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
       this.#letGo();
-      // An owner with no call left watches nothing, and keeps no scan of the log.
-      if (this.#live.size === 0) {
-        this.#stopWatch();
-        this.#read = freshRead();
-      }
+      if (this.#live.size === 0) this.#watch.idle();
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
@@ -630,86 +584,16 @@ export class LogOwner {
   }
 
   /**
-   * @internal This process's engine moves the run until the returned function is called: it hands
-   * the owner the run's records itself, so the watch stops, and starts again once no segment moves
-   * the run while a call is live.
+   * @internal This process's engine moves the run until the returned function is called: the watch
+   * waits meanwhile (`LogWatch.moving`).
    */
   moving(): () => void {
-    this.#moving++;
-    this.#stopWatch();
-    let done = false;
-    return () => {
-      if (done) return;
-      done = true;
-      this.#moving--;
-      this.#startWatch();
-    };
+    return this.#watch.moving();
   }
 
-  /** Watch the log every `watchSeconds`, on the owner's timers, while a call is live and no segment here moves the run. */
-  #startWatch(): void {
-    if (this.#watch !== null || this.#moving > 0 || this.#live.size === 0 || this.#detached.signal.aborted) return;
-    const watch = new AbortController();
-    this.#watch = watch;
-    void (async () => {
-      for (;;) {
-        try {
-          await this.#ports.timers.sleep(this.#segment.watchSeconds * 1000, watch.signal);
-        } catch {
-          return;
-        }
-        this.look();
-      }
-    })();
-  }
-
-  /** Stop the watch's sleep. */
-  #stopWatch(): void {
-    this.#watch?.abort();
-    this.#watch = null;
-  }
-
-  /**
-   * While the watch runs, read the records another process appended to the log since the last
-   * look, up to its last complete line (a torn tail is read again next time), and take in each as
-   * `sawRecord` does; once they end the run and no process holds the log, so no node it just made
-   * ready is missed, stop the calls the run's end cancelled. Never throws: a log the writer cut back
-   * is read again from its start, and any other failure is warned of once. A look started within a
-   * look, as a cancelled call's abort listener reports progress, does nothing.
-   */
+  /** Read the records another process appended, while the watch runs (`LogWatch.look`). */
   look(): void {
-    if (this.#watch === null || this.#looking) return;
-    this.#looking = true;
-    const read = this.#read;
-    try {
-      if (statSync(this.key).size !== read.end) {
-        const after = read.end === 0 ? {} : { afterOffset: read.end, runId: read.runId, afterSeq: read.seq };
-        for (const { envelope, end, runId, seq } of iterRunRecords(this.key, after)) {
-          foldRunScan(read.scan, envelope);
-          Object.assign(read, { end, runId, seq });
-          this.sawRecord(envelope.record, read.scan.background);
-        }
-      }
-      const status = scanStatus(read.scan);
-      if ((status === "succeeded" || status === "failed" || status === "cancelled") && !isRunLogLocked(this.key)) this.#sawEnd(read.scan);
-    } catch (error) {
-      if (error instanceof RunLogChangedError) this.#read = freshRead();
-      else if (!this.#watchWarned) {
-        this.#watchWarned = true;
-        this.#warn(`background calls can't watch run log ${this.#segment.log}`, error);
-      }
-    } finally {
-      this.#looking = false;
-    }
-  }
-
-  /** Stop each live call the run's end, read in `scan`, cancelled; forget the notes, which can't go now. */
-  #sawEnd(scan: RunScan): void {
-    for (const call of backgroundOf(scan)) {
-      const live = this.#live.get(call.handle);
-      if (live !== undefined && call.outcome === "cancelled") this.#cancel(live.call, call.why ?? "run_end");
-    }
-    this.#notes.forget();
+    this.#watch.look();
   }
 
   /**
@@ -720,7 +604,7 @@ export class LogOwner {
    */
   async detach(): Promise<void> {
     this.#detached.abort(new BackgroundDetached());
-    this.#stopWatch();
+    this.#watch.stop();
     for (const live of this.#live.values()) {
       if (!live.over) live.call.abort(new BackgroundDetached());
       live.stopped.resolve(null);

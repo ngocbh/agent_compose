@@ -15,11 +15,11 @@ import type { AdoptedCall, CallEnd } from "../../src/nodes/base.ts";
 import { isLocked, lockFile, type Scheduler, virtualScheduler, withWarnings } from "../../src/platform.ts";
 import { BackgroundState } from "../../src/runtime/background.ts";
 import { BackgroundCancelled, type BackgroundCancelWhy, BackgroundDetached, BackgroundTimedOut } from "../../src/tools/background.ts";
+import { leasePath } from "../../src/runtime/background_lease.ts";
 import {
   type BackgroundDeliver,
   BackgroundOwners,
   type BackgroundOwnersOptions,
-  leasePath,
   type LogOwner,
   type NoteEvent,
   type OwnerSegment,
