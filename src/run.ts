@@ -493,17 +493,27 @@ export interface BackgroundCallInfo {
 
 /**
  * Return `calls`, of a run that `ended` or not, as the host sees them, each `live` when its owner's
- * lease beside the log at `key` (its real path) is held.
+ * lease beside the log at `key` (its real path) is held. A lease that can't be probed (no read
+ * permission, say) reads as not held, with one warning.
  */
 function callInfos(calls: Iterable<BackgroundCall>, key: string | null, ended: boolean): BackgroundCallInfo[] {
+  let warned = false;
+  const held = (call: BackgroundCall) => {
+    try {
+      return key !== null && isLocked(leasePath(key, call.owner));
+    } catch (error) {
+      if (!warned) warn(`can't tell whether the owner of background call ${call.handle} is alive: ${errorMessage(error)}`);
+      warned = true;
+      return false;
+    }
+  };
   return [...calls].map((call) => {
     const { handle, inbox, tool, label, node, owner, startedAt, outcome, delivered, owed } = call;
     let state: BackgroundCallInfo["state"] = call.state;
     // Once the run ended, an owed note can never go: the call's end was held for good.
     if (state === "settled" && owed.length > 0) state = ended ? "held" : "owed";
     else if (state === "settled" && (delivered === "held" || delivered === "withdrawn")) state = delivered;
-    const live = key !== null && isLocked(leasePath(key, owner));
-    return { handle, inbox, tool, label, node, owner, startedAt, state, outcome, delivered, live };
+    return { handle, inbox, tool, label, node, owner, startedAt, state, outcome, delivered, live: held(call) };
   });
 }
 

@@ -6,7 +6,7 @@
  */
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -1666,4 +1666,25 @@ test("once the run ends, a call that still owes its note reads held, and backgro
   expect(backgroundCalls(log)).toEqual([]); // an ended run has nothing left to mind
   await hold.release(); // its note can never go now
   await until(() => readdirSync(dirname(log)).every((name) => !name.includes(".bg-")));
+});
+
+test("a lease that can't be probed reads its owner as not alive, with one warning, and never costs the result", async () => {
+  const { log, drive, H } = await movedCallWithNotes();
+  await disposeBackground(log);
+  const owner = callOf(log, H)!.owner;
+  // A lease file nobody may read, as another user's would be.
+  const lease = `${realpathSync(log)}.bg-${owner}.lock`;
+  writeFileSync(lease, "");
+  chmodSync(lease, 0o000);
+  try {
+    const warned: string[] = [];
+    const listed = withWarnings((message) => void warned.push(message), () => backgroundCalls(log));
+    expect(listed.map((call) => [call.handle, call.live])).toEqual([[H, false]]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toStartWith(`can't tell whether the owner of background call ${H} is alive: `);
+    const result = await withWarnings(() => {}, () => advance(drive));
+    expect([result.status, result.background.map((call) => call.live)]).toEqual(["waiting", [false]]);
+  } finally {
+    chmodSync(lease, 0o600);
+  }
 });
