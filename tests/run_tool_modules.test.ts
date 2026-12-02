@@ -34,7 +34,7 @@ import {
   type RunFlowOptions,
   send,
 } from "../src/run.ts";
-import { NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
+import { BackgroundAttachedRecord, NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
 import { TOOL_INTERRUPTED_OUTCOME } from "../src/nodes/agent/results.ts";
 import { pending } from "../src/tools/context.ts";
 import { FunctionTool, tool } from "../src/tools/function_tools.ts";
@@ -636,8 +636,8 @@ const MODULE_CHAT = chatLoop().replace("nodes:\n", "uses:\n  build: ./build.ts:b
  * Start `MODULE_CHAT` on a fresh log, its `build` ending once `flag` exists, and send `go`: the
  * agent calls `build`, which moves at once, and answers `started`; the run waits at its next take.
  */
-async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")]) {
-  writeFileSync(join(dir, "build.ts"), backgroundModule(flag));
+async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")], resumable = false) {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(flag, { resumable }));
   const log = join(dir, "log.jsonl");
   const env = hostEnv(dir);
   const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...replies]);
@@ -662,5 +662,44 @@ test("a module thread with open background calls outlives its segment, is reused
 
   writeFileSync(flag, "");
   await until(() => moduleThreadCounts().open === before.open);
+  expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
+});
+
+test("a run checks a module tool's label at its start, as a host tool's", async () => {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(join(dir, "done"), { label: "Ada" }));
+  const flow = await loadFlow(MODULE_CHAT, { searchPaths: [dir] });
+  const log = join(dir, "log.jsonl");
+
+  await expect(runFlow(flow, {}, { log, env: hostEnv(dir), background: { people: ["Ada"] } })).rejects.toThrow(
+    "tool `build`'s label `Ada` reads as `Ada`, one of the people",
+  );
+  expect(existsSync(log)).toBe(false);
+});
+
+test("the agent-call view rebuilds a background agent's request with yian's wait on its module tool", async () => {
+  const flag = join(dir, "done");
+  const { log } = await movedModuleCall(flag);
+  writeFileSync(flag, "");
+
+  const views = await Promise.all(agentCalls(log).map((call) => agentCall(log, call, { env: hostEnv(dir) })));
+
+  expect(views.map((view) => view.digestMismatch)).toEqual([false, false]);
+  expect(views[0]!.request!.tools[0]!.parameters).toMatchObject({ properties: { wait: { type: "number" } } });
+});
+
+test("after a restart, a resumable module tool's call re-attaches under its handle on a fresh thread, and its end note follows", async () => {
+  const flag = join(dir, "done");
+  const { log, drive } = await movedModuleCall(flag, [textReply("it built")], true);
+  const [handle] = backgroundCalls(log).map((call) => call.handle);
+  await disposeBackground(log); // the process that ran it is gone
+  const started = moduleThreadCounts().started;
+
+  await advance(drive);
+
+  const attached = readRunLog(log).find(({ record }) => record instanceof BackgroundAttachedRecord)?.record;
+  expect(attached).toMatchObject({ handle, attempt: 2 });
+  expect(moduleThreadCounts().started).toBe(started + 1);
+  writeFileSync(flag, "");
+  await until(() => sendsOf(log).at(-1)?.key === `background:${handle}:end`);
   expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
 });

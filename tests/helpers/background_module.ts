@@ -4,16 +4,17 @@
  * The text of a tool module exporting `build`: it declares `background: {wait: 0, onYield}`, its
  * hook giving the text `building`, polls every 20 ms until a file exists at the absolute path
  * `flag`, and returns `built`. A stop rejects it with the stop's reason, and after 20 s it throws
- * `never told to end`, so nothing outlives a test. Tests write it into their temp folder and grant
- * it with `uses:`.
+ * `never told to end`, so nothing outlives a test. `resumable` sets its `resumable`, and `label`
+ * its label. Tests write it into their temp folder and grant it with `uses:`.
  */
-export function backgroundModule(flag: string): string {
+export function backgroundModule(flag: string, { resumable = false, label = null as string | null } = {}): string {
   return `import { existsSync } from "node:fs";
 export const build = {
   name: "build",
   description: "Build.",
   parameters: { type: "object", properties: {} },
-  background: { wait: 0, onYield: () => ({ text: "building" }) },
+  resumable: ${resumable},
+  background: { wait: 0, label: ${JSON.stringify(label)}, onYield: () => ({ text: "building" }) },
   execute: (_args, ctx) =>
     new Promise((resolve, reject) => {
       const started = Date.now();

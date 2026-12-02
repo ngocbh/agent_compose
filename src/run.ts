@@ -236,6 +236,7 @@ import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, readWait, recorded
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
 import { ASK, ASK_USER, type BackgroundContext, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
 import { type BeforeToolCall, checkGateText, GATE_FAILED_TEXT, gatedCall, gateRuling, isToolSource, type ToolSource } from "./tools/gate.ts";
+import type { FunctionTool } from "./tools/function_tools.ts";
 import {
   checkVisibleNames,
   expandGrants,
@@ -775,22 +776,22 @@ async function reconcileCalls(
 
 /**
  * Return how the open background call `call` of the run in `state`, which no live owner runs, is
- * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it,
- * is resumable and declares `background:`, its recorded arguments (yian's `wait` left out) pass the
+ * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it
+ * (`backgroundGrants`), is resumable and declares `background:`, its recorded arguments (yian's `wait` left out) pass the
  * tool's checks, and the host's gate, asked again (`attempt` one more, no scopes), lets it run; the
  * call then runs again under its handle with `moved` aborted, timed from its first start. A gate
  * that refuses it, or arguments that fail, refuse it; a gate that holds it, or a tool that can't
  * resume, leave it lost. A gate that throws or gives no decision refuses it, with a warning.
  */
-async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, tools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
+async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, runTools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
   const lost = { lost: true, held: false } as const;
   const args = state.reattach.get(call.handle);
   const node = staticNodes(state.flow).find(([path]) => path === staticPathOf(call.node))?.[1];
   if (args === undefined || node === undefined || !node.allowsBackgroundTools()) return lost;
-  const granted = expandGrants(node.grantedTools(), tools.scopes()).find((each) => each.visible === call.tool);
+  const { tools, granted: all } = backgroundGrants(node, runTools);
+  const granted = all.find((each) => each.visible === call.tool);
   if (granted === undefined) return lost;
-  const ref = { group: granted.group, name: granted.tool };
-  const tool = tools.resolve([ref])[0]!;
+  const { ref, tool } = granted;
   const shown = recordedBackground(tool, state.runDefaults);
   if (!tool.resumable || shown === null) return lost;
   const read = readWait(args, shown);
@@ -1376,14 +1377,26 @@ function checkBackgroundLog(flow: CompiledFlow): void {
 function checkBackgroundLabels(flow: CompiledFlow, tools: ToolSet, labels: BackgroundLabels): void {
   for (const [, node] of staticNodes(flow)) {
     if (!node.allowsBackgroundTools()) continue;
-    for (const granted of expandGrants(node.grantedTools(), tools.scopes())) {
-      const tool = tools.resolve([{ group: granted.group, name: granted.tool }])[0]!;
-      const background = tool.background ?? null;
-      if (background === null) continue;
-      const refusal = toolLabelRefusal(background.label ?? granted.visible, granted.visible, labels);
+    for (const { visible, tool } of backgroundGrants(node, tools).granted) {
+      const refusal = toolLabelRefusal(tool.background!.label ?? visible, visible, labels);
       if (refusal !== null) throw new YianRangeError(refusal);
     }
   }
+}
+
+/**
+ * Return the tools `node`'s model is granted that declare `background:`, each by the name the model
+ * sees, with the ref it resolves by, and the tool set they resolve in: the node's tool modules'
+ * stand-ins first, then the run's `tools`, as its live loop resolves them.
+ */
+function backgroundGrants(node: Node, tools: ToolSet): { tools: ToolSet; granted: { visible: string; ref: ToolRef; tool: FunctionTool }[] } {
+  const own = tools.withNodeScope(moduleScope(node.toolModules(), tools));
+  const granted = expandGrants([...node.grantedTools(), ...node.moduleGrants()], own.scopes()).map(({ visible, group, tool: name }) => {
+    const ref = { group, name };
+    return { visible, ref, tool: own.resolve([ref])[0]! };
+  });
+  // `??`: a tool built by an older copy of yian has no `background` field.
+  return { tools: own, granted: granted.filter(({ tool }) => (tool.background ?? null) !== null) };
 }
 
 /**
@@ -4470,7 +4483,7 @@ function typeLabel(type: Type | null): string {
  * a request's tool list for some grants, expanded as the live loop expands them but over the node
  * scope's specs (its memories' recorded tools, the flows it grants and its tool modules' recorded
  * tools) and the groups and tools the run recorded (`null` when a grant names no recorded tool),
- * a recorded tool that declares `background:` with yian's `wait` for a background agent; and the
+ * a tool that declares `background:` with yian's `wait` for a background agent; and the
  * node scope of some tool modules, their recorded tools found by their key relative to
  * `dir`, the root flow's folder (`null` for none).
  */
@@ -4501,13 +4514,11 @@ function recordedGrants(
       throw error;
     }
     const specOf = (tool: GrantedTool) => {
-      if (tool.scope < scopes.length - 1) {
-        const specs = tool.group === null ? own.tools : own.groups.get(tool.group)!;
-        const { name, description, parameters } = specs.find((spec) => spec.name === tool.tool)!;
-        return new ToolSpec({ name, description, parameters });
-      }
-      if (!Object.hasOwn(state.recordedTools, tool.key)) return null;
-      const { name, description, parameters, background } = state.recordedTools[tool.key]!;
+      const local = tool.scope < scopes.length - 1;
+      if (!local && !Object.hasOwn(state.recordedTools, tool.key)) return null;
+      const specs = !local ? [] : tool.group === null ? own.tools : own.groups.get(tool.group)!;
+      const found = local ? specs.find((spec) => spec.name === tool.tool)! : state.recordedTools[tool.key]!;
+      const { name, description, parameters, background = null } = found;
       const shown = backgroundTools && background !== null ? waitSpec(parameters, background) : parameters;
       return new ToolSpec({ name, description, parameters: shown });
     };
