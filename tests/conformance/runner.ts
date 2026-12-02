@@ -120,6 +120,7 @@ import {
   type Withdrawal,
 } from "../../src/run.ts";
 import {
+  BackgroundAttachedRecord,
   encodeRecord,
   InboxWithdrawnRecord,
   iterRunRecords,
@@ -134,7 +135,7 @@ import {
   runRecordAt,
   type RunStartedRecord,
 } from "../../src/runtime/log.ts";
-import { emptyRunScan, foldRunScan, unfinishedStatus } from "../../src/runtime/run_index.ts";
+import { backgroundOf, emptyRunScan, foldRunScan, unfinishedStatus } from "../../src/runtime/run_index.ts";
 import { addCrashedAttempts } from "../../src/runtime/state.ts";
 import { waitInfos, wakeableNodes, wakeAt, withdrawableEvents } from "../../src/runtime/waits.ts";
 import { ASK, pending, type ToolContext } from "../../src/tools/context.ts";
@@ -1579,7 +1580,7 @@ export async function main(
   let passed = 0;
   let failed = 0;
   let pending = 0;
-  Object.assign(SWEEP_COUNTS, { open: 0, owed: 0, lost: 0 });
+  Object.assign(SWEEP_COUNTS, { open: 0, owed: 0, attached: 0, lost: 0 });
   const fixturesDir = join(dirname(casesDir), "fixtures");
   for (const entry of selected) {
     let failure: string | undefined;
@@ -1626,10 +1627,10 @@ export async function main(
   }
   const cases = selected.length === 1 ? "case" : "cases";
   write(`${selected.length} ${cases}: ${passed} passed, ${failed} failed, ${pending} pending`);
-  const { open, owed, lost } = SWEEP_COUNTS;
+  const { open, owed, attached, lost } = SWEEP_COUNTS;
   const cuts = (n: number) => `${n} ${n === 1 ? "cut" : "cuts"}`;
   if (open + owed + lost > 0) {
-    write(`crash sweep: read ${cuts(open)} with an open background call as a lost note, ${cuts(owed)} with only owed notes, ${cuts(lost)} as a lost move`);
+    write(`crash sweep: read ${cuts(open)} with an open background call as a restart (${attached} re-attached a call), ${cuts(owed)} with only owed notes, ${cuts(lost)} as a lost move`);
   }
   return failed > 0 ? 1 : 0;
 }
@@ -2819,6 +2820,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["interrupted", [null, ["inbox", "nodes", "by", "cancel_background", "unopened"]]],
   ["background_settled", [null, ["handle", "outcome", "delivered", "result"]]],
   ["background_cancelled", [null, ["inbox", "handles", "by", "why"]]],
+  ["background_attached", [null, ["handle", "owner", "attempt"]]],
   ["run_cancelled", [null, ["by"]]],
   ["run_failed", [null, ["failure"]]],
   ["node_started", ["node_id", []]],
@@ -2875,22 +2877,23 @@ function llm(config: Case): Case {
 }
 
 /**
- * Return each owner id the yields among `records` (run log records, parsed) name, as `o<k>`, `k`
- * its order of first appearance: a process's owner id is random.
+ * Return each owner id the yields and re-attaches among `records` (run log records, parsed) name,
+ * as `o<k>`, `k` its order of first appearance: a process's owner id is random.
  */
 function ownerNames(records: readonly Case[]): Map<string, string> {
   const names = new Map<string, string>();
   for (const record of records) {
     const step = record["kind"] === "node_step" ? ((record["payload"] as Case)["step"] as Case) : null;
-    const owner = (get(step ?? {}, "background") as Case | undefined)?.["owner"];
+    const attached = record["kind"] === "background_attached" ? (record["payload"] as Case) : null;
+    const owner = attached?.["owner"] ?? (get(step ?? {}, "background") as Case | undefined)?.["owner"];
     if (typeof owner === "string" && !names.has(owner)) names.set(owner, `o${names.size + 1}`);
   }
   return names;
 }
 
-/** Write a yield's owner id in `step` as `owners` names it. */
-function nameOwner(step: Case, owners: ReadonlyMap<string, string>): void {
-  const background = get(step, "background");
+/** Write the owner id of a yield's `step`, or of a re-attach's payload (`attached`), as `owners` names it. */
+function nameOwner(step: Case, owners: ReadonlyMap<string, string>, attached = false): void {
+  const background = attached ? step : get(step, "background");
   if (isMapping(background)) background["owner"] = owners.get(background["owner"] as string) ?? background["owner"]!;
 }
 
@@ -2961,6 +2964,7 @@ export function trace(lines: readonly string[], flow: ComposedFlow): Value[][] {
         step["effective_llm_config"] = llm(step["effective_llm_config"] as Case);
       }
     }
+    if (kind === "background_attached") nameOwner(payload, owners, true);
     const projected = Object.fromEntries(
       Object.entries(payload).filter(
         ([name, value]) =>
@@ -3506,6 +3510,7 @@ export function masked(text: string): string {
         for (const time of STEP_TIMES) if ((step[time] ?? null) !== null) step[time] = "<masked>";
         nameOwner(step, owners);
       }
+      if (record["kind"] === "background_attached") nameOwner(payload, owners, true);
       for (const holder of deadlineHolders(record["kind"] as string, payload)) {
         if ((holder["deadline"] ?? null) !== null) holder["deadline"] = "<masked>";
       }
@@ -4030,8 +4035,11 @@ function waitsForNotes(result: RunResult): boolean {
   return result.status === "waiting" && result.waits.every((wait) => wait.tool === "take") && result.background.length === 0;
 }
 
-/** How many cuts the crash sweeps read as a lost note (an open background call), with only owed notes, and as a lost move. */
-export const SWEEP_COUNTS = { open: 0, owed: 0, lost: 0 };
+/**
+ * How many cuts the crash sweeps read as a restart (an open background call), how many of those
+ * re-attached a call, how many with only owed notes, and how many as a lost move.
+ */
+export const SWEEP_COUNTS = { open: 0, owed: 0, attached: 0, lost: 0 };
 
 /**
  * Run a `run` case's crash sweep. An uncut run writes N records; then, for each k in 0..N-2, a run
@@ -4065,9 +4073,10 @@ export const SWEEP_COUNTS = { open: 0, owed: 0, lost: 0 };
  * agents' model entries the uncut run took before its note still count, and the resume may end
  * `waiting` only at takes, with no background call open. Each cut detaches the cut run's background
  * calls. One whose prefix holds an open background call or an owed note (`openBackgroundCuts`) is a
- * lost note: the course changes too, every agent's model entries the uncut run took before the end
- * note still count, and each such call must settle and owe nothing more (unless a hold stands or
- * the run ended). The results the resume writes of a reply the cut cut through, but a closed call's
+ * restart: the resume re-attaches a resumable tool's call, which its stub answers again as before,
+ * and gives any other a lost note. The course changes too, every agent's model entries the uncut
+ * run took before the end note still count, and each such call must settle or run again, and owe
+ * nothing more (unless a hold stands or the run ended). The results the resume writes of a reply the cut cut through, but a closed call's
  * or a built-in's, are the uncut run's.
  */
 export async function crashSweep(
@@ -4310,13 +4319,13 @@ export async function crashSweep(
     // at once with the closer, so the course may change. A released call isn't waited on.
     const lostMove = [...closing].some((callId) => moved.has(callId));
     if (lostMove) SWEEP_COUNTS.lost += 1;
-    // The calls open or owing at the cut: the resume's reconcile gives each a quiet lost note, or
-    // sends what it owes, where the uncut run sent its end note.
+    // The calls open or owing at the cut: the resume's reconcile re-attaches each open one, or gives
+    // it a quiet lost note, or sends what it owes, where the uncut run sent its end note.
     const { open: lostAt = [], owed: owedAt = [] } = openCuts.get(k) ?? {};
     const loose = [...lostAt, ...owedAt];
     if (lostAt.length > 0) SWEEP_COUNTS.open += 1;
     else if (owedAt.length > 0) SWEEP_COUNTS.owed += 1;
-    // Only a lost note changes the course; a note owed and sent again at the reconcile doesn't.
+    // Only an open call changes the course; a note owed and sent again at the reconcile doesn't.
     const changed = lostMove || lostAt.length > 0 || [...closing].some((callId) => awaited(callId, k));
     // The stub, hook and module calls before the resume: the resume's are the ones after.
     const stubsBefore = new Map([...scripted.calls].map(([name, list]) => [name, list.length]));
@@ -4372,15 +4381,17 @@ export async function crashSweep(
     }
     // The calls the cut left open are closed `crashed`, not made again, and only they.
     const records = readRunLog(log);
-    // Each background call the cut left open settles, once (the run refuses a second settle), and
-    // each owes nothing more, unless a hold of the host's still stands or the run ended: its lost
-    // note, or what it owed, went.
+    if (records.slice(k + 1).some(({ record }) => record instanceof BackgroundAttachedRecord)) SWEEP_COUNTS.attached += 1;
+    // Each background call the cut left open settles, once (the run refuses a second settle), or
+    // runs again, re-attached; and each owes nothing more, unless a hold of the host's still stands
+    // or the run ended: its lost note, or what it owed, went.
     const reconciled = emptyRunScan();
     for (const envelope of records) foldRunScan(reconciled, envelope);
     const owing = (NOTE_HOLDS.get(log) ?? []).length === 0 && resumed.status === "waiting";
+    const settledAtEnd = new Map(backgroundOf(reconciled).map((call) => [call.handle, call]));
     for (const handle of loose) {
-      const call = reconciled.background.calls.get(handle)!;
-      if (call.state === "open" || (owing && call.owed.length > 0)) {
+      const call = settledAtEnd.get(handle)!;
+      if ((call.state === "open" && call.attempt === 1) || (owing && call.owed.length > 0)) {
         throw new CaseFailure(`background call ${handle}, left to the resume by the cut, still ${call.state === "open" ? "runs" : "owes a note"}${at}`);
       }
       // One lost note at most, and one for a call it settled.
