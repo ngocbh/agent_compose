@@ -74,9 +74,9 @@ export class OwedNotes {
     this.#owed.set(seq, sent);
   }
 
-  /** Whether this owner owes a note. */
-  owes(): boolean {
-    return this.#owed.size > 0;
+  /** Whether this owner owes a note: any, or one of those owed under `seqs`. */
+  owes(seqs?: readonly number[]): boolean {
+    return seqs === undefined ? this.#owed.size > 0 : seqs.some((seq) => this.#owed.has(seq));
   }
 
   /** Tell the owner once it owes nothing more. */
@@ -194,10 +194,9 @@ export class OwedNotes {
         again = (await this.#ports.send(this.#ports.sendOp(call, sent.event, `background:${call.handle}:end:again:${seq}`, { handle: call.handle, again: seq }))).seq!;
       } catch (error) {
         if (error instanceof DeliveryRefused && error.reason === "ended") return this.forget();
-        const dropped = isMoot(error) || (error instanceof DeliveryRefused && error.reason === "inbox_closed");
-        if (!dropped) this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)})'s owed note wasn't sent`, error);
-        const never = error instanceof DeliveryRefused && (error.reason === "inbox_closed" || error.reason === "key_reused");
-        if (never && sent.kind === "end" && sent.outcome !== null) await this.#refused(call, sent.outcome);
+        const how = refusedNote(error, sent.kind === "end");
+        if (how !== "moot" && warnsOf(error)) this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)})'s owed note wasn't sent`, error);
+        if (how === "refuse") await this.#refused(call, sent.outcome!);
         continue;
       }
       await this.landed(again, sent);
@@ -214,6 +213,24 @@ export class OwedNotes {
       if (!isMoot(error)) this.#ports.warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled refused`, error);
     }
   }
+}
+
+/**
+ * What becomes of a call whose note's send failed with `error`, `end` when it was the call's end
+ * note: `moot` when no one waits for it (`isMoot`); `refuse` when it is an end that can never go,
+ * its inbox closed or its key taken by a host's send, so the call settles `refused`; else `drop`:
+ * the note doesn't go, warned of unless the inbox closed, and a call whose end it was stays open
+ * or owing, for a later reconcile. Every sender of a call's notes follows this one rule.
+ */
+export function refusedNote(error: unknown, end: boolean): "moot" | "refuse" | "drop" {
+  if (isMoot(error)) return "moot";
+  const never = error instanceof DeliveryRefused && (error.reason === "inbox_closed" || error.reason === "key_reused");
+  return end && never ? "refuse" : "drop";
+}
+
+/** Whether a note that failed with `error`, and doesn't go, is warned of: anything but a closed inbox. */
+export function warnsOf(error: unknown): boolean {
+  return !(error instanceof DeliveryRefused && error.reason === "inbox_closed");
 }
 
 /**

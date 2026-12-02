@@ -35,11 +35,11 @@ import {
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
-import type { BackgroundCall, BackgroundState } from "./background.ts";
+import type { BackgroundState } from "./background.ts";
 import { fileLease, freeLeases, type Lease, leasePath } from "./background_lease.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
-import { isMoot, type NoteCall, OwedNotes, type Told } from "./background_owed.ts";
-import { type ReconcilePorts, reconcile } from "./background_reconcile.ts";
+import { isMoot, type NoteCall, OwedNotes, refusedNote, type Told, warnsOf } from "./background_owed.ts";
+import { type LooseCall, type ReconcilePorts, reconcile } from "./background_reconcile.ts";
 import { LogWatch } from "./background_watch.ts";
 import type { DeliveryOp } from "./engine.ts";
 import { BackgroundCancelledRecord, type BackgroundSend, InboxWithdrawnRecord, InterruptedRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
@@ -209,12 +209,6 @@ export class BackgroundOwners {
   }
 }
 
-/** A call of the run a reconcile takes up: an open one to pick up, or a settled one whose owed notes it sends. */
-export interface LooseCall {
-  readonly kind: "pick_up" | "owed";
-  readonly call: BackgroundCall;
-}
-
 /** A claim on a call's end: the claimer's id, and whether its result showed the end once the claim lapses. */
 interface Claim {
   readonly claimer: string;
@@ -250,6 +244,8 @@ export class LogOwner {
   readonly #ports: OwnerPorts;
   #segment: OwnerSegment;
   #onNote: NoteListener | null = null;
+  /** The leases of dead owners whose notes this owner owes, by owner id, held until it owes none. */
+  readonly #borrowed = new Map<string, Lease>();
   /** The id of this taking of the lease, and the lease; both `null` between takings. */
   #id: string | null = null;
   #lease: Lease | null = null;
@@ -286,7 +282,10 @@ export class LogOwner {
       tell: (call, told) => this.#tell(call, told),
       warn: (what, error) => this.#warn(what, error),
       held: () => ports.held(key),
-      drained: () => this.#letGo(),
+      drained: () => {
+        this.#giveBack();
+        this.#letGo();
+      },
     });
     this.#watch = new LogWatch({
       key,
@@ -328,6 +327,32 @@ export class LogOwner {
       this.#id = id;
     }
     return this.#id;
+  }
+
+  /**
+   * Take the lease of the dead owner `owner`, whose notes this owner is to owe, so it reads as live
+   * and no other process sends them too; `false` when another holder has it.
+   */
+  #borrow(owner: string): boolean {
+    if (this.#borrowed.has(owner)) return true;
+    try {
+      this.#borrowed.set(owner, this.#ports.lease(leasePath(this.key, owner)));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Give back the dead owners' leases this owner took: it owes their notes no more. */
+  #giveBack(): void {
+    for (const [owner, lease] of this.#borrowed) {
+      this.#borrowed.delete(owner);
+      try {
+        lease.release();
+      } catch (error) {
+        this.#warn(`the lease of background calls of run log ${this.#segment.log} wasn't given back`, error);
+      }
+    }
   }
 
   /**
@@ -472,10 +497,10 @@ export class LogOwner {
   /**
    * Sort the run's calls `background` for a reconcile, under the run's lock: each open call no live
    * owner runs is picked up (`pick_up`), and each settled call that owes notes no live owner will
-   * send has them sent (`owed`). This owner's current taking is live, though an open call of it
-   * that it no longer runs (its end note's send failed) is picked up; any other owner is live
-   * while its lease is held. A lease that can't be probed reads as held, with a warning, so no call
-   * another process may run is picked up.
+   * send has them sent (`owed`). This owner's current taking is live, though a call of it that it
+   * no longer runs (its end note's send failed), or whose owed notes it no longer holds (their
+   * resend failed), is taken up; any other owner is live while its lease is held. A lease that
+   * can't be probed reads as held, with one warning, so no call another process may run is taken up.
    */
   loose(background: BackgroundState): LooseCall[] {
     const free = new Map<string, boolean>();
@@ -484,7 +509,8 @@ export class LogOwner {
         try {
           free.set(owner, !isLocked(leasePath(this.key, owner)));
         } catch (error) {
-          this.#warn(`can't tell whether the owner ${owner} of background calls of run log ${this.#segment.log} is alive`, error);
+          const why = error instanceof Error ? error.message : String(error);
+          this.warnOnce(`lease ${owner}`, `can't tell whether the owner ${owner} of background calls of run log ${this.#segment.log} is alive: ${why}`);
           free.set(owner, false);
         }
       }
@@ -492,9 +518,9 @@ export class LogOwner {
     };
     const loose: LooseCall[] = [];
     for (const call of background.calls.values()) {
-      if (call.state === "open" && (call.owner === this.#id ? this.adopted(call.handle) === null : isFree(call.owner))) {
-        loose.push({ kind: "pick_up", call });
-      } else if (call.owed.length > 0 && call.owner !== this.#id && isFree(call.owner)) loose.push({ kind: "owed", call });
+      const mine = call.owner === this.#id;
+      if (call.state === "open" && (mine ? this.adopted(call.handle) === null : isFree(call.owner))) loose.push({ kind: "pick_up", call });
+      else if (call.owed.length > 0 && (mine ? !this.#notes.owes(call.owed) : isFree(call.owner))) loose.push({ kind: "owed", call });
     }
     return loose;
   }
@@ -507,15 +533,16 @@ export class LogOwner {
   reconcile(background: BackgroundState, loose: readonly LooseCall[], ports: ReconcilePorts): void {
     reconcile(loose, ports, {
       key: this.key,
+      borrow: (owner) => this.#borrow(owner),
       by: (call) => this.#by(call),
       tell: (call, told) => this.#tell(call, told),
       notes: this.#notes,
       held: () => this.held(),
-      limits: () => ({ ...this.#segment.limits, now: this.#segment.scheduler.now() }),
+      limits: () => this.#segment.limits,
       warn: (what, error) => this.#warn(what, error),
     });
     const named = new Set([...background.calls.values()].flatMap((call) => (call.state === "open" ? [call.owner] : [])));
-    freeLeases(this.key, (owner) => owner === this.#id || named.has(owner));
+    freeLeases(this.key, (owner) => owner === this.#id || named.has(owner) || this.#borrowed.has(owner));
   }
 
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */
@@ -712,9 +739,10 @@ export class LogOwner {
       const background: BackgroundSend = { handle: call.handle, outcome: end.outcome, result: note.result };
       seq = (await this.#send(this.#sendOp(call, note.message, `background:${call.handle}:end`, background))).seq!;
     } catch (error) {
-      if (isMoot(error)) return;
-      if (!(error instanceof DeliveryRefused)) return this.#warn(`${named} sent no end note, so it stays open`, error);
-      if (error.reason !== "inbox_closed") this.#warn(`${named}'s end note was refused (${error.reason}), so it settles refused`, error);
+      const how = refusedNote(error, true);
+      if (how === "moot") return;
+      if (how === "drop") return this.#warn(`${named} sent no end note, so it stays open`, error);
+      if (warnsOf(error)) this.#warn(`${named}'s end note was refused (${(error as DeliveryRefused).reason}), so it settles refused`, error);
       return this.#settle(call, end, note, "refused");
     }
     await this.#notes.landed(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome });
@@ -738,7 +766,7 @@ export class LogOwner {
     } catch (error) {
       if (isMoot(error)) return;
       // A closed inbox can't hold a note: the call settles refused instead.
-      if (delivered === "held" && error instanceof DeliveryRefused && error.reason === "inbox_closed") return this.#settle(call, end, note, "refused");
+      if (delivered === "held" && refusedNote(error, true) === "refuse") return this.#settle(call, end, note, "refused");
       return this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled ${delivered}, so it stays open`, error);
     }
     if (delivered === "held") this.#notes.owe(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome, first: seq });

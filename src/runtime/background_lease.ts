@@ -57,7 +57,9 @@ export function freeLeases(key: string, keep: (owner: string) => boolean): void 
     return;
   }
   for (const name of names) {
-    if (!name.startsWith(prefix) || !name.endsWith(suffix) || keep(name.slice(prefix.length, -suffix.length))) continue;
+    const owner = name.startsWith(prefix) && name.endsWith(suffix) ? name.slice(prefix.length, -suffix.length) : "";
+    // An owner id is of the id alphabet, so another log's lease (`<log>.bg-x.bg-<id>.lock`) never matches.
+    if (!/^[A-Za-z0-9_-]+$/.test(owner) || keep(owner)) continue;
     try {
       if (!isLocked(join(dir, name))) rmSync(join(dir, name), { force: true });
     } catch {

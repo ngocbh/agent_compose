@@ -152,11 +152,11 @@ import {
   BackgroundOwners,
   type DeliverResult,
   type LogOwner,
-  type LooseCall,
   type NoteEvent,
   type NoteHold,
   type NoteListener,
 } from "./runtime/background_owner.ts";
+import type { LooseCall } from "./runtime/background_reconcile.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -2247,7 +2247,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       // This segment's appends go through the live channel's wrapper.
       const live = options.live ?? null;
       const appender = live === null ? authority : live.wrap(authority);
-      if (background !== null) {
+      if (background !== null && loose.length > 0) {
         // The engine doesn't run yet: the owner reads no record made elsewhere meanwhile.
         const moved = background.owner.moving();
         try {

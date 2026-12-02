@@ -380,8 +380,9 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
   }
   if (record instanceof BackgroundSettledRecord) {
     const call = b.calls.get(record.handle);
-    // A refused one drops what the call owes, whose notes can never go; the run refuses any other for a call that isn't open.
-    if (call?.state === "settled" && record.delivered === "refused") Object.assign(call, { delivered: "refused", owed: [] });
+    // A refused one drops what the call owes, whose notes can never go, and a held end, which
+    // never reached the agent, reads refused; the run refuses any other for a call that isn't open.
+    if (call?.state === "settled" && record.delivered === "refused") Object.assign(call, { delivered: call.delivered === "held" ? "refused" : call.delivered, owed: [] });
     if (call?.state !== "open") return;
     Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     if (record.delivered === "held") call.owed.push(seq);

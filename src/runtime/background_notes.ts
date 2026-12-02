@@ -43,7 +43,8 @@ export interface EndNote {
 
 /**
  * Return the end note of `call`, which ended as `end` at `limits.now` (the run's clock): a head
- * naming its label, handle, outcome and how long it ran, then the agent's text. The text is cut at
+ * naming its label, handle, outcome and how long it ran (left out when `now` is `null`, unknown),
+ * then the agent's text. The text is cut at
  * `limits.noteChars` characters (code points), then further until the message fits
  * `limits.maxEventBytes`; a head that alone is over it is cut too. The result is cut only to fit
  * `maxEventBytes`. A cut text ends with where it was cut, and a cut of the agent's text says that
@@ -53,10 +54,10 @@ export interface EndNote {
 export function endNote(
   call: Pick<AdoptedCall, "label" | "handle" | "startedAt">,
   end: CallEnd,
-  limits: Cut & { readonly now: number },
+  limits: Cut & { readonly now: number | null },
 ): EndNote {
-  const seconds = Math.max(0, Math.round((limits.now - call.startedAt) / 1000));
-  const head = `${call.label} (handle \`${call.handle}\`) ended after ${seconds} s: ${end.outcome}.\n\n`;
+  const after = limits.now === null ? "" : ` after ${Math.max(0, Math.round((limits.now - call.startedAt) / 1000))} s`;
+  const head = `${call.label} (handle \`${call.handle}\`) ended${after}: ${end.outcome}.\n\n`;
   const message = (text: string) => ({ role: "user", author: call.label, parts: [{ type: "text", text }] }) as const;
   const text = noteText(head, end.text, limits, message, "; background_wait with its handle returns all of it");
   // A lone surrogate can't be written to the log, so it reads as U+FFFD.
