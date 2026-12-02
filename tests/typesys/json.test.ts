@@ -1,6 +1,6 @@
 /** Tests for the lossless JSON reader and the canonical JSON encoders in `src/typesys/json.ts`. */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import {
   CanonicalText,
@@ -325,27 +325,21 @@ function own(key: string, value: unknown): Record<string, unknown> {
   return object;
 }
 
-/** The least of three timings of `run`, in milliseconds. */
-function fastest(run: () => unknown): number {
-  let best = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const started = performance.now();
-    run();
-    best = Math.min(best, performance.now() - started);
-  }
-  return best;
-}
-
 describe("parseJson strings with escapes", () => {
-  test("an escape-dense string decodes as JSON.parse reads it, in a small multiple of a plain one's time", () => {
+  test("an escape-dense string decodes as JSON.parse reads it, in one native parse of the whole string", () => {
+    // Counted, not timed: decoding a piece per escape made such strings many times slower, but a
+    // wall-time ratio fails on a loaded machine.
     for (const unit of ['abé"', 'k\\"v', "\u{1F600}\n\t\"\\"]) {
-      const original = unit.repeat(1_000_000);
+      const original = unit.repeat(10_000);
       const text = JSON.stringify(original);
-      expect(parseJson(text, "plain")).toBe(original);
-      // Against plain text of the same length, which no escape slows, so the engine's state
-      // after earlier tests weighs on both alike.
-      const plain = JSON.stringify("x".repeat(original.length));
-      expect(fastest(() => parseJson(text, "plain"))).toBeLessThan(4 * fastest(() => parseJson(plain, "plain")) + 5);
+      const parse = spyOn(JSON, "parse");
+      try {
+        expect(parseJson(text, "plain")).toBe(original);
+        expect(parse).toHaveBeenCalledTimes(1);
+        expect(parse).toHaveBeenCalledWith(text);
+      } finally {
+        parse.mockRestore();
+      }
     }
   });
 
