@@ -119,6 +119,23 @@ describe("the recorded host layer", () => {
     expect(await output(again)).toBe("Hello Ada, 1");
   });
 
+  test.each([
+    "<flow>", "greet@1.yaml", "x.ts", "tools.mjs", "flow.yml", "greet", "my flow.yaml", "a: b.yaml", "#x.yaml",
+    "café.yaml", ".hidden.yaml", "x.yaml.yaml", "http:x.yaml", "sub/greet.yaml",
+  ])("a root labelled %j is host-filled, and resumes: the host layer's template: is only the root's name", async (label) => {
+    const flow = await loadFlow(GREET, { searchPaths: [tmp], sourceLabel: label, env: NO_ENV, fill: { who: "A" } });
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+    expect(await output(again)).toBe("Hello A, 1");
+  });
+
+  test("a root with a BOM and CRLF line breaks is host-filled, and resumes", async () => {
+    const text = `\uFEFF${GREET.replace(/\n/g, "\r\n")}`;
+    const flow = await loadFlow(text, { searchPaths: [tmp], sourceLabel: "g.yaml", env: NO_ENV, fill: { who: "A" } });
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect([flowFingerprint(again.compiled), await output(again)]).toEqual([flowFingerprint(flow.compiled), "Hello A, 1"]);
+  });
+
   test("a host-filled root outside the load's code root resumes, as the live load took it", async () => {
     mkdirSync(join(tmp, "code"));
     const flow = await load({ fill: { who: "Ada" }, codeRoot: join(tmp, "code") });

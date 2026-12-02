@@ -148,8 +148,9 @@ export function parseLayer(
  * Read `document`, parsed by `parseLayer`, as a filling: `id` (required), `name` and `version`
  * (optional), `template` (a local ref, written as a `uses:` ref is) and `fill` (a mapping with at
  * least one entry), and no other key: a filling changes nothing beyond the holes. With `host`, it
- * is the host layer: `id` (optional), `template`, and the fills of `verbatim:`, marked verbatim,
- * then `fill:`, each map optional and at least one entry between them, no name in both.
+ * is the host layer: `id` (optional), `template` (the root's name, read as written, with no
+ * `@version`), and the fills of `verbatim:`, marked verbatim, then `fill:`, each map optional and
+ * at least one entry between them, no name in both.
  *
  * @throws LoadError at the first problem.
  */
@@ -217,7 +218,10 @@ export function readFilling(document: SourceDocument, options: { host?: boolean 
     id,
     name: text("name"),
     version: text("version"),
-    ref: templateRef(written, root.rangeOf("template"), diagnostics),
+    // The host layer's `template:` names only the root `loadFlow` was given, whatever its name.
+    ref: host
+      ? Object.freeze({ written, path: written, version: null, range: root.rangeOf("template") })
+      : templateRef(written, root.rangeOf("template"), diagnostics),
     fills,
   };
 }
