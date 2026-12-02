@@ -45,6 +45,7 @@ import {
   backgroundOf,
   emptyRunScan,
   foldRunScan,
+  INDEX_VERSION,
   indexRows,
   type RunScan,
   runScanFromJson,
@@ -847,7 +848,7 @@ console.log(JSON.stringify({ warnings, runs: readRunIndex(${JSON.stringify(runs)
     try {
       const { scan } = reader.prepare("SELECT scan FROM runs").get() as { scan: string };
       expect(JSON.parse(scan).waits.stops).toEqual([]);
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 * 1000 + SCHEMA_VERSION });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: INDEX_VERSION * 1000 + SCHEMA_VERSION });
     } finally {
       reader.close();
     }
@@ -1283,7 +1284,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
         reader.close();
       }
     };
-    expect(stored()).toEqual({ background: scan.background, version: { user_version: 23 * 1000 + SCHEMA_VERSION } });
+    expect(stored()).toEqual({ background: scan.background, version: { user_version: INDEX_VERSION * 1000 + SCHEMA_VERSION } });
     // Version 14's scans hold no background calls; version 15's fold no end note's settle; version 16's count no notes;
     // version 17's hold no note sends or owed notes; version 18's fold no cancels; version 19's no shown ends;
     // version 20's no cancels by node; version 21's no lost notes; version 22's no attempts or re-attaches.
@@ -1297,7 +1298,7 @@ describe("the run scan, shared by inspectRun and the index", () => {
         updateRunIndex(runs);
       });
       expect(warnings).toEqual([]);
-      expect(stored()).toEqual({ background: scan.background, version: { user_version: 23 * 1000 + SCHEMA_VERSION } });
+      expect(stored()).toEqual({ background: scan.background, version: { user_version: INDEX_VERSION * 1000 + SCHEMA_VERSION } });
     }
   });
 

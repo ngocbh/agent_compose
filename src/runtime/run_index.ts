@@ -60,8 +60,8 @@ import { applyWaitsRecord, nodeCalls, type WaitInfo, WaitsState, wakeableNodes, 
 /** The index file's name in the runs folder. */
 const INDEX_FILE = "index.sqlite";
 
-/** The index layout's version. */
-const INDEX_VERSION = 23;
+/** @internal The index layout's version. */
+export const INDEX_VERSION = 23;
 
 /**
  * What `PRAGMA user_version` holds: the layout version and the run-log schema the stored scans
