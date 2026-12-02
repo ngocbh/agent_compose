@@ -5420,10 +5420,10 @@ async function driveSegment(
   publishBoundaryObservers(lead, events, onEvent, (error) => engine.stopForCallback(error));
   // The engine hands this process's owner the run's records; its watch starts once the segment ends.
   const moved = parts.background?.owner.moving();
-  const running = engine.run();
-  // Deliveries waiting on the hold reach the engine from here on.
-  parts.hold?.live(engine);
   try {
+    const running = engine.run();
+    // Deliveries waiting on the hold reach the engine from here on.
+    parts.hold?.live(engine);
     events.push(...(await running));
   } catch (error) {
     if (options.signal?.aborted === true && error === options.signal.reason) stopBackground(state, appender, parts.background?.owner, error);
