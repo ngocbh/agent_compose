@@ -509,12 +509,21 @@ export class SourceDocument {
    * Parse a filling as `parseData` parses a data file, refusing every tag, anchor, alias and `<<:`
    * merge key, except `!include` and `!include(str)`, which read as in a flow file (`included`
    * maps each path to its file's text, as `parse` takes it). A `{{` reads only as the escape: a
-   * fill holds no hole.
+   * fill holds no hole. With `host`, the text is the host layer, whose top-level `verbatim:` map
+   * holds a host's values, read as a data file is: no `{{` in it, keys included, is read. With
+   * `fills`, the text is a `fill:` mapping's own, as a host's fill text is: its top level is the
+   * fills.
    *
    * @throws SourceSyntaxError as `parseData` does; HoleError at a `{{` that isn't the escape.
    */
-  static parseFilling(text: string, label: string, included: ReadonlyMap<string, string> = NO_INCLUDES): SourceDocument {
-    return SourceDocument._compose(text, label, included, NO_VALUES, "filling", "escape");
+  static parseFilling(
+    text: string,
+    label: string,
+    included: ReadonlyMap<string, string> = NO_INCLUDES,
+    options: { host?: boolean; fills?: boolean } = {},
+  ): SourceDocument {
+    const refuse = options.fills === true ? "fills" : "filling";
+    return SourceDocument._compose(text, label, included, NO_VALUES, refuse, "escape", NO_HOLE_FILLS, options.host);
   }
 
   /**
@@ -537,16 +546,18 @@ export class SourceDocument {
 
   /**
    * @internal Parse `text` as `parse` does; `refuse` refuses what `parseData` (`data`) or
-   * `parseFilling` (`filling`) refuses, and `mode` says how `{{` reads.
+   * `parseFilling` (`filling`, or `fills` for a `fill:` mapping's own text) refuses, `mode` says
+   * how `{{` reads, and `host` turns the `{{` reader off under the top-level `verbatim:` value.
    */
   static _compose(
     text: string,
     label: string,
     included: ReadonlyMap<string, string>,
     typed: IncludedValues,
-    refuse: "none" | "data" | "filling",
+    refuse: "none" | "data" | "filling" | "fills",
     mode: HoleMode,
     holeFills: ReadonlyMap<string, Fill> = NO_HOLE_FILLS,
+    host = false,
   ): SourceDocument {
     const source = normalizeBreaks(text);
     const starts = lineStarts(source);
@@ -598,9 +609,10 @@ export class SourceDocument {
     try {
       const isHole = mode === "off" ? null : (node: YAMLMap.Parsed) => holeShape(source, node, mode) !== null;
       flow = composeFlowDocument(source, {}, typed.values.size === 0 && holeFills.size === 0 ? null : weigh, isHole);
-      if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "filling");
+      if (refuse !== "none") refuseNonPlain(flow, starts, spanOf, refuse === "data" ? null : refuse);
       // A merge error comes from `mergeSources`, a `FlowLoaderError`.
-      built = build(flow, source, starts, spanOf, included, typed, mode, holeFills);
+      const off = host ? verbatimNodes(flow.document.contents) : new Set<Node>();
+      built = build(flow, source, starts, spanOf, included, typed, mode, holeFills, off);
       checkHolePlaces(built.definitions, built.holeDefs, built.filledHoles);
       checkHostCode(built.definitions, built.hostFilled);
     } catch (error) {
@@ -796,6 +808,21 @@ function coreTagOnHole(tag: string): string {
   return `a core tag (\`${writtenTag(tag)}\`) can't go on a hole; put a local tag on it, as in \`!str {{x}}\``;
 }
 
+/** Return every node under the top-level `verbatim:` value of `contents`, keys included: the host layer's values. */
+function verbatimNodes(contents: unknown): Set<Node> {
+  const found = new Set<Node>();
+  const pair = isMap(contents) ? contents.items.find((item) => isScalar(item.key) && item.key.source === "verbatim") : undefined;
+  const stack: unknown[] = pair?.value ? [pair.value] : [];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!isNode(node)) continue;
+    found.add(node);
+    if (isMap(node)) for (const item of node.items) stack.push(item.key, item.value);
+    else if (isSeq(node)) stack.push(...node.items);
+  }
+  return found;
+}
+
 /**
  * Say how the unquoted mapping `node` reads under `mode`: a hole (`{{name}}`), the escape, a `{{`
  * the reader refuses, or (no `{{` of its own opening it, or the reader off) none. Only the source
@@ -962,15 +989,17 @@ function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<num
 /**
  * Throw at the first tag, anchor, alias or `<<:` merge key in `flow`, in document order: a file
  * `!include(T)` reads is a plain value. A `filling` may use `!include` and `!include(str)` on and
- * in the values under its top-level `fill:`.
+ * in the values under its top-level `fill:`, and `fills`, a `fill:` mapping's own text, on and in
+ * its top-level values.
  *
  * @throws SourceSyntaxError at the first one.
  */
-function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf, filling: boolean): void {
+function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf, kind: "filling" | "fills" | null): void {
   const contents = flow.document.contents;
+  const filling = kind !== null;
   // Where a node sits: the top level, the `fill:` mapping, under it, or anywhere else.
   type Place = "top" | "fill" | "in" | "out";
-  const stack: [ParsedNode, Place][] = contents === null ? [] : [[contents, "top"]];
+  const stack: [ParsedNode, Place][] = contents === null ? [] : [[contents, kind === "fills" ? "fill" : "top"]];
   const fix = "write the value out in plain YAML";
   while (stack.length > 0) {
     const [node, place] = stack.pop()!;
@@ -1044,8 +1073,11 @@ function build(
   typed: IncludedValues,
   mode: HoleMode,
   holeFills: ReadonlyMap<string, Fill>,
+  off: ReadonlySet<Node>,
 ): Built {
   const { document, aliasTargets } = flow;
+  /** How `{{` reads in `node`: not at all in the host layer's `verbatim:` values (`off`). */
+  const modeOf = (node: Node): HoleMode => (off.has(node) ? "off" : mode);
   const ids = new Map<Node, number>();
   const typedIncludes = new Map<number, TypedInclude>();
   if (document.contents === null) {
@@ -1122,7 +1154,7 @@ function build(
     }
     // A merge source reaches `flatten` through `mergeSources`, never through `intern`.
     const merged = target(aliasTargets, written);
-    const shape = holeShape(source, merged, mode);
+    const shape = holeShape(source, merged, modeOf(merged));
     if (shape === "hole") {
       throw new HoleError(
         "a hole can't be a `<<:` merge source: it merges keys, which a flow template keeps",
@@ -1220,7 +1252,7 @@ function build(
           "a list or mapping can't be a mapping key; mapping keys must be text",
           pointRange(starts, keyAt),
         );
-      const shape = holeShape(source, keyNode, mode);
+      const shape = holeShape(source, keyNode, modeOf(keyNode));
       if (shape === "hole") throw new HoleError(HOLE_KEY, pointRange(starts, keyAt));
       // A bad `{{` gets the reader's message at its braces; the escape falls through to `collectionKey`.
       if (shape === "bad") intern(keyNode);
@@ -1623,9 +1655,9 @@ function build(
    * Read `text`, the value at `range`, for `{{`; a refusal is located at `range`, and spells the
    * escape as a double-quoted scalar writes it when `doubleQuoted`.
    */
-  const readAt = (text: string, range: SourceRange, doubleQuoted = false) => {
+  const readAt = (text: string, range: SourceRange, doubleQuoted = false, at: HoleMode = mode) => {
     try {
-      return readHoles(text, mode, doubleQuoted);
+      return readHoles(text, at, doubleQuoted);
     } catch (error) {
       if (error instanceof HoleError) throw new HoleError(error.message, range);
       throw error;
@@ -1670,7 +1702,7 @@ function build(
     const node = target(aliasTargets, written);
     const known = ids.get(node);
     if (known !== undefined) return known;
-    const shape = holeShape(source, node, mode);
+    const shape = holeShape(source, node, modeOf(node));
     // An unquoted escape under `!include` is a mapping as written, which `!include` refuses below.
     if (shape !== null && !(shape === "escape" && isIncludeTag(node.tag))) return internHole(node, shape);
     const span = spanOf(node);
@@ -1703,7 +1735,7 @@ function build(
       let host: string | null = null;
       let from: readonly FillPart[] = [];
       if (typeof value === "string") {
-        const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE);
+        const read = readAt(value, range, node.type === Scalar.QUOTE_DOUBLE, modeOf(node));
         // An escape read as `{{` changes the text, so its lines no longer align with the source.
         if (read.text !== value) {
           value = read.text;
