@@ -8,7 +8,16 @@
 import { current } from "../defaults.ts";
 import { compareCodeUnits, getCloseMatches, reprText, SourceRange } from "../diagnostics.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
-import { FileRef, fromHost, InboxRef, isList, isRecord, MemoryRef, type Value, type ValueRecord } from "../typesys/values.ts";
+import {
+  FileRef,
+  fromHost,
+  InboxRef,
+  isList,
+  isRecord,
+  MemoryRef,
+  type Value,
+  type ValueRecord,
+} from "../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "./helpers/errors.ts";
 import { type IncludeReader, readIncluded, type ReadFile } from "./helpers/includes.ts";
 import { moduleRefParts, parseUsesRef, type UsesRef } from "./helpers/uses.ts";
@@ -167,9 +176,10 @@ export function readFilling(document: SourceDocument, options: { host?: boolean 
   const top: ValueRecord = value;
   for (const key of Object.keys(top)) {
     if (!(host ? HOST_KEYS : FILLING_KEYS).includes(key)) {
-      const holds = host ? `the host layer holds only ${HOST_KEYS_SHOWN}` : `a filling holds only ${FILLING_KEYS_SHOWN}`;
+      const holder = host ? "the host layer" : "a filling";
       throw diagnostics.error(
-        `${holds}; the key ${reprText(key)} would change the flow template beyond its holes`,
+        `${holder} holds only ${host ? HOST_KEYS_SHOWN : FILLING_KEYS_SHOWN}; the key ${reprText(key)} would change ` +
+          "the flow template beyond its holes",
         { range: root.keyRangeOf(key) },
       );
     }
@@ -193,17 +203,18 @@ export function readFilling(document: SourceDocument, options: { host?: boolean 
       range: Object.hasOwn(top, "template") ? root.rangeOf("template") : root.range,
     });
   }
+  // A filling needs `fill:`; the host layer's `verbatim:` and `fill:` are each optional.
   for (const key of host ? ["verbatim", "fill"] : ["fill"]) {
-    if (host ? Object.hasOwn(top, key) && !isRecord(top[key]) : !isRecord(top[key])) {
-      throw diagnostics.error(`a filling needs \`${key}:\`, a mapping of hole names to values`, {
-        range: Object.hasOwn(top, key) ? root.rangeOf(key) : root.range,
-      });
-    }
+    if ((host && !Object.hasOwn(top, key)) || isRecord(top[key])) continue;
+    throw diagnostics.error(`a filling needs \`${key}:\`, a mapping of hole names to values`, {
+      range: Object.hasOwn(top, key) ? root.rangeOf(key) : root.range,
+    });
   }
   const fills = host ? document.fills("verbatim", { verbatim: true }) : new Map<string, Fill>();
   for (const [name, fill] of document.fills("fill")) {
     if (fills.has(name)) {
-      throw diagnostics.error(`${holeShown(name)} is given both in fill and in fillText; give it once`, { range: fill.at });
+      const message = `${holeShown(name)} is given both in fill and in fillText; give it once`;
+      throw diagnostics.error(message, { range: fill.at });
     }
     fills.set(name, fill);
   }
@@ -424,7 +435,9 @@ export function hostFills(options: {
   const empty = fill.size === 0 && fillText === null;
   if (id !== null) {
     if (!isPlainId(id)) {
-      throw new YianRangeError("id must be letters, digits, '.', '_' and '-', starting with a letter or digit, at most 100 characters");
+      throw new YianRangeError(
+        "id must be letters, digits, '.', '_' and '-', starting with a letter or digit, at most 100 characters",
+      );
     }
     if (empty) throw new YianRangeError("id names a filled flow; pass fill or fillText with at least one value");
   }
@@ -439,9 +452,16 @@ function refuseRefs(value: Value, where: string): void {
   const stack = [value];
   while (stack.length > 0) {
     const next = stack.pop()!;
-    const kind = FileRef.isFileRef(next) ? "FileRef" : InboxRef.isInboxRef(next) ? "InboxRef" : MemoryRef.isMemoryRef(next) ? "MemoryRef" : null;
+    const kind = FileRef.isFileRef(next)
+      ? "FileRef"
+      : InboxRef.isInboxRef(next)
+        ? "InboxRef"
+        : MemoryRef.isMemoryRef(next)
+          ? "MemoryRef"
+          : null;
     if (kind !== null) {
-      throw new YianTypeError(`${where}: a ${kind} is not a fill value; a fill is text, a number, a boolean, null, a list or a record`);
+      const fix = "a fill is text, a number, a boolean, null, a list or a record";
+      throw new YianTypeError(`${where}: a ${kind} is not a fill value; ${fix}`);
     }
     if (isList(next)) stack.push(...(next as Value[]));
     else if (isRecord(next)) stack.push(...Object.values(next));
@@ -463,7 +483,8 @@ function checkFillText(fillText: { readonly text: string; readonly label: string
   // A key given twice is an error here, never last-wins: `fillText` is `--fill-file`'s text.
   const document = parseLayer(fillText.text, fillText.label, undefined, { fills: true });
   if (document.includes.length > 0) {
-    throw diagnostics.error("fillText takes plain YAML; `!include` reads a file only in a filling file", { range: document.includes[0]!.range });
+    const message = "fillText takes plain YAML; `!include` reads a file only in a filling file";
+    throw diagnostics.error(message, { range: document.includes[0]!.range });
   }
   const value = document.root._valueView();
   if (value !== null && !isRecord(value)) {
@@ -489,7 +510,9 @@ export function writeHostLayer(fills: HostFills, rootName: string): string {
   if (fills.fill.size > 0) {
     lines.push("verbatim:");
     // A plain `<<` is a merge key, which a filling refuses; quoted, it is a name with no hole.
-    for (const [name, value] of fills.fill) lines.push(`  ${name === "<<" ? quoted(name) : plainOrQuoted(name)}: ${writeValue(value, limit)}`);
+    for (const [name, value] of fills.fill) {
+      lines.push(`  ${name === "<<" ? quoted(name) : plainOrQuoted(name)}: ${writeValue(value, limit)}`);
+    }
   }
   let text = `${lines.join("\n")}\n`;
   if (fills.fillText !== null) text += `fill:\n${indented(fills.fillText.text)}`;
@@ -502,7 +525,7 @@ function tooManyFills(limit: number): string {
   return `the host layer's fills are larger than ${limit} bytes (YIAN_MAX_INCLUDE_BYTES); pass fewer or shorter fills`;
 }
 
-/** `text` two spaces in, its BOM dropped and its line breaks LF; a blank line stays blank, and its own ending is kept. */
+/** `text` two spaces in, its BOM dropped and its line breaks LF; a blank line stays blank, and its ending is kept. */
 function indented(text: string): string {
   return text
     .replace(/^\uFEFF/, "")
@@ -530,7 +553,8 @@ function plainOrQuoted(text: string): string {
 function quoted(text: string): string {
   return JSON.stringify(text).replace(/[\u007F-\u009F\uFFFE\uFFFF]/g, (char) => {
     const code = char.charCodeAt(0);
-    return code <= 0xff ? `\\x${code.toString(16).toUpperCase().padStart(2, "0")}` : `\\u${code.toString(16).toUpperCase()}`;
+    const hex = code.toString(16).toUpperCase();
+    return code <= 0xff ? `\\x${hex.padStart(2, "0")}` : `\\u${hex}`;
   });
 }
 

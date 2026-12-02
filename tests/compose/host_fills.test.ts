@@ -1,12 +1,12 @@
 /** A host fills a flow template in code, or from fill text, with no filling file; the run records the host layer. */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { flowFingerprint } from "../../src/compile/manifest.ts";
-import { loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
+import { type ChildResolver, loadFlow, loadFlowSource } from "../../src/compose/loader.ts";
 import { advance, runFlow } from "../../src/run.ts";
 import { readRunLog, RunStartedRecord } from "../../src/runtime/log.ts";
 import { pending } from "../../src/tools/context.ts";
@@ -118,6 +118,41 @@ describe("the recorded host layer", () => {
     const flow = await load({ fill: { who: "Ada" }, codeRoot: join(tmp, "code") });
     const again = await loadFlowSource(flow.source!, { env: NO_ENV });
     expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+  });
+});
+
+describe("host layers in a chain and under a host", () => {
+  test("a host fills the hole a filling leaves open, and the run resumes from the recorded chain", async () => {
+    writeFileSync(join(tmp, "two.yaml"), 'id: two\nname: two\nnodes:\n  v: !str "{{a}} {{b}}"\noutput: ${v.output}\n');
+    const half = "id: half\ntemplate: ./two\nfill: {a: Hello}\n";
+    const flow = await loadFlow(half, { searchPaths: [tmp], sourceLabel: "half.yaml", env: NO_ENV, fill: { b: "Ada" } });
+    expect([flow.compiled.flowId, await output(flow)]).toEqual(["half", "Hello Ada"]);
+    const { root, files } = flow.source!;
+    expect([root, files["<fill>"]!.refs, files["half.yaml"]!.refs]).toEqual([
+      "<fill>",
+      { "template:./half": "half.yaml" },
+      { "template:./two": "two.yaml" },
+    ]);
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+  });
+
+  test("a child its host filled resumes beside a host-filled root, each host layer read as one", async () => {
+    writeFileSync(join(tmp, "helper.yaml"), 'id: helper\nname: helper\nnodes:\n  v: !str "{{word}}"\noutput: ${v.output}\n');
+    const childResolver: ChildResolver = async (path, _version, from) => {
+      const label = `${path.replace(/^\.\//, "")}.yaml`;
+      const text = readFileSync(join(from, label), "utf8");
+      return loadFlow(text, { searchPaths: [from], sourceLabel: label, env: NO_ENV, fill: { word: "hi" } });
+    };
+    const main =
+      'id: main\nname: main\nuses:\n  h: ./helper\nnodes:\n  a: {kind: call, call: h}\n  v: !str "{{who}}: ${a.output}"\n' +
+      "output: ${v.output}\n";
+    const flow = await loadFlow(main, { childResolver, baseDir: tmp, sourceLabel: "main.yaml", env: NO_ENV, fill: { who: "Ada" } });
+    expect(await output(flow)).toBe("Ada: hi");
+    expect(Object.keys(flow.source!.files).sort()).toEqual(["<fill>", "<fill>~1", "helper.yaml", "main.yaml"]);
+    const again = await loadFlowSource(flow.source!, { env: NO_ENV });
+    expect(flowFingerprint(again.compiled)).toBe(flowFingerprint(flow.compiled));
+    expect(await output(again)).toBe("Ada: hi");
   });
 });
 

@@ -969,7 +969,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   const ctx = await newLoadCtx(codeRoot, memoryTools);
   const host = hostFills(options);
   const reserved = `${FILL_LAYER} is the host layer's name; rename the file`;
-  if (host !== null && rootName(sourceLabel) === FILL_LAYER) throw new LoadDiagnostics(sourceLabel, text).error(reserved);
+  if (host !== null && rootName(sourceLabel) === FILL_LAYER) {
+    throw new LoadDiagnostics(sourceLabel, text).error(reserved);
+  }
   const rootFile: ReadFile = { text, refs: new Map() };
   const disk = diskIncludes(ownDir, ctx, rootFile);
   // While a host fills, the host layer is keyed `<fill>` beside the root, so no included file may take it.
@@ -977,7 +979,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
     host === null
       ? disk
       : (path, fail, named) =>
-          resolvePath(ownDir, path) === join(ownDir, FILL_LAYER) ? Promise.reject(fail(reserved)) : disk(path, fail, named);
+          resolvePath(ownDir, path) === join(ownDir, FILL_LAYER)
+            ? Promise.reject(fail(reserved))
+            : disk(path, fail, named);
   const key = join(ownDir, rootName(sourceLabel));
   const root: Layer = { key, label: sourceLabel, text, dir: ownDir, includes, file: rootFile };
   const chainOnDisk = diskChain(ctx, ownDir);
@@ -987,8 +991,9 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
   let outer = root;
   if (host !== null) {
     const noIncludes: IncludeReader = (_path, fail) => Promise.reject(fail("the host layer reads no file"));
-    const layer = writeHostLayer(host, rootName(sourceLabel));
-    outer = { key: join(ownDir, FILL_LAYER), label: FILL_LAYER, text: layer, dir: ownDir, includes: noIncludes, file: null, host: true };
+    const text = writeHostLayer(host, rootName(sourceLabel));
+    const key = join(ownDir, FILL_LAYER);
+    outer = { key, label: FILL_LAYER, text, dir: ownDir, includes: noIncludes, file: null, host: true };
   }
   const reader: ChainReader = {
     // The host layer's `template:` names the text `loadFlow` was given, never a file on disk.
@@ -1068,7 +1073,8 @@ async function checkHostedCode(
 /**
  * Throw at the first file a host child's source includes, or names as a filling's flow template,
  * from outside `codeRoot`: the host may have loaded it under no root, and a load from the run's
- * recorded source holds every such file to the root.
+ * recorded source holds every such file to the root. The file a host layer names is the child's
+ * root, held to no root.
  *
  * @throws LoadError naming the including file and the path as written.
  */
@@ -1077,6 +1083,7 @@ function checkHostedIncludes(hosted: ReadonlyMap<string, unknown>, codeRoot: str
     if (!(child instanceof ComposedFlow) || child.source === null) continue;
     const { dir, files } = child.source;
     for (const [key, file] of Object.entries(files)) {
+      if (isHostLayer(key)) continue;
       for (const [ref, target] of Object.entries(file.refs)) {
         const include = ref.startsWith(INCLUDE_REF);
         if (!include && !ref.startsWith(TEMPLATE_REF)) continue;
@@ -1412,15 +1419,16 @@ async function loadSourceFile(source: FlowSource, key: string, ctx: LoadCtx): Pr
   return loadFlowFile(document, sourceResolver(source, base.key, ctx), null, ctx, base.dir, null, identity);
 }
 
-/**
- * Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. A
- * file named `<fill>` (`<fill>~1`, ... beside another) is a host layer.
- */
+/** Return `source`'s file `key` as a layer labelled `label`, its includes read through its refs. */
 function sourceLayer(source: FlowSource, key: string, label: string): Layer {
   const text = flowText(source.files[key]!.text);
   const dir = resolvePath(source.dir, dirname(key));
-  const host = /^<fill>(~\d+)?$/.test(basename(key));
-  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null, host };
+  return { key, label, text, dir, includes: sourceIncludes(source, key), file: null, host: isHostLayer(key) };
+}
+
+/** Say whether a recorded source's file `key` is a host layer: `<fill>`, or `<fill>~1`, ... beside another. */
+function isHostLayer(key: string): boolean {
+  return /^<fill>(~\d+)?$/.test(basename(key));
 }
 
 /**

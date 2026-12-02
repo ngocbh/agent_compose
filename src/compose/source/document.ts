@@ -811,7 +811,8 @@ function coreTagOnHole(tag: string): string {
 /** Return every node under the top-level `verbatim:` value of `contents`, keys included: the host layer's values. */
 function verbatimNodes(contents: unknown): Set<Node> {
   const found = new Set<Node>();
-  const pair = isMap(contents) ? contents.items.find((item) => isScalar(item.key) && item.key.source === "verbatim") : undefined;
+  const items = isMap(contents) ? contents.items : [];
+  const pair = items.find((item) => isScalar(item.key) && item.key.source === "verbatim");
   const stack: unknown[] = pair?.value ? [pair.value] : [];
   while (stack.length > 0) {
     const node = stack.pop();
@@ -994,7 +995,12 @@ function holeSites(definitions: readonly Definition[], holeDefs: ReadonlyMap<num
  *
  * @throws SourceSyntaxError at the first one.
  */
-function refuseNonPlain(flow: FlowDocument, starts: readonly number[], spanOf: SpanOf, kind: "filling" | "fills" | null): void {
+function refuseNonPlain(
+  flow: FlowDocument,
+  starts: readonly number[],
+  spanOf: SpanOf,
+  kind: "filling" | "fills" | null,
+): void {
   const contents = flow.document.contents;
   const filling = kind !== null;
   // Where a node sits: the top level, the `fill:` mapping, under it, or anywhere else.
