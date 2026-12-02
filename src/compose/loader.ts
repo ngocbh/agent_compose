@@ -103,6 +103,7 @@ import {
 import { scopeOrigin, SourceCatalog, SourceCatalogBuilder } from "./source/catalog.ts";
 import {
   type Fill,
+  fillSite,
   SourceAccessError,
   SourceCursor,
   SourceDocument,
@@ -1071,6 +1072,93 @@ async function loadText(text: string, options: Omit<LoadOptions, "env">): Promis
     memoryTypes: Object.freeze([...memoryTypes]),
   });
   return checkRoot(flow);
+}
+
+/** Where a hole sits or who filled it: a layer's label, and a 1-based line and column. */
+export interface Place {
+  readonly label: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/** What `inspectTemplate` finds of a flow: its chain, its id, its inputs, its holes and the filled top level. */
+export interface TemplateReport {
+  /** Each layer's label, from the outermost (`<fill>` for the host layer) to the base template. */
+  readonly chain: readonly string[];
+  /** The id the filled flow takes; null when no layer gives a text id. */
+  readonly id: string | null;
+  /** Each input the base template declares, with its tag as written; `null` when it has none. */
+  readonly inputs: readonly { readonly name: string; readonly tag: string | null }[];
+  /** Each hole of the base template once, in document order (its first place), with who filled it. */
+  readonly holes: readonly { readonly name: string; readonly at: Place; readonly filledBy: Place | null }[];
+  /** The filled top level, as plain data: an open hole reads as `{{name}}`, an `!include` as its path. */
+  readonly value: Value;
+}
+
+/**
+ * Read a flow template's chain, or a flow's, without compiling it: from `text` under `loadFlow`'s
+ * options (its fills included), reading the chain's files from disk, or from a recorded source as
+ * a resume reads it, so a host checks a loaded flow's shape with `inspectTemplate(flow.source)`.
+ * It checks what needs no values: the YAML, the holes and their places, each filling's keys, and
+ * the chain (files found, pins, cycles, each hole filled once, names known, each filling filling
+ * something). A fill from `fillText` is placed in that text's own lines.
+ *
+ * @throws LoadError for what `yian check` refuses on a flow template.
+ * @throws TypeError or RangeError for fill options `loadFlow` refuses.
+ */
+export function inspectTemplate(text: string, options?: LoadOptions): Promise<TemplateReport>;
+export function inspectTemplate(source: FlowSource): Promise<TemplateReport>;
+export async function inspectTemplate(input: string | FlowSource, options: LoadOptions = {}): Promise<TemplateReport> {
+  const { env = processEnv } = options;
+  return withEnv(env, async () => {
+    if (typeof input === "string") {
+      const { top, reader } = await liveTop(input, options);
+      return readReport(top, reader);
+    }
+    // Read as `loadFlowSource` reads its root.
+    const top = sourceLayer(input, input.root, basename(input.root), isHostLayer(input.root));
+    return readReport(top, sourceChain(input));
+  });
+}
+
+/** Read the chain from `top` through `reader`, compiling nothing, into the report `inspectTemplate` returns. */
+async function readReport(top: Layer, reader: ChainReader): Promise<TemplateReport> {
+  // The host layer's `verbatim:` values may hold any `{{`, so only its own reader reads it.
+  const first = top.host === true ? null : parseSourceDocument(top.text, top.label);
+  const chain: Chain =
+    first !== null && !isFilling(first)
+      ? { fillings: [], base: { layer: top, document: first } }
+      : await readChain(top, reader);
+  const { layer, document } = chain.base;
+  const fills = gatherFills(chain);
+  // The flow template's own text, parsed again with the fills placed, its includes unread.
+  const filled = fills.size === 0 ? document : parseSourceDocument(layer.text, layer.label, undefined, undefined, fills);
+  const seen = new Set<string>();
+  const holes: TemplateReport["holes"][number][] = [];
+  for (const { name, range } of document.holes) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const fill = fills.get(name);
+    const at = Object.freeze({ label: layer.label, line: range.startLine, column: range.startCol });
+    holes.push(Object.freeze({ name, at, filledBy: fill === undefined ? null : fillPlace(fill) }));
+  }
+  const value = document._value;
+  const declared = isRecord(value) && isRecord(value["input"]) ? Object.keys(value["input"]) : [];
+  const inputs = declared.map((name) => Object.freeze({ name, tag: document.root.child("input").child(name).tag }));
+  const ownId = isRecord(value) && typeof value["id"] === "string" ? value["id"] : null;
+  return Object.freeze({
+    chain: Object.freeze([...chain.fillings.map((entry) => entry.layer.label), layer.label]),
+    id: (chain.fillings.length > 0 ? chainIdentity(chain).id : null) ?? ownId,
+    inputs: Object.freeze(inputs),
+    holes: Object.freeze(holes),
+    value: filled.root.value,
+  });
+}
+
+/** Return where `fill` was given: its name's place in its layer, or in its own text (`fillSite`). */
+function fillPlace(fill: Fill): Place {
+  const { label, range } = fillSite(fill);
+  return Object.freeze({ label, line: range.startLine, column: range.startCol });
 }
 
 /** The refusal of a root's `template:` when the load names no folder to resolve it from. */
