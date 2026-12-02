@@ -523,11 +523,15 @@ already taken another sender's message could be stopped before it answers.
 
 `interrupt(log, inbox, {cancelBackground: true})` also cancels the agents'
 [background calls](/agents/#background-calls) on the inbox, in the same record
-(`cancel_background`), and lists them in `cancelled`. A call that the reply of an agent it cuts, or
-of one an earlier interrupt of the inbox is stopping, is still moving then is cancelled as it
-moves; one another agent's reply moves isn't. When the interrupt alone would append nothing (the
-agent waits at its take, or is already stopping), one `background_cancelled` cancels them instead,
-if one is open or an agent reading the inbox is still running. When `seen` finds the turn over and
+(`cancel_background`), and lists them in `cancelled`. A call that is still moving to the
+background when the interrupt lands is cancelled as it moves, if its reply is one of these:
+
+- the reply of an agent the interrupt cuts;
+- the reply of an agent an earlier interrupt of the inbox is still stopping.
+
+A call another agent's reply moves isn't cancelled. When the interrupt alone would append nothing
+(the agent waits at its take, or is already stopping), one `background_cancelled` cancels them
+instead, if one is open or an agent reading the inbox is still running. When `seen` finds the turn over and
 cuts no one, it still cancels the open calls, as `cancelBackground` does, but none the next turn's
 reply moves. `cancelBackground(log, inbox, {handles?})` cancels the named calls, or every open
 one, without an interrupt, and returns the seq (`null` when none was open) and the handles it
