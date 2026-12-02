@@ -7,11 +7,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
+import { EventEmitter } from "node:events";
+
+import { runOrChat, type RunOrChatOptions } from "../../src/cli/inbox_chat.ts";
 import { main } from "../../src/cli/index.ts";
 import { defaultIdentity, defaultLocation, projectFolder } from "../../src/cli/memory_bind.ts";
 import type { CliIo, Writer } from "../../src/cli/utils.ts";
 import { FLOW_TEMPLATE } from "../../src/index.ts";
+import { virtualScheduler } from "../../src/platform.ts";
 import { NO_ENV } from "../helpers/run_state_fixtures.ts";
+import { ENTER, FakeInput, FakeOutput } from "./terminal_both_runtimes.ts";
 
 let tmp: string;
 beforeEach(() => {
@@ -197,8 +202,8 @@ describe("resuming a filled run", () => {
     expect(other.stderr()).toContain("resume failed: --fill-id other doesn't match this run's flow id acme_cli; leave out --fill-id");
 
     const same = testIo();
-    await main(["run", "--resume", log, "--fill-id", "acme_cli"], same.io);
-    expect(same.stderr()).not.toContain("doesn't match");
+    expect(await main(["run", "--resume", log, "--fill-id", "acme_cli"], same.io), same.stderr()).toBe(0);
+    expect(same.stdout()).toContain("Hello A");
   });
 });
 
@@ -209,4 +214,70 @@ test("--fill-id names the default memory folder", async () => {
   expect(await main(["run", path, "-w", "0", "--log", join(tmp, "m.jsonl"), "--fill", "who=A", "--fill-id", "acme_cli"], io), stderr()).toBe(0);
   const location = defaultLocation(join(tmp, "home"), defaultIdentity(projectFolder(path), "acme_cli", "notes", false), "FileMemory");
   expect(existsSync(location), stderr()).toBe(true);
+});
+
+describe("yian run's chat with fills", () => {
+  /** A chat flow template: each turn replies `{{greeting}}: ` and the lines it took. */
+  const CHAT =
+    "id: echo_chat\nname: echo_chat\ninput:\n  messages: !Inbox(str)\ndefs:\n  turn:\n    input:\n      said: !list(str)\n" +
+    "      closed: !bool\n      messages: !Inbox(str)\n    nodes:\n      heard:\n        kind: call\n        call: take\n" +
+    "        input:\n          from: ${input.messages}\n          take: all\n      prefix: !str \"{{greeting}}\"\n" +
+    "      reply:\n        kind: code\n        input:\n          events: ${heard.output.events}\n          prefix: ${prefix.output}\n" +
+    '        output: !str\n        code: |\n          return inputs["prefix"] + ": " + inputs["events"].join(" | ");\n' +
+    "    output:\n      said: ${input.said + heard.output.events}\n      closed: ${heard.output.closed}\n" +
+    "nodes:\n  chat:\n    kind: loop\n    call: turn\n    input:\n      said: []\n      closed: false\n" +
+    "      messages: ${input.messages}\n    while: not closed\noutput: ${chat.output.said}\n";
+  const BYE = `hi${ENTER}/exit${ENTER}`;
+  const signals = new EventEmitter();
+  let stdin: FakeInput | undefined;
+  afterEach(() => {
+    stdin?.end();
+    signals.removeAllListeners();
+  });
+
+  /** Run `yian run`'s chat (`runOrChat`) on `flow` with `options`, typing `typed`, at a terminal when `tty`. */
+  async function chat(flow: string | undefined, options: Partial<RunOrChatOptions>, typed = BYE, tty = true) {
+    stdin = new FakeInput({ tty });
+    const out = sink();
+    const err = sink();
+    const io: CliIo = {
+      stdout: { ...out.out, isTTY: false },
+      stderr: { ...err.out, isTTY: false },
+      stdin,
+      stderrStream: new FakeOutput({ tty }),
+      env: (name) => (name === "HOME" ? join(tmp, "home") : NO_ENV(name)),
+    };
+    stdin.write(typed);
+    const base = { inputValues: [], quiet: true, verbose: false, engineTrace: false, mcpConfig: [], memory: [], json: false };
+    const scheduler = virtualScheduler(Date.parse("2026-01-01T00:00:00Z"));
+    const code = await runOrChat(flow, { ...base, ...options }, io, { scheduler, signals });
+    return { code, stdout: out.text(), stderr: err.text() };
+  }
+
+  test("a fresh chat loads with --fill and --fill-file", async () => {
+    writeFileSync(join(tmp, "chat.yaml"), CHAT);
+    writeFileSync(join(tmp, "f.yaml"), "greeting: Hey\n");
+    const filled = await chat(join(tmp, "chat.yaml"), { log: join(tmp, "a.jsonl"), fill: ["greeting=Yo $5 ${x}"], fillId: "acme_chat" });
+    expect(filled.code, filled.stderr).toBe(0);
+    expect(filled.stdout).toContain("Yo $5 ${x}: hi");
+    const fromFile = await chat(join(tmp, "chat.yaml"), { log: join(tmp, "b.jsonl"), fillFile: join(tmp, "f.yaml") });
+    expect(fromFile.code, fromFile.stderr).toBe(0);
+    expect(fromFile.stdout).toContain("Hey: hi");
+  }, 20_000);
+
+  test("a chat's resume checks --fill-id, and the fill flags go to yian run, which refuses them", async () => {
+    writeFileSync(join(tmp, "chat.yaml"), CHAT);
+    const log = join(tmp, "w.jsonl");
+    // Off a terminal the run waits on its inbox, so the log holds a chat a resume goes on with.
+    await chat(join(tmp, "chat.yaml"), { log, fill: ["greeting=Yo"], fillId: "acme_chat" }, "", false);
+    const other = await chat(undefined, { resume: log, fillId: "other" });
+    expect(other.code).toBe(1);
+    expect(other.stderr).toContain("chat failed: --fill-id other doesn't match this run's flow id acme_chat; leave out --fill-id");
+    await expect(chat(undefined, { resume: log, fill: ["greeting=B"] })).rejects.toThrow(
+      "Invalid value: --resume cannot be combined with --fill",
+    );
+    const same = await chat(undefined, { resume: log, fillId: "acme_chat" });
+    expect(same.code, same.stderr).toBe(0);
+    expect(same.stdout).toContain("Yo: hi");
+  }, 30_000);
 });
