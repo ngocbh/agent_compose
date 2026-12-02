@@ -16,7 +16,9 @@
  *
  * A call's error is rebuilt here with the name, message, stack and tool error kinds it had on the
  * thread, so it steers an AGENT and TOOL retries as a host tool's error does, and a pending marker
- * comes back as `pending()`.
+ * comes back as `pending()`, a `backgroundEnd()` as one. A call in background mode runs there with
+ * its handle and `moved`, its progress and notes come back to its context here, and its tool's
+ * `onYield` is asked there (`askYield`).
  *
  * What the module prints while a request is open, from its promises and timers too, goes to the
  * console that request was given; anything else, the import's lines among them, to this process's
@@ -29,7 +31,7 @@
  * exited is checked again there. When a fresh thread can't take over, that request and every later
  * one fail with `tool.module_restart`.
  *
- * Knows about: tools/context, tools/errors, tools/function_tools' types, tools/module_worker,
+ * Knows about: tools/background, tools/context, tools/errors, tools/function_tools' types, tools/module_worker,
  * tools/registry (a validator's message), events' types, defaults, diagnostics, platform, typesys
  * and `node:*`.
  */
@@ -45,11 +47,14 @@ import { packFiles, unpackFiles } from "../typesys/crossing.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { canonicalJson } from "../typesys/json.ts";
 import { TypeCheckError, toHost, type Value } from "../typesys/values.ts";
-import { pending, type ToolContext } from "./context.ts";
+import { backgroundEnd, isBackgroundCancelled, isBackgroundDetached, isBackgroundTimedOut } from "./background.ts";
+import { type BackgroundContext, pending, type ToolContext } from "./context.ts";
 import { isPermanentToolError, isToolCheckError, TOOL_ERROR, ToolCheckError, ToolModuleError } from "./errors.ts";
 import type { StandardResult } from "./function_tools.ts";
 import type {
+  CrossedReason,
   ListedTool,
+  ToolModuleBackground,
   ToolModuleConsole,
   ToolModuleData,
   ToolModuleListing,
@@ -81,7 +86,18 @@ interface OpenRequest {
   readonly call: boolean;
   /** Takes what the module prints while it is open; `null` leaves that to this process's `console`. */
   readonly console: ConsoleSink | null;
+  /** A call's context in background mode, which takes its progress and notes; else `null`. */
+  readonly background: BackgroundContext | null;
 }
+
+/** A call in background mode, as its hook is asked about it: the id its request was posted with, and its end here. */
+interface BackgroundCall {
+  readonly posted: PromiseWithResolvers<number>;
+  readonly done: PromiseWithResolvers<void>;
+}
+
+/** What `askYield` answers once the call has ended on the thread, or here. */
+const ENDED = Object.freeze({ ended: true as const });
 
 /**
  * A module tool's arguments, checked on its thread: what its stand-in's validator returns, which
@@ -121,6 +137,8 @@ export class ToolModuleThread {
   #worker: Worker;
   /** Each open request, by id. */
   readonly #open = new Map<number, OpenRequest>();
+  /** Each call in background mode, by its context's `background`, from its start until it settles. */
+  readonly #backgroundCalls = new WeakMap<BackgroundContext, BackgroundCall>();
   // Ids run on across threads, so a fresh thread never takes a check id an earlier one kept.
   #lastId = 0;
   /** Why the thread's requests fail, once it failed or exited. */
@@ -232,8 +250,12 @@ export class ToolModuleThread {
    * `execute` gets the validator's output the thread kept, else a fresh copy of the arguments; on a
    * fresh thread the arguments are checked again first. Its context there holds `ctx`'s call id,
    * attempt, run id and node, the export name as its tool name, and no host object; a stop of
-   * `ctx.signal` aborts its signal there, an abort of `ctx.interrupted` its `interrupted`, one of
-   * `ctx.steered` its `steered`, and the call settles as the tool does. Once it settles, the thread releases the kept output, unless a
+   * `ctx.signal` aborts its signal there, with a background call's end as its reason, an abort of
+   * `ctx.interrupted` its `interrupted`, one of `ctx.steered` its `steered`, and the call settles as
+   * the tool does. A call in background mode (`ctx.background`) gets its handle and `moved` there,
+   * which an abort of `ctx.background.moved` aborts; its progress and notes come to
+   * `ctx.background`, each note answered as it answers, and a `backgroundEnd()` it returns comes
+   * back as one. Once it settles, the thread releases the kept output, unless a
    * TOOL node may try the call again: its error is neither permanent nor a failed check, and no
    * stop ended it.
    *
@@ -250,16 +272,20 @@ export class ToolModuleThread {
     if (!(checked instanceof CheckedArgs)) {
       throw new YianTypeError(`${this.label} export ${reprText(tool)} takes the arguments its check returned`);
     }
-    const { callId, attempt, runId, node, signal, interrupted, steered } = ctx;
+    const { callId, attempt, runId, node, signal, interrupted, steered, background } = ctx;
     const { check, args } = checked;
     const where = `tool ${reprText(ctx.toolName)} arguments`;
+    const moving = background === null ? null : { posted: Promise.withResolvers<number>(), done: Promise.withResolvers<void>() };
+    if (moving !== null) this.#backgroundCalls.set(background!, moving);
+    const handle = background === null ? null : { handle: background.handle };
     let settled = true;
     try {
-      const reply = await this.#request(
-        (id) => ({ kind: "call", id, defaults: current(), tool, args, check, where, callId, attempt, runId, node }),
-        { signal, interrupted, steered, sink },
-      );
+      const reply = await this.#request((id) => {
+        moving?.posted.resolve(id);
+        return { kind: "call", id, defaults: current(), tool, args, check, where, callId, attempt, runId, node, background: handle };
+      }, { signal, interrupted, steered, sink, background });
       if (reply.as === "result") return toHost(unpackFiles(reply.value) as Value);
+      if (reply.as === "end") return backgroundEnd({ reply: reply.reply, note: reply.note });
       if (reply.as === "pending") return pending();
       // A fresh thread's check failed: as at the call's own check, the model reads its issues.
       if (reply.as === "issues") throw reportedCheck(validatorFailure(`${where} failed its validator`, reply.issues));
@@ -269,8 +295,37 @@ export class ToolModuleThread {
       settled = signal.aborted || isPermanentToolError(error) || isToolCheckError(error);
       throw error;
     } finally {
+      moving?.done.resolve();
       if (settled) this.#release(checked);
     }
+  }
+
+  /**
+   * Ask the `onYield` hook of the module's tool for the call in background mode that `ctx` names (its
+   * `ctx.background`), on the thread, with the call's arguments and context there.
+   *
+   * @returns The hook's answer, or `{ended: true}` once the call has ended there, or here, first.
+   * @throws What the hook threw, rebuilt as `call` rebuilds a tool's throw.
+   * @throws ToolModuleError when the thread fails or exits first.
+   */
+  async askYield(ctx: ToolContext): Promise<{ readonly answer: unknown } | typeof ENDED> {
+    const moving = ctx.background === null ? undefined : this.#backgroundCalls.get(ctx.background);
+    if (moving === undefined) return ENDED;
+    const ended = moving.done.promise.then(() => ENDED);
+    const call = await Promise.race([moving.posted.promise, ended]);
+    if (call === ENDED) return ENDED;
+    let id = 0;
+    const asked = this.#send((given) => ((id = given), { kind: "yield", id: given, call: call as number }));
+    // Its call ending first ends the wait, which no later answer settles.
+    asked.catch(() => {});
+    const reply = await Promise.race([asked, ended]);
+    if (!("as" in reply)) {
+      this.#settled(id);
+      return ENDED;
+    }
+    if (reply.as === "yielded") return { answer: reply.value };
+    if (reply.as === "ended") return ENDED;
+    throw replyError(this.label, reply);
   }
 
   /** Stop the thread for good; open requests reject as for an exit, and no fresh thread starts. */
@@ -287,7 +342,8 @@ export class ToolModuleThread {
     const worker = new Worker(WORKER_URL, { env: SHARE_ENV, workerData });
     worker.unref();
     // Ids are never reused, so a reply or a line from a thread that ended finds no request.
-    worker.on("message", (reply: ToolModuleReply | ToolModuleConsole) => {
+    worker.on("message", (reply: ToolModuleReply | ToolModuleConsole | ToolModuleBackground) => {
+      if ("background" in reply) return this.#background(reply);
       if ("console" in reply) {
         const { console: method, text, id } = reply;
         const sink = id === null ? null : (this.#open.get(id)?.console ?? null);
@@ -342,22 +398,22 @@ export class ToolModuleThread {
    * @throws Error when the request can't be posted.
    */
   #send(make: (id: number) => ToolModuleRequest, options: RequestOptions = {}): Promise<ToolModuleReply> {
-    const { signal, interrupted, steered, sink = null } = options;
+    const { signal, interrupted, steered, sink = null, background = null } = options;
     if (this.#ended !== null) return Promise.reject(this.#ended);
     const id = ++this.#lastId;
     const worker = this.#worker;
-    const abort = (): void => worker.postMessage({ kind: "abort", id } satisfies ToolModuleRequest);
+    const abort = (): void => worker.postMessage({ kind: "abort", id, reason: crossedReason(signal!.reason) } satisfies ToolModuleRequest);
     const interrupt = (): void => worker.postMessage({ kind: "interrupt", id } satisfies ToolModuleRequest);
     const steer = (): void => worker.postMessage({ kind: "steer", id } satisfies ToolModuleRequest);
+    const move = (): void => worker.postMessage({ kind: "moved", id } satisfies ToolModuleRequest);
+    const relays = [[signal, abort], [interrupted, interrupt], [steered, steer], [background?.moved, move]] as const;
     return new Promise((resolve, reject) => {
       const request = make(id);
       if (this.#open.size === 0) worker.ref();
       const release = () => {
-        signal?.removeEventListener("abort", abort);
-        interrupted?.removeEventListener("abort", interrupt);
-        steered?.removeEventListener("abort", steer);
+        for (const [from, relay] of relays) from?.removeEventListener("abort", relay);
       };
-      this.#open.set(id, { resolve, reject, release, call: request.kind === "call", console: sink });
+      this.#open.set(id, { resolve, reject, release, call: request.kind === "call", console: sink, background });
       try {
         worker.postMessage(request);
       } catch (error) {
@@ -365,13 +421,22 @@ export class ToolModuleThread {
         reject(error);
         return;
       }
-      if (signal?.aborted) abort();
-      else signal?.addEventListener("abort", abort, { once: true });
-      if (interrupted?.aborted) interrupt();
-      else interrupted?.addEventListener("abort", interrupt, { once: true });
-      if (steered?.aborted) steer();
-      else steered?.addEventListener("abort", steer, { once: true });
+      for (const [from, relay] of relays) {
+        if (from?.aborted) relay();
+        else from?.addEventListener("abort", relay, { once: true });
+      }
     });
+  }
+
+  /**
+   * Hand what a call in background mode posted to its context: its progress, or its note, whose
+   * answer goes back to the thread; a note of a call no longer open is refused.
+   */
+  #background(posted: ToolModuleBackground): void {
+    const context = this.#open.get(posted.id)?.background ?? null;
+    if (posted.background === "progress") return context?.progress(posted.text);
+    const noted = context === null ? Promise.resolve({ sent: false, reason: "the call has ended" }) : context.note(posted.text, { quiet: posted.quiet });
+    void noted.then((answer) => this.#post({ kind: "noted", id: posted.note, ...answer }));
   }
 
   /**
@@ -445,6 +510,15 @@ interface RequestOptions {
   readonly interrupted?: AbortSignal;
   readonly steered?: AbortSignal;
   readonly sink?: ConsoleSink | null;
+  /** A call's context in background mode: its `moved` is posted, and it takes the call's progress and notes. */
+  readonly background?: BackgroundContext | null;
+}
+
+/** Return how a stop's `reason` crosses to the thread: a background call's end by name, else `null`. */
+function crossedReason(reason: unknown): CrossedReason {
+  if (isBackgroundCancelled(reason)) return { name: "cancelled", why: reason.why };
+  if (isBackgroundTimedOut(reason)) return { name: "timed_out", seconds: reason.seconds };
+  return isBackgroundDetached(reason) ? { name: "detached" } : null;
 }
 
 /** Return the listing `reply` holds, else throw why the listing failed. `label` names the file. */

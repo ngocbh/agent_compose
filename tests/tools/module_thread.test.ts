@@ -22,7 +22,8 @@ import vm from "node:vm";
 
 import { withEnv } from "../../src/defaults.ts";
 import { runtime } from "../../src/platform.ts";
-import { pending, ToolContext } from "../../src/tools/context.ts";
+import { BackgroundCancelled, BackgroundDetached, BackgroundTimedOut, backgroundEnd, isBackgroundEnd } from "../../src/tools/background.ts";
+import { type BackgroundContext, pending, ToolContext } from "../../src/tools/context.ts";
 import { isToolCheckError, isTransientToolError, ToolModuleError, toolErrorKinds } from "../../src/tools/errors.ts";
 import { type CheckedArgs, type ConsoleSink, startToolModule, ToolModuleThread } from "../../src/tools/module_thread.ts";
 import { listToolModule } from "../../src/tools/module_worker.ts";
@@ -413,6 +414,149 @@ test("a waiting steer aborts the tool's own steered on the thread, not its inter
   steer.abort();
   expect(await waiting).toEqual({ steered: true, interrupted: false });
   expect(await called(thread, "wait", {}, context(undefined, 2, undefined, steer.signal))).toEqual({ steered: true, interrupted: false });
+});
+
+/** A handle for the background calls below. */
+const H = "r1/a/1/0";
+
+/**
+ * Start a thread on `source` and make one call of its `build` in background mode under `handle`,
+ * whose `ToolContext.background` the test drives: `move()` aborts its `moved`, `askYield()` asks its
+ * hook through the thread, `abort(reason)` stops it, and `inThread(fact)` asks the module's `probe`
+ * tool for a fact of the live call. `host` reads the progress and the notes the call sends, and
+ * answers the oldest note.
+ */
+async function callInThread(source: string, handle = H) {
+  const thread = started(source);
+  const moved = new AbortController();
+  const stop = new AbortController();
+  const progress: string[] = [];
+  const notes: { text: string; quiet: boolean; answer: (answer: { sent: boolean; reason?: string }) => void }[] = [];
+  const background: BackgroundContext = {
+    handle,
+    moved: moved.signal,
+    progress: (text) => void progress.push(text),
+    note: (text, options) => new Promise((answer) => notes.push({ text, quiet: options?.quiet === true, answer })),
+  };
+  const fields = { callId: handle, attempt: 1, toolName: "build", runId: "r1", node: "a", context: undefined };
+  const ctx = new ToolContext({ ...fields, signal: stop.signal, background });
+  const result = thread.call("build", await checked(thread, "build", {}), ctx);
+  /** The first item of `list` once there is one, taken off it. */
+  const next = async <T>(list: T[]): Promise<T> => {
+    while (list.length === 0) await sleep(5);
+    return list.shift()!;
+  };
+  let answering: ((answer: { sent: boolean; reason?: string }) => void) | null = null;
+  return {
+    thread,
+    call: {
+      move: () => moved.abort(),
+      askYield: () => thread.askYield(ctx),
+      abort: (reason: unknown) => stop.abort(reason),
+      inThread: (fact: string) => called(thread, "probe", { fact }),
+      result,
+    },
+    host: {
+      nextProgress: () => next(progress),
+      nextNote: async () => {
+        const { answer, ...note } = await next(notes);
+        answering = answer;
+        return note;
+      },
+      answerNote: (answer: { sent: boolean; reason?: string }) => answering!(answer),
+    },
+  };
+}
+
+/**
+ * A module whose `build` reports 40%, sends a note once its call moves, and ends with both texts,
+ * the note's answer in its note's; its `onYield` names it `make 1` and gives its handle.
+ */
+const NOTING = calling(
+  "build",
+  `background: { wait: 5, onYield: (_args, ctx) => ({ label: "make 1", text: ctx.background.handle }) },
+  execute: async (_args, ctx) => {
+    ctx.background.progress("40%");
+    await new Promise((resolve) => ctx.background.moved.addEventListener("abort", resolve));
+    const answer = await ctx.background.note("half way");
+    return { [Symbol.for("yian.backgroundEnd")]: true, reply: "built", note: "built; the note: " + JSON.stringify(answer) };
+  }`,
+);
+
+test("a moved module call sends progress and notes to its host, reads each note's answer, and returns backgroundEnd", async () => {
+  const { call, host } = await callInThread(NOTING);
+
+  expect(await host.nextProgress()).toBe("40%");
+  call.move();
+  expect(await host.nextNote()).toEqual({ text: "half way", quiet: false });
+  host.answerNote({ sent: false, reason: "the call has ended" });
+
+  const end = await call.result;
+  expect([isBackgroundEnd(end), end]).toEqual([true, backgroundEnd({ reply: "built", note: 'built; the note: {"sent":false,"reason":"the call has ended"}' })]);
+});
+
+/**
+ * A module whose `build` reports 40% and waits for its stop, then returns its reason's name, as
+ * yian's brands read it; `probe` reads the live call's `moved` or its abort reason; `onYield`
+ * names the call `make 1` and gives its progress, or throws for a call `r1/a/1/9`.
+ */
+const WAITING = `let live = null;
+let shown = null;
+${calling(
+  "build",
+  `background: {
+    onYield: (_args, ctx) => {
+      if (ctx.callId === "r1/a/1/9") throw new RangeError("no label today");
+      return { label: "make 1", text: shown };
+    },
+  },
+  execute: async (_args, ctx) => {
+    live = ctx;
+    shown = "40%";
+    ctx.background.progress(shown);
+    await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+    const reason = ctx.signal.reason;
+    const branded = (name) => reason?.[Symbol.for("yian." + name)] === true;
+    return { name: reason?.name ?? null, why: reason?.why ?? null, seconds: reason?.seconds ?? null,
+      branded: ["backgroundCancelled", "backgroundTimedOut", "backgroundDetached"].filter(branded) };
+  }`,
+)}${calling("probe", 'execute: ({ fact }) => (fact === "moved" ? live.background.moved.aborted : live.signal.aborted)')}`;
+
+test("a module call sees moved, answers a yield request from its onYield there, and gets its abort reason by name", async () => {
+  const { call } = await callInThread(WAITING);
+
+  expect(await call.inThread("moved")).toBe(false);
+  call.move();
+  expect(await call.askYield()).toEqual({ answer: { label: "make 1", text: "40%" } });
+  expect(await call.inThread("moved")).toBe(true);
+  call.abort(new BackgroundDetached());
+
+  expect(await call.result).toEqual({ name: "BackgroundDetached", why: null, seconds: null, branded: ["backgroundDetached"] });
+});
+
+test.each([
+  [new BackgroundCancelled("model"), { name: "BackgroundCancelled", why: "model", seconds: null, branded: ["backgroundCancelled"] }],
+  [new BackgroundTimedOut(60), { name: "BackgroundTimedOut", why: null, seconds: 60, branded: ["backgroundTimedOut"] }],
+  [new Error("a stop"), { name: "AbortError", why: null, seconds: null, branded: [] }],
+])("a module call stopped with %p reads it as yian's own reason", async (reason, read) => {
+  const { call } = await callInThread(WAITING);
+  await call.inThread("moved");
+  call.abort(reason);
+
+  expect(await call.result).toEqual(read);
+});
+
+test("a yield request answers ended once the call has returned, and a hook's throw comes back as its error", async () => {
+  const quick = await callInThread(calling("build", "background: { onYield: () => ({}) }, execute: () => 'done'"));
+  expect(await quick.call.result).toBe("done");
+  expect(await quick.call.askYield()).toEqual({ ended: true });
+
+  const failing = await callInThread(WAITING, "r1/a/1/9");
+  await failing.call.inThread("moved");
+  const error = await failure(failing.call.askYield());
+  expect([error?.name, error?.message]).toEqual(["RangeError", "no label today"]);
+  failing.call.abort(new BackgroundDetached());
+  await failing.call.result;
 });
 
 /** Source of a full garbage collection on the running thread: `Bun.gc` on Bun; on Node, V8's `gc`, exposed for the call. */

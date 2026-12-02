@@ -232,7 +232,7 @@ export const seen = listToolModule(cycle, "cycle.ts").listing;
   }
 });
 
-test("the thread takes an interrupt or a stop for a call it already finished as a no-op, and serves the next call", async () => {
+test("the thread takes an interrupt, a stop or a move for a call it already finished as a no-op, answers a yield request for it as ended, and serves the next call", async () => {
   writeFileSync(join(tmp, "crm.ts"), `export const quick = { name: "quick", description: "d", ${PARAMS}, execute: (_args, ctx) => ({ interrupted: ctx.interrupted.aborted }) };\n`);
   const methods = ["log", "info", "warn", "error", "debug"] as const;
   // Serving takes over this thread's console, as it does a module's thread.
@@ -250,6 +250,7 @@ test("the thread takes an interrupt or a stop for a call it already finished as 
     attempt: 1,
     runId: "r",
     node: "a",
+    background: null,
   });
   const reply = () => new Promise<unknown>((resolve) => port2.once("message", resolve));
   try {
@@ -258,8 +259,11 @@ test("the thread takes an interrupt or a stop for a call it already finished as 
     expect(await reply()).toEqual({ id: 1, as: "result", value: { interrupted: false } });
     port2.postMessage({ kind: "interrupt", id: 1 } satisfies ToolModuleRequest);
     port2.postMessage({ kind: "abort", id: 1 } satisfies ToolModuleRequest);
-    port2.postMessage(call(2));
-    expect(await reply()).toEqual({ id: 2, as: "result", value: { interrupted: false } });
+    port2.postMessage({ kind: "moved", id: 1 } satisfies ToolModuleRequest);
+    port2.postMessage({ kind: "yield", id: 2, call: 1 } satisfies ToolModuleRequest);
+    expect(await reply()).toEqual({ id: 2, as: "ended" });
+    port2.postMessage(call(3));
+    expect(await reply()).toEqual({ id: 3, as: "result", value: { interrupted: false } });
   } finally {
     port1.close();
     port2.close();
