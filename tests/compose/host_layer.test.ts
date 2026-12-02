@@ -4,14 +4,8 @@ import { describe, expect, test } from "bun:test";
 
 import { LoadError } from "../../src/compose/helpers/errors.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
-import {
-  hostFills,
-  isPlainId,
-  parseLayer,
-  readFilling,
-  writeHostLayer,
-  writeValue,
-} from "../../src/compose/template.ts";
+import { hostFills, writeHostLayer, writeValue } from "../../src/compose/host_layer.ts";
+import { isPlainId, parseLayer, readFilling } from "../../src/compose/template.ts";
 import { FileRef, fromHost, type Value } from "../../src/typesys/values.ts";
 import { loadError } from "../helpers/declarations.ts";
 

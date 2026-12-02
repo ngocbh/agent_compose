@@ -108,13 +108,12 @@ import {
   SourceDocument,
   SourceSyntaxError,
 } from "./source/index.ts";
+import { FILL_LAYER, hostFills, writeHostLayer } from "./host_layer.ts";
 import {
   type Chain,
   chainIdentity,
   type ChainReader,
-  FILL_LAYER,
   gatherFills,
-  hostFills,
   importedMessage,
   isFilling,
   type Layer,
@@ -122,7 +121,6 @@ import {
   TEMPLATE_REF,
   templateError,
   templateFile,
-  writeHostLayer,
 } from "./template.ts";
 
 /**
