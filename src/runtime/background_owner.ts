@@ -278,8 +278,8 @@ function cancelWhy(record: RunRecord): BackgroundCancelWhy | null {
   return record instanceof InterruptedRecord && record.cancelBackground ? "interrupt" : null;
 }
 
-/** The log before the watch read any of it. */
-function unread(): { scan: RunScan; end: number; runId: string | null; seq: number | null } {
+/** The log as a watch that read none of it knows it. */
+function freshRead(): { scan: RunScan; end: number; runId: string | null; seq: number | null } {
   return { scan: emptyRunScan(), end: 0, runId: null, seq: null };
 }
 
@@ -314,8 +314,8 @@ export class LogOwner {
   #moving = 0;
   /** Stops the watch's sleep; `null` while no watch runs. */
   #watch: AbortController | null = null;
-  /** The log as the watch read it: the scan of its records, and where the next one starts. */
-  #read = unread();
+  /** The log as the watch read it, while a call is live: the scan of its records, and where the next one starts. */
+  #read = freshRead();
   /** Whether the watch warned that it can't read the log. */
   #watchWarned = false;
   /** Whether a look is reading the log now: a look a call's abort starts within it does nothing. */
@@ -405,7 +405,11 @@ export class LogOwner {
       this.#cancelled.delete(call.handle);
       this.#ending.delete(ending);
       this.#letGo();
-      if (this.#live.size === 0) this.#stopWatch();
+      // An owner with no call left watches nothing, and keeps no scan of the log.
+      if (this.#live.size === 0) {
+        this.#stopWatch();
+        this.#read = freshRead();
+      }
     });
     // `#end` never rejects; this keeps a host free of an unhandled rejection should that break.
     ending.catch(() => {});
@@ -693,7 +697,7 @@ export class LogOwner {
       const status = scanStatus(read.scan);
       if ((status === "succeeded" || status === "failed" || status === "cancelled") && !isRunLogLocked(this.key)) this.#sawEnd(read.scan);
     } catch (error) {
-      if (error instanceof RunLogChangedError) this.#read = unread();
+      if (error instanceof RunLogChangedError) this.#read = freshRead();
       else if (!this.#watchWarned) {
         this.#watchWarned = true;
         this.#warn(`background calls can't watch run log ${this.#segment.log}`, error);

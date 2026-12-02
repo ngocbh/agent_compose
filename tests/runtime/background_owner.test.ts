@@ -834,3 +834,19 @@ test("a look an abort listener starts within a look does nothing, so each record
   expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord", "BackgroundCancelledRecord", "BackgroundCancelledRecord"]);
   await background.detach(null);
 });
+
+test("an owner whose last call settled keeps no scan: its next watch reads the log from its start", async () => {
+  const timers = virtualScheduler(0);
+  const { log, owner, ended, background, seen } = watchingOwner("idle.jsonl", { timers });
+  appendFileSync(log, recordLine(0, yieldOf(H)));
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord"]);
+  ended.resolve(END);
+  await owner.settledAll();
+  const moved = owner.moving();
+  owner.adopt({ ...buildCall(new Promise(() => {})), handle: "r/chat/1/1" });
+  moved();
+  await timers.sleep(1_000);
+  expect(seen()).toEqual(["NodeStepRecord", "NodeStepRecord"]);
+  await background.detach(null);
+});
