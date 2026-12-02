@@ -28,11 +28,10 @@ import {
   flowBanner,
   jsonValue,
   mergeInputs,
-  parseKv,
   readInputsJson,
   skillsCheck,
 } from "../../src/cli/run.ts";
-import { defaultRunsDir } from "../../src/cli/startup.ts";
+import { defaultRunsDir, parseKv } from "../../src/cli/startup.ts";
 import { childCommand, main } from "../../src/cli/index.ts";
 import { LICENSES } from "../../src/cli/licenses.ts";
 import { userMcpConfig } from "../../src/cli/mcp_config.ts";
@@ -47,7 +46,7 @@ import {
   UsageError,
   type Writer,
 } from "../../src/cli/utils.ts";
-import { Diagnostic, DiagnosticFrame, SourceRange } from "../../src/diagnostics.ts";
+import { Diagnostic, DiagnosticFrame, reprText, SourceRange } from "../../src/diagnostics.ts";
 import { FunctionTool } from "../../src/tools/function_tools.ts";
 import { registerTool, TOOL_REGISTRY } from "../../src/tools/registry.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
@@ -97,6 +96,14 @@ describe("parseKv", () => {
       ["empty", ""],
     ]);
   });
+
+  test("names its flag; with unique a name given twice is refused, else the last wins", () => {
+    expect(() => parseKv(["x"], "--fill")).toThrow(new UsageError("Invalid value: --fill must be k=v (got 'x')"));
+    expect(Object.entries(parseKv(["a=1", "a=2"]))).toEqual([["a", "2"]]);
+    expect(() => parseKv(["a=1", "a=2"], "--fill", { unique: true })).toThrow(
+      new UsageError("Invalid value: --fill gives 'a' twice"),
+    );
+  });
 });
 
 describe("readInputsJson", () => {
@@ -139,9 +146,9 @@ describe("readInputsJson", () => {
   test("inputs file must be utf8", () => {
     // A UTF-16 export is a usage error, not a decoding crash.
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"topic": "rivers"}', "utf16le")]);
-    expect(() => readInputsJson(inputsFile(utf16))).toThrow(
-      new UsageError("Invalid value for --inputs: is not UTF-8 text"),
-    );
+    const path = inputsFile(utf16);
+    const message = `Invalid value for --inputs: ${reprText(path)} is not UTF-8 text`;
+    expect(() => readInputsJson(path)).toThrow(new UsageError(message));
   });
 
   test("reads an object, ints as bigints", () => {

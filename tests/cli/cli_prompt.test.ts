@@ -10,7 +10,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseKv, renderRunError } from "../../src/cli/run.ts";
+import { renderRunError } from "../../src/cli/run.ts";
+import { parseKv } from "../../src/cli/startup.ts";
 import { Terminal, parseStructuredInput } from "../../src/cli/terminal.ts";
 import type { Writer } from "../../src/cli/utils.ts";
 import { ComposedFlow } from "../../src/compose/build/pipeline.ts";

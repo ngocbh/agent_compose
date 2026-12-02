@@ -132,8 +132,11 @@ import {
   loadFlowAt,
   loadFlowFile,
   NotUtf8Error,
+  parseKv,
   preflightKeys,
   readFlowText,
+  resumedFillId,
+  validateFillOptions,
 } from "./startup.ts";
 import { cells, columnsOf, rowsOf } from "./cells.ts";
 import { showForTerminal } from "./sanitize.ts";
@@ -473,24 +476,6 @@ export class ProgressReporter {
   }
 }
 
-/**
- * Return the `--input k=v` flags as a record of names to values; values stay text, which the
- * run coerces to each input's declared type. The key is stripped; the value is everything after
- * the first `=`.
- *
- * @throws {UsageError} For a flag without `=`.
- */
-export function parseKv(pairs: readonly string[]): Record<string, string> {
-  // A null prototype, so an input named `__proto__` is an ordinary key.
-  const out: Record<string, string> = Object.create(null);
-  for (const pair of pairs) {
-    const at = pair.indexOf("=");
-    if (at === -1) throw new UsageError(`Invalid value: --input must be k=v (got ${reprText(pair)})`);
-    out[pair.slice(0, at).trim()] = pair.slice(at + 1);
-  }
-  return out;
-}
-
 /** Return the JSON name of a top-level value that isn't an object. */
 function jsonTypeName(value: JsonValue): string {
   if (value === null) return "null";
@@ -513,7 +498,9 @@ export function readInputsJson(path: string): Record<string, JsonValue> {
   try {
     text = readFlowText(path);
   } catch (error) {
-    if (error instanceof NotUtf8Error) throw new UsageError("Invalid value for --inputs: is not UTF-8 text");
+    if (error instanceof NotUtf8Error) {
+      throw new UsageError(`Invalid value for --inputs: ${reprText(path)} is not UTF-8 text`);
+    }
     throw error;
   }
   let parsed: JsonValue;
@@ -641,11 +628,12 @@ export const CHAT_QUEUE = "queued";
  * Run before input files are read, prompts are shown, or provider configuration is resolved.
  *
  * @throws {UsageError} When `resume` is given with `flow` (the resume runs the flow the log
- *   recorded), or with `--input`, `--inputs`, `--provider`, `--model`, `--embedding` or `--log`
- *   (each one given is named, in that order); when neither `flow` nor `resume` is given; when a
- *   directory entry, even a dangling symlink, exists at `log`; or when `log`'s folder is missing
- *   (`folder does not exist: <folder>`) or isn't a folder (`not a folder: <folder>`). A folder
- *   that can't be checked for another reason is left to the log's creation to report.
+ *   recorded), or with `--input`, `--inputs`, `--fill`, `--fill-file`, `--provider`, `--model`,
+ *   `--embedding` or `--log` (each one given is named, in that order); when neither `flow` nor
+ *   `resume` is given; when a directory entry, even a dangling symlink, exists at `log`; or when
+ *   `log`'s folder is missing (`folder does not exist: <folder>`) or isn't a folder (`not a
+ *   folder: <folder>`). A folder that can't be checked for another reason is left to the log's
+ *   creation to report.
  */
 export function validateRunLogOptions(options: {
   flow?: string | undefined;
@@ -656,8 +644,10 @@ export function validateRunLogOptions(options: {
   embedding?: string | undefined;
   log?: string | undefined;
   resume?: string | undefined;
+  fill?: readonly string[] | undefined;
+  fillFile?: string | undefined;
 }): void {
-  const { flow, inputValues, inputs, provider, model, embedding, log, resume } = options;
+  const { flow, inputValues, inputs, provider, model, embedding, log, resume, fill = [], fillFile } = options;
   if (resume === undefined && flow === undefined) throw new UsageError("Missing argument 'FLOW'.");
   if (resume !== undefined) {
     // An edited flow file means a new run, so a resume never reads one.
@@ -667,6 +657,8 @@ export function validateRunLogOptions(options: {
     const conflicts: string[] = [];
     if (inputValues.length > 0) conflicts.push("--input");
     if (inputs !== undefined) conflicts.push("--inputs");
+    if (fill.length > 0) conflicts.push("--fill");
+    if (fillFile !== undefined) conflicts.push("--fill-file");
     if (provider !== undefined) conflicts.push("--provider");
     if (model !== undefined) conflicts.push("--model");
     if (embedding !== undefined) conflicts.push("--embedding");
@@ -755,6 +747,12 @@ export interface RunOptions {
   /** The `--embedding provider/model` a new VectorDB memory is made with. */
   embedding?: string | undefined;
   json: boolean;
+  /** The `--fill K=V` flags. */
+  fill?: readonly string[] | undefined;
+  /** The `--fill-file` path. */
+  fillFile?: string | undefined;
+  /** The `--fill-id` given. */
+  fillId?: string | undefined;
 }
 
 /**
@@ -1252,6 +1250,7 @@ async function startRun(
 ): Promise<number> {
   const { terminal, controller, reporter } = host;
   validateRunLogOptions({ ...options, flow: flowPath });
+  validateFillOptions(options);
   const { json, quiet, engineTrace } = options;
   const fail = async (diagnostic: Diagnostic) => {
     if (json) await printJson({ error: diagnosticJson(diagnostic) }, io.stdout);
@@ -1307,9 +1306,11 @@ async function startRun(
       const message = "this run is a yian chat's; yian run --resume can't continue it";
       return setupFailed(new YianRangeError(message));
     }
+    const mismatch = resumedFillId(options.fillId, recorded);
+    if (mismatch !== null) return setupFailed(new YianRangeError(mismatch));
     flow = recorded;
   } else {
-    const loaded = await loadFlowFile(flowPath!, io, { engineTrace });
+    const loaded = await loadFlowFile(flowPath!, io, { engineTrace, fills: options });
     if (loaded instanceof Diagnostic) return fail(loaded);
     flow = loaded;
   }

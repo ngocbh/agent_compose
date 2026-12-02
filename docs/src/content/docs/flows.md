@@ -441,8 +441,9 @@ The run records every file of the chain, so a resume reads the files the run sta
 `uses:` naming a filling imports its filled flow, and two fillings of one flow template are two
 flows. A flow template can't be imported: the error says to import a filling of it.
 
-A host can fill a flow template without a filling file:
-see [Fill a flow template](/embedding/#fill-a-flow-template).
+A host or `yian run --fill` can fill a flow template without a filling file: see
+[Fill a flow template](/embedding/#fill-a-flow-template) and
+[Filling a flow template](/cli/#filling-a-flow-template).
 
 ## Dependencies and ordering
 
