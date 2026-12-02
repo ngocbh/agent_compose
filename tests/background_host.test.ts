@@ -1698,3 +1698,113 @@ test("disposeBackground of a log that is gone detaches its calls all the same, a
   expect(build.calls[0]!.ctx.signal.reason).toBeInstanceOf(BackgroundDetached);
   await disposeBackground(join(dirname(log), "never.jsonl"));
 });
+
+/** The background sends of the run log at `log`, as `[key, background]`. */
+const backgroundSends = (log: string) => sendsOf(log).flatMap((sent) => (sent.key?.startsWith("background:") ? [[sent.key, sent.background]] : []));
+
+test("after a restart, a call no process runs gets a quiet lost note, and its dead owner's lease file goes", async () => {
+  const { log, drive, notes, H } = await movedCallWithNotes();
+  const owner = callOf(log, H)!.owner;
+  await disposeBackground(log); // the process that owned it is gone
+  // A crash leaves its lease file behind, unlocked.
+  const lease = `${realpathSync(log)}.bg-${owner}.lock`;
+  writeFileSync(lease, "");
+  await advance(drive);
+  const lost = sendsOf(log).find((sent) => sent.key === `background:${H}:lost`)!;
+  expect(lost.background).toEqual({ handle: H, lost: true });
+  expect(lost.value).toMatchObject({
+    author: "build 1",
+    parts: [{ type: "action", tool: "background", summary: expect.stringContaining("outcome unknown; check before retrying"), arguments: { handle: H, tool: "build" } }],
+  });
+  expect(callOf(log, H)).toMatchObject({ state: "settled", outcome: "lost", delivered: "note", settledAt: lost.seq });
+  expect(notes.at(-1)).toEqual({ log, handle: H, kind: "end", quiet: true, seq: lost.seq, outcome: "lost" });
+  expect(existsSync(lease)).toBe(false);
+  expect(backgroundCalls(log)).toEqual([]);
+  // A second advance finds nothing to take up.
+  const count = sendsOf(log).length;
+  await advance(drive);
+  expect(sendsOf(log)).toHaveLength(count);
+});
+
+test("a call another live process runs is left to it; once that process is killed, the next advance finds it lost", async () => {
+  const log = freshLog();
+  const env = hostEnv(dirname(log));
+  const child = spawnChild("yian-background-child.ts", [log, "move-and-wait"]);
+  try {
+    expect(await child.line()).toBe("moved");
+    const [H] = backgroundOfLog(log).map((call) => call.handle) as [string];
+    const models = serving(new ScriptedModel([textReply("heard")], CONFIG));
+    const drive = { log, env, tools: { build: slowTool({ wait: 0 }).tool }, models };
+    expect((await advance(drive)).status).toBe("waiting");
+    expect(backgroundSends(log)).toEqual([]);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toHaveLength(1); // its lease stays
+    child.kill(); // as a crash: its lease file stays behind, unlocked
+    expect(await child.exited).toBeNull();
+    await advance(drive);
+    expect(backgroundSends(log)).toEqual([[`background:${H}:lost`, { handle: H, lost: true }]]);
+    expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+  } finally {
+    child.kill();
+  }
+}, 30_000);
+
+test("reconcile sends a dead owner's owed note unless a hold stands here; the hold's release sends it", async () => {
+  const { log, drive, build, H } = await movedCallWithNotes();
+  const first = await holdNotes(log);
+  build.finish("done"); // it ends while held: settled held, its end owed
+  await until(() => settled(log, H));
+  const [seq] = callOf(log, H)!.owed as [number];
+  await disposeBackground(log); // the process that owed it is gone
+  await first.release();
+  const hold = await holdNotes(log);
+  await advance(drive);
+  expect(callOf(log, H)!.owed).toEqual([seq]); // the hold stands here
+  await hold.release();
+  expect(sendsOf(log).at(-1)).toMatchObject({ key: `background:${H}:end:again:${seq}`, value: { author: "build 1" } });
+  expect(callOf(log, H)!.owed).toEqual([]);
+});
+
+test("without a hold, reconcile sends a dead owner's owed notes at once, in order; ones that can never go settle refused", async () => {
+  const { log, env, drive, build, ctx, H } = await movedCallWithNotes();
+  await ctx.background!.note("50%");
+  const noteSeq = sendsOf(log).at(-1)!.seq;
+  const hold = await holdNotes(log); // withholds the note, then holds the end
+  build.finish("done");
+  await until(() => settled(log, H));
+  const owed = callOf(log, H)!.owed;
+  expect(owed).toHaveLength(2);
+  await disposeBackground(log); // the process that owed them is gone, its hold with it
+  await hold.release();
+  await advance(drive);
+  expect(sendsOf(log).filter((sent) => sent.background !== null && "again" in sent.background).map((sent) => sent.key)).toEqual(
+    owed.map((seq) => `background:${H}:end:again:${seq}`),
+  );
+  expect(sendsOf(log).find((sent) => sent.key === `background:${H}:end:again:${noteSeq}`)!.value).toMatchObject({
+    parts: [{ text: `build 1 (handle \`${H}\`) is still running.\n\n50%` }],
+  });
+  expect(callOf(log, H)!.owed).toEqual([]);
+  // An owed note whose inbox closed can never go: the call settles refused, which drops it.
+  const second = await movedCallWithNotes();
+  const held = await holdNotes(second.log);
+  second.build.finish("done");
+  await until(() => settled(second.log, second.H));
+  await disposeBackground(second.log);
+  await held.release();
+  await close(second.log, "m", { env });
+  await advance(second.drive);
+  expect(callOf(second.log, second.H)).toMatchObject({ delivered: "refused", owed: [] });
+  expect(readRunLog(second.log).some(({ record }) => record instanceof BackgroundSettledRecord && record.delivered === "refused")).toBe(true);
+});
+
+test("a call that ends while held on a closed inbox settles refused, and owes nothing", async () => {
+  const { log, env, build, notes, H } = await movedCallWithNotes();
+  await close(log, "m", { env });
+  const hold = await holdNotes(log);
+  build.finish("late");
+  await until(() => settled(log, H));
+  expect(callOf(log, H)).toMatchObject({ outcome: "done", delivered: "refused", owed: [] });
+  await until(() => notes.length > 0);
+  expect(notes.map((note) => note.kind)).toEqual(["refused"]);
+  await hold.release();
+  expect(backgroundCalls(log)).toEqual([]);
+});

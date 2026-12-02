@@ -148,7 +148,15 @@ import {
   openOnInboxAt,
 } from "./runtime/background.ts";
 import { leasePath } from "./runtime/background_lease.ts";
-import { BackgroundOwners, type DeliverResult, type LogOwner, type NoteEvent, type NoteHold, type NoteListener } from "./runtime/background_owner.ts";
+import {
+  BackgroundOwners,
+  type DeliverResult,
+  type LogOwner,
+  type LooseCall,
+  type NoteEvent,
+  type NoteHold,
+  type NoteListener,
+} from "./runtime/background_owner.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -723,6 +731,21 @@ function segmentBackground(
     },
   };
   return { capability, owner };
+}
+
+/**
+ * Take up the background calls of the run in `state` that no live owner minds (`loose`, from
+ * `owner.loose`), under the run's lock and before its engine runs, appending through `appender`
+ * (`LogOwner.reconcile`).
+ */
+function reconcileCalls(state: RunState, appender: RunLog, owner: LogOwner, loose: readonly LooseCall[]): void {
+  const append = (op: DeliveryOp): number | null => {
+    const prepared = prepareDelivery(state, op);
+    if (prepared === null || !(prepared instanceof PreparedTransition)) return prepared?.repeatOf ?? null;
+    commitPrepared(appender, state, prepared);
+    return prepared.expectedSequence;
+  };
+  owner.reconcile(state.background, loose, { append });
 }
 
 /**
@@ -2166,15 +2189,14 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       const crashed =
         state.inFlight.size > 0 || state.lastStopSequence !== null || state.waits.lastFrontier !== "run_waiting";
       const forced = crashed || numWorkers !== state.numWorkers;
-      if (
-        !forced &&
-        state.ready.length === 0 &&
-        wakeableNodes(state.waits).length === 0 &&
-        dueTimeouts(state.waits, scheduler.now()).size === 0
-      ) {
-        // Nothing can move: the run still waits, and nothing is appended.
-        return resultFromState(state, log, [], [], key);
-      }
+      const delivery = { env, flow: hostFlow, ...credentials };
+      const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
+      // The background calls no live owner minds, which the reconcile below takes up.
+      const loose = background?.owner.loose(state.background) ?? [];
+      const still = () =>
+        !forced && state.ready.length === 0 && wakeableNodes(state.waits).length === 0 && dueTimeouts(state.waits, scheduler.now()).size === 0;
+      // Nothing can move: the run still waits, and nothing is appended.
+      if (loose.length === 0 && still()) return resultFromState(state, log, [], [], key);
       // A hooked segment of a run not gated yet records that it is from now on.
       const resume = forced || (gate !== null && !state.gated);
       if (start.yianVersion !== VERSION) {
@@ -2218,15 +2240,23 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       );
       memories = reopened.memories;
 
-      const prepared = resume ? prepareRunResumed(state, { numWorkers, gated: gate !== null }) : null;
       // This segment's appends go through the live channel's wrapper.
       const live = options.live ?? null;
       const appender = live === null ? authority : live.wrap(authority);
+      if (background !== null) {
+        // The engine doesn't run yet: the owner reads no record made elsewhere meanwhile.
+        const moved = background.owner.moving();
+        try {
+          reconcileCalls(state, appender, background.owner, loose);
+        } finally {
+          moved();
+        }
+        if (still()) return resultFromState(state, log, [], reopened.drift, key);
+      }
+      const prepared = resume ? prepareRunResumed(state, { numWorkers, gated: gate !== null }) : null;
       const observers = prepared === null ? [] : commitPrepared(appender, state, prepared);
       const lead =
         prepared === null ? [] : [...observers, ...resumedAttemptEvents(state, prepared.record as RunResumedRecord)];
-      const delivery = { env, flow: hostFlow, ...credentials };
-      const background = segmentBackground(state, key, { log, delivery, scheduler, options: options.background ?? null });
       settingUp = null;
       const events = await driveSegment(state, appender, lead, {
         options,

@@ -36,9 +36,10 @@ import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundCall, BackgroundState } from "./background.ts";
-import { fileLease, type Lease, leasePath } from "./background_lease.ts";
+import { fileLease, freeLeases, type Lease, leasePath } from "./background_lease.ts";
 import { type EndNote, endNote, type NoteLimits, runningNote, timedOutEnd } from "./background_notes.ts";
-import { isMoot, OwedNotes, type Told } from "./background_owed.ts";
+import { isMoot, type NoteCall, OwedNotes, type Told } from "./background_owed.ts";
+import { type ReconcilePorts, reconcile } from "./background_reconcile.ts";
 import { LogWatch } from "./background_watch.ts";
 import type { DeliveryOp } from "./engine.ts";
 import { BackgroundCancelledRecord, type BackgroundSend, InboxWithdrawnRecord, InterruptedRecord, RunCancelledRecord, type RunRecord } from "./log.ts";
@@ -84,7 +85,7 @@ export interface NoteEvent {
   /** The seq of its send, or of the `background_settled` that settled a `held` or `refused` call. */
   readonly seq: number;
   /** How the call ended; `null` for a `note`. */
-  readonly outcome: CallEnd["outcome"] | null;
+  readonly outcome: CallEnd["outcome"] | "lost" | null;
 }
 
 /** What a host is called with once each note lands; a promise it returns that rejects is warned of. */
@@ -498,6 +499,25 @@ export class LogOwner {
     return loose;
   }
 
+  /**
+   * Take up the run's calls `loose` (`loose`) under the run's lock, through `ports`, as `reconcile`
+   * says; then remove the lease files beside the log no process holds and no open call of
+   * `background`, the run's calls, names.
+   */
+  reconcile(background: BackgroundState, loose: readonly LooseCall[], ports: ReconcilePorts): void {
+    reconcile(loose, ports, {
+      key: this.key,
+      by: (call) => this.#by(call),
+      tell: (call, told) => this.#tell(call, told),
+      notes: this.#notes,
+      held: () => this.held(),
+      limits: () => ({ ...this.#segment.limits, now: this.#segment.scheduler.now() }),
+      warn: (what, error) => this.#warn(what, error),
+    });
+    const named = new Set([...background.calls.values()].flatMap((call) => (call.state === "open" ? [call.owner] : [])));
+    freeLeases(this.key, (owner) => owner === this.#id || named.has(owner));
+  }
+
   /** Warn `message` in the caller's context, the first time this owner is told of `topic`. */
   warnOnce(topic: string, message: string): void {
     if (this.#warned.has(topic)) return;
@@ -717,6 +737,8 @@ export class LogOwner {
       seq = (await this.#send(op)).seq!;
     } catch (error) {
       if (isMoot(error)) return;
+      // A closed inbox can't hold a note: the call settles refused instead.
+      if (delivered === "held" && error instanceof DeliveryRefused && error.reason === "inbox_closed") return this.#settle(call, end, note, "refused");
       return this.#warn(`background call ${call.label} (handle ${reprText(call.handle)}) wasn't settled ${delivered}, so it stays open`, error);
     }
     if (delivered === "held") this.#notes.owe(seq, { call, event: note.message, kind: "end", quiet: false, outcome: end.outcome, first: seq });
@@ -731,17 +753,17 @@ export class LogOwner {
   }
 
   /** The send of `event`, a note of `call`, to its agent's inbox under `key`, for `background`. */
-  #sendOp(call: AdoptedCall, event: object, key: string, background: BackgroundSend): DeliveryOp {
+  #sendOp(call: NoteCall, event: object, key: string, background: BackgroundSend): DeliveryOp {
     return { kind: "send", inbox: call.inbox, event, key, by: this.#by(call), background };
   }
 
   /** Who `call`'s notes are from: its tool, in this run, made by its agent. */
-  #by(call: AdoptedCall): Author {
+  #by(call: NoteCall): Author {
     return { kind: "tool", name: call.tool, run: this.#segment.runId, node: call.node };
   }
 
   /** Tell the host's `onNote` of what became of `call`'s note; one that throws or rejects is warned of. */
-  #tell(call: AdoptedCall, fields: Told): void {
+  #tell(call: NoteCall, fields: Told): void {
     const threw = (error: unknown) => this.#warn(`a host's onNote for background call ${call.label} threw`, error);
     try {
       const returned = this.#onNote?.({ log: this.#segment.log, handle: call.handle, ...fields });
