@@ -50,6 +50,9 @@ yian run --resume ~/.yian/runs/4f1c/log.jsonl
 | `FLOW` | path | The flow `.yaml` to run. Leave it out with `--resume` |
 | `-i`, `--input` | `k=v` | One input. Repeat it for more |
 | `--inputs` | file | A JSON file of inputs |
+| `--fill` | `k=v` | Fill a flow template's hole with text. Repeat it for more (see [Filling a flow template](#filling-a-flow-template)) |
+| `--fill-file` | file | A YAML file of fills for a flow template's holes |
+| `--fill-id` | id | The filled flow's id, for its default memory |
 | `--inbox` | name | On a terminal, the inbox input to send typed lines to, when the flow has several (see [Chatting on a terminal](#chatting-on-a-terminal)) |
 | `--log` | path | Write the run log here instead of the default location. The path must not exist, and its folder must |
 | `--resume` | path | Resume the run recorded in this run log, with the flow it recorded |
@@ -102,6 +105,31 @@ Each input prompt shows the type and whether it is required or has a default, su
 `topic (str) *` or `window (int) [default: 30]`. A list or record opens a JSON editor; a nullable
 input offers `Set null`. Ctrl-C or the end of input cancels: `run cancelled`, exit 1.
 
+### Filling a flow template
+
+A [flow template](/flows/#flow-templates) runs once every hole is filled. A
+[filling](/flows/#fillings) file fills it, and so can `yian run`:
+
+```sh
+yian run shared/sops/triage.yaml --fill-id acme_cli \
+  --fill 'company=Acme ($5 plan)' --fill-file acme.yaml --input issue="Login fails"
+```
+
+- `--fill k=v` fills one hole with text, taken as given: neither `${...}` nor `{{` in it is read.
+  `--fill v=1.10` is the text `1.10`, and `--fill x=` is `""`. Such a value can't fill a hole in a
+  condition, a `code:` field or a `uses:` entry, nor sit inside `${...}`, after a lone `$`, or in
+  an unquoted `call(...)`.
+- `--fill-file` is a YAML mapping of hole names to values, typed in as a filling's `fill:` is: a
+  number, list or mapping stays one, and a `${...}` in it is read where it lands. One document, no
+  tag, each name once, at most `YIAN_MAX_INCLUDE_BYTES`.
+- `--fill-id` is the filled flow's id, which keys its default memory: letters, digits, `.`, `_`
+  and `-`, at most 100 characters. It needs a fill. Without it, the run takes the flow
+  template's id.
+- A name given twice, a malformed `--fill-id`, and a `--fill-file` that is too large, can't be
+  read, or fills nothing beside `--fill-id` are usage errors.
+
+The run records the fills, so a resume runs with them.
+
 ### Run logs and resuming
 
 A fresh run writes its log to `~/.yian/runs/<run_id>/log.jsonl`, in a folder of its own, and
@@ -113,8 +141,9 @@ yian creates `~/.yian` and the run folders with mode `0700` and the log with mod
 
 `--resume PATH` continues the run recorded in that log. It runs the flow files the run started
 with, not the files on disk now, so an edited flow needs a new run. It takes no `FLOW`, `--input`,
-`--inputs`, `--provider`, `--model`, `--embedding` or `--log`: the log holds all of those. It does
-take `-w`, `--mcp-config` and `--memory`.
+`--inputs`, `--fill`, `--fill-file`, `--provider`, `--model`, `--embedding` or `--log`: the log
+holds all of those. It does take `-w`, `--mcp-config` and `--memory`, and a `--fill-id` that
+matches the run's flow id.
 
 - A finished run prints its recorded result again and runs nothing.
 - An unfinished run retries the nodes that started but never finished. A model call or tool call
