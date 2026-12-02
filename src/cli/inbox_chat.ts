@@ -22,6 +22,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 
 import type { ComposedFlow } from "../compose/build/pipeline.ts";
 import { LoadError } from "../compose/helpers/errors.ts";
@@ -37,9 +38,11 @@ import {
   cancel,
   close,
   DeliveryRefused,
+  disposeBackground,
   inspectRun,
   interrupt as interruptReply,
   loadRecordedFlow,
+  type NoteEvent,
   RunBusyError,
   type RunResult,
   runFlow,
@@ -605,6 +608,9 @@ export async function inboxChat(
   let releaseRaw = (): void => {};
   // The seqs of the host's news that no move is known to have read yet, in the order it came.
   const news: number[] = [];
+  // The seqs of the loud background notes that landed, which no move is known to have read yet:
+  // unlike news, never held for the next line.
+  const notes: number[] = [];
   // The lines queued from the input box that no take is known to have read, in the order sent:
   // their seqs and what the box held.
   const queue = host.queue ?? null;
@@ -640,6 +646,12 @@ export async function inboxChat(
       }
       if (!turning) line?.abort();
     }) ?? (() => {});
+  /** A background call's note landed: a loud one moves the run, as news does; a quiet one waits for the next line. */
+  const onNote = (event: NoteEvent): void => {
+    if ((event.kind !== "end" && event.kind !== "note") || event.quiet) return;
+    notes.push(event.seq);
+    if (!turning) line?.abort();
+  };
   /**
    * Have the host hold its news for the user's next line, once its release before is done: each
    * hold is paired with one release. A failure stops the chat.
@@ -984,6 +996,7 @@ export async function inboxChat(
       env: env.read,
       signal: stop.signal,
       scheduler,
+      background: { onNote },
     };
     /** Close the inbox and the queue, as `/exit` does: a take of both waits while either is open. */
     const closeInboxes = async (): Promise<void> => {
@@ -1179,7 +1192,7 @@ export async function inboxChat(
         await land();
         // The lines sent from the input box during the turn, and the news, which may be stranded
         // the same way.
-        const stranded = [...liveSeqs.splice(0), ...(held ? [] : news.splice(0))];
+        const stranded = [...liveSeqs.splice(0), ...(held ? [] : news.splice(0)), ...notes.splice(0)];
         if (settled.status !== "waiting" || stranded.length === 0) break;
         if (!stranded.some((seq) => seq > lastWaitingSeq(path))) break;
         settled = await moveStep(() => move({ log: path, checkLlmConfigs, memory, ...shared }));
@@ -1307,10 +1320,12 @@ export async function inboxChat(
         result = await moveOn();
         continue;
       }
-      // News that came while no move ran, or that took the prompt down: a move reads what came
-      // after its last wait. Held, the next line's move reads it.
+      // News or notes that came while no move ran, or that took the prompt down: a move reads what
+      // came after its last wait. Held news the next line's move reads; a note is never held.
       const unread = news.splice(0);
-      if (!closed && !held && unread.length > 0 && unread.some((seq) => seq > lastWaitingSeq(path))) {
+      const noted = notes.splice(0);
+      const unseen = (seqs: number[]) => seqs.some((seq) => seq > lastWaitingSeq(path));
+      if (!closed && ((!held && unseen(unread)) || unseen(noted))) {
         result = await moveOn();
         continue;
       }
@@ -1350,7 +1365,7 @@ export async function inboxChat(
       const prompt = new AbortController();
       line = prompt;
       // News that came since the loop looked.
-      const fresh = () => news.length > 0 || [...waiting.values()].some((each) => !each.announced);
+      const fresh = () => news.length > 0 || notes.length > 0 || [...waiting.values()].some((each) => !each.announced);
       if (fresh()) prompt.abort();
       const timer = new AbortController();
       if (wake !== null) {
@@ -1458,6 +1473,9 @@ export async function inboxChat(
   } finally {
     releaseRaw();
     await interrupting;
+    // The calls still running detach, so a resume picks them back up or gives each a lost note. A
+    // log the run never made has none.
+    if (log !== null && existsSync(log)) await disposeBackground(log);
     unsubscribe();
     // Held when the chat ended: no line comes to send it before.
     await printHeld();
