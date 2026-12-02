@@ -126,6 +126,14 @@ export class ToolModuleThread {
   static readonly #dropped = new FinalizationRegistry<{ thread: ToolModuleThread; check: number }>(
     ({ thread, check }) => thread.#post({ kind: "release", id: check }),
   );
+  /** How many threads this process made, and those not terminated. */
+  static #made = 0;
+  static readonly #live = new Set<ToolModuleThread>();
+
+  /** @internal How many threads of tool modules this process made, and how many it hasn't terminated: for tests. */
+  static counts(): { readonly started: number; readonly open: number } {
+    return { started: ToolModuleThread.#made, open: ToolModuleThread.#live.size };
+  }
 
   /** The module file's real path. */
   readonly path: string;
@@ -151,6 +159,8 @@ export class ToolModuleThread {
   /** Why every later request fails, once a fresh thread couldn't take over. */
   #broken: ToolModuleError | null = null;
   #terminated = false;
+  /** Resolves once no moved call is open (`idle`), while one waits for it. */
+  #idle: PromiseWithResolvers<void> | null = null;
 
   /**
    * Start the thread of the module at `path`.
@@ -163,11 +173,25 @@ export class ToolModuleThread {
     this.label = label;
     this.codeRoot = codeRoot;
     this.#worker = this.#spawn();
+    ToolModuleThread.#made += 1;
+    ToolModuleThread.#live.add(this);
   }
 
   /** The code the thread exited with, or `null` while it, or a fresh one in its place, runs. */
   get exitCode(): number | null {
     return this.#exitCode;
+  }
+
+  /** How many calls in background mode that started to move (`ctx.background.moved`) are open. */
+  get backgroundCalls(): number {
+    return [...this.#open.values()].filter((request) => request.background?.moved.aborted === true).length;
+  }
+
+  /** Resolve once no call in background mode that started to move is open. */
+  idle(): Promise<void> {
+    if (this.backgroundCalls === 0) return Promise.resolve();
+    this.#idle ??= Promise.withResolvers();
+    return this.#idle.promise;
   }
 
   /**
@@ -331,6 +355,7 @@ export class ToolModuleThread {
   /** Stop the thread for good; open requests reject as for an exit, and no fresh thread starts. */
   async terminate(): Promise<void> {
     this.#terminated = true;
+    ToolModuleThread.#live.delete(this);
     await this.#worker.terminate();
   }
 
@@ -484,6 +509,10 @@ export class ToolModuleThread {
     this.#open.get(id)?.release();
     this.#open.delete(id);
     if (this.#open.size === 0) this.#worker.unref();
+    if (this.#idle !== null && this.backgroundCalls === 0) {
+      this.#idle.resolve();
+      this.#idle = null;
+    }
   }
 
   /**

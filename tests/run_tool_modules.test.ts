@@ -12,7 +12,7 @@
  * requests with.
  */
 
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,15 +21,30 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { loadFlow } from "../src/compose/loader.ts";
 import { ToolResultPart } from "../src/llm/messages.ts";
 import { ScriptedModel } from "../src/llm/testing.ts";
-import { advance, agentCall, agentCalls, complete, interrupt, pendingCalls, runFlow, type RunFlowOptions, send } from "../src/run.ts";
+import {
+  advance,
+  agentCall,
+  agentCalls,
+  backgroundCalls,
+  complete,
+  disposeBackground,
+  interrupt,
+  pendingCalls,
+  runFlow,
+  type RunFlowOptions,
+  send,
+} from "../src/run.ts";
 import { NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
 import { TOOL_INTERRUPTED_OUTCOME } from "../src/nodes/agent/results.ts";
 import { pending } from "../src/tools/context.ts";
 import { FunctionTool, tool } from "../src/tools/function_tools.ts";
+import { ToolModuleThread } from "../src/tools/module_thread.ts";
 import { mcpServer } from "../src/tools/mcp.ts";
 import { FakeMemory } from "./helpers/memory_fakes.ts";
 import { expectClosed, hostEnv, killMarkers, stdioOptions } from "./helpers/mcp_helpers.ts";
-import { callReply, serving, textReply } from "./helpers/run_state_fixtures.ts";
+import { chatLoop, sendsOf, until } from "./helpers/background_flows.ts";
+import { backgroundModule } from "./helpers/background_module.ts";
+import { callReply, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "yian-run-tool-modules-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -37,6 +52,8 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(root, "case-"));
 });
+// No test leaves a background call, or the module thread it runs on, behind.
+afterEach(() => disposeBackground());
 
 /** A module exporting a tool per name, each taking a string `id` and returning 1; `output` sets one's output schema. */
 function tools(names: string[], output = ""): string {
@@ -597,4 +614,53 @@ test("the agent-call view rebuilds the request of an agent granting module tools
     model.requests.map((request) => [false, specs(request.tools)]),
   );
   expect(views[0]!.request!.tools.map(({ name }) => name)).toEqual(["find", "crm_create", "price"]);
+});
+
+/** The module threads this process started, and those still open. */
+const moduleThreadCounts = () => ToolModuleThread.counts();
+
+test("the module thread counts follow a segment's threads", async () => {
+  writeFileSync(join(dir, "crm.ts"), tools(["lookup"]));
+  const before = moduleThreadCounts();
+
+  await run(app({ crm: "./crm.ts" }, ["a: {kind: agent, prompt: go, tools: [crm]}"]), { models: serving(new ScriptedModel([textReply("done")])) });
+
+  const after = moduleThreadCounts();
+  expect([after.started - before.started, after.open - before.open]).toEqual([1, 0]);
+});
+
+/** A chat loop whose agent grants `build` from `./build.ts`, as `backgroundModule` writes it. */
+const MODULE_CHAT = chatLoop().replace("nodes:\n", "uses:\n  build: ./build.ts:build\nnodes:\n");
+
+/**
+ * Start `MODULE_CHAT` on a fresh log, its `build` ending once `flag` exists, and send `go`: the
+ * agent calls `build`, which moves at once, and answers `started`; the run waits at its next take.
+ */
+async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")]) {
+  writeFileSync(join(dir, "build.ts"), backgroundModule(flag));
+  const log = join(dir, "log.jsonl");
+  const env = hostEnv(dir);
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), ...replies]);
+  const drive = { log, env, models: serving(model) };
+  expect((await runFlow(await loadFlow(MODULE_CHAT, { searchPaths: [dir] }), {}, drive)).status).toBe("waiting");
+  await send(log, "m", userText("go"), { env });
+  expect((await advance(drive)).status).toBe("waiting");
+  return { log, env, drive, model };
+}
+
+test("a module thread with open background calls outlives its segment, is reused by the next, and closes after its last call", async () => {
+  const flag = join(dir, "done");
+  const before = moduleThreadCounts();
+  const { log, env, drive, model } = await movedModuleCall(flag);
+  const kept = moduleThreadCounts();
+  expect(kept.open - before.open).toBe(1);
+  expect(model.requests[1]!.messages.at(-1)!.parts[0]).toMatchObject({ content: expect.stringContaining("as `build 1`") });
+
+  await send(log, "m", userText("more"), { env });
+  expect((await advance(drive)).status).toBe("waiting");
+  expect([moduleThreadCounts().started, moduleThreadCounts().open]).toEqual([kept.started, kept.open]);
+
+  writeFileSync(flag, "");
+  await until(() => moduleThreadCounts().open === before.open);
+  expect(sendsOf(log).at(-1)).toMatchObject({ value: { author: "build 1" }, background: { outcome: "done", result: "built" } });
 });

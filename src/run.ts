@@ -658,22 +658,37 @@ export async function holdNotes(log: string): Promise<NoteHold> {
 /**
  * Detach this process from the background calls it runs of the run at `log`, or of every run for
  * `null` (the default), as a host does before it exits: each is aborted with `BackgroundDetached`,
- * an end that comes later is dropped, and no more of its notes go, owed ones included. Nothing is
- * appended, so the calls stay open in the log. A later segment here starts afresh. Detaching is no
- * stop: aborting a run's `signal` ends its calls instead. It never throws for a log that is gone,
- * since a teardown shouldn't: that log is named by its absolute path.
+ * an end that comes later is dropped, no more of its notes go, owed ones included, and the tool
+ * module threads kept for such calls close. Nothing is appended, so the calls stay open in the log.
+ * A later segment here starts afresh. Detaching is no stop: aborting a run's `signal` ends its
+ * calls instead. It never throws for a log that is gone, since a teardown shouldn't: that log is
+ * named by its absolute path.
  */
 export async function disposeBackground(log: string | null = null): Promise<void> {
-  if (log === null) return BACKGROUND.detach(null);
-  const locator = resolve(log);
-  let key = locator;
-  try {
-    key = realpathSync(locator);
-  } catch (error) {
-    if (!isMissingPath(error)) throw error;
+  let key: string | null = null;
+  if (log !== null) {
+    key = resolve(log);
+    try {
+      key = realpathSync(key);
+    } catch (error) {
+      if (!isMissingPath(error)) throw error;
+    }
   }
   await BACKGROUND.detach(key);
+  // Their calls are aborted, and nothing waits for their ends.
+  const logs = key === null ? [...KEPT_MODULES.keys()] : [key];
+  const kept = logs.flatMap((each) => [...(KEPT_MODULES.get(each)?.values() ?? [])]);
+  for (const each of logs) KEPT_MODULES.get(each)?.clear();
+  await closeThreads(kept);
 }
+
+/**
+ * The tool module threads kept past their segment for the background calls they run, by the run
+ * log's real path, then the module's real path. The run's next segment here takes its thread back;
+ * one no segment holds closes once its last background call settles, or as this process detaches
+ * from the run (`disposeBackground`).
+ */
+const KEPT_MODULES = new Map<string, Map<string, StartedToolModule>>();
 
 /** What a segment's agents reach this process's owner of the run's background calls through. */
 interface SegmentBackground {
@@ -981,7 +996,8 @@ function idleRun(
 /**
  * Close what a run call opened and hand the run on, whatever fails.
  *
- * 1. Servers close, then tool module threads, then memory sessions. None rejects
+ * 1. Servers close, then tool module threads (but those with background calls, kept for the run's
+ *    next segment), then memory sessions. None rejects
  *    (`closeRunServers`, `closeRunModules`, `RunMemories.close`): a memory's close error is noted on
  *    `primary`, else warned. Only log close errors are noted below.
  * 2. Then, in one synchronous step: the next idle entry is built (after every await, so it holds
@@ -995,6 +1011,8 @@ function idleRun(
 async function closeAndRelease(parts: {
   servers: readonly McpServer[];
   modules: readonly StartedToolModule[];
+  /** The run log's real path, for whose next segment a module thread with background calls is kept. */
+  log?: string | null;
   memories: RunMemories | null;
   authority: RunLog | null;
   primary: { error: unknown } | null;
@@ -1010,7 +1028,7 @@ async function closeAndRelease(parts: {
     else noteCleanup(pending.error, error, `${operation} also raised`);
   };
   await closeRunServers(parts.servers);
-  await closeRunModules(parts.modules);
+  await closeRunModules(parts.modules, parts.log ?? null);
   // A memory that fails to close can't change what the run recorded: it is noted on the call's
   // error, or else warned, as a host's other failed cleanups are, and never thrown.
   for (const { identity, error } of (await parts.memories?.close()) ?? []) {
@@ -1755,6 +1773,7 @@ async function startRun(
   let primary: { error: unknown } | null = null;
   let runHold: RunHold | null = null;
   let keep: () => IdleRun | null = () => null;
+  let logKey: string | null = null;
   try {
     if (log === null) checkBackgroundLog(flow.compiled);
     runServers = await openRunServers(unopened, signal);
@@ -1868,6 +1887,7 @@ async function startRun(
       // The file's real path, as `advance` resolves it: `create` made a new regular file, so only
       // its folder can be a link.
       const key = join(realpathSync(dirname(locator)), basename(locator));
+      logKey = key;
       // `create` was exclusive, so an entry under this path is stale.
       runHold = hold(key, null);
       const opened = authority as JsonlRunLog;
@@ -1907,6 +1927,7 @@ async function startRun(
     await closeAndRelease({
       servers: runServers,
       modules: runModules,
+      log: logKey,
       memories,
       authority,
       primary,
@@ -2327,7 +2348,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       // Skills need no server, so a changed one is refused before any server starts.
       checkRecordedSpecs("skills", start.skills, recordedSkills(flow.compiled, skills));
       runServers = await openRunServers(unopened, signal);
-      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal);
+      runModules = await openRunModules(reachedModules(flow), flow.source?.codeRoot ?? null, signal, key);
       const runTools = runToolSet(tools, { context, modules: runModules, completesCalls, gate });
       const hostTypes = memoryTypeTools(flow.memoryTypes);
       checkToolGrants(flow.compiled, runTools);
@@ -2391,6 +2412,7 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
       await closeAndRelease({
         servers: runServers,
         modules: runModules,
+        log: key,
         memories,
         authority,
         primary,
@@ -5823,6 +5845,7 @@ async function openRunModules(
   modules: readonly ReachedModule[],
   codeRoot: string | null,
   signal: AbortSignal | null,
+  log: string | null = null,
 ): Promise<StartedToolModule[]> {
   signal?.throwIfAborted();
   const stops = modules.map(() => new AbortController());
@@ -5831,12 +5854,14 @@ async function openRunModules(
       const stop = stops[index]!.signal;
       try {
         const both = signal === null ? stop : AbortSignal.any([signal, stop]);
-        const { thread, listing } = await startToolModule(path, key, both, codeRoot);
+        const kept = log === null ? undefined : KEPT_MODULES.get(log)?.get(path);
+        if (kept !== undefined) KEPT_MODULES.get(log!)!.delete(path);
+        const { thread, listing } = kept ?? (await startToolModule(path, key, both, codeRoot));
         const started = { path, key, thread, listing };
         try {
           checkModuleListing(key, listing, { group, exports });
         } catch (error) {
-          await closeRunModules([started]);
+          await closeRunModules([started], log);
           throw error;
         }
         return started;
@@ -5854,13 +5879,36 @@ async function openRunModules(
     // A stop after the last module started.
     signal?.throwIfAborted();
   } catch (error) {
-    await closeRunModules(started);
+    await closeRunModules(started, log);
     throw error;
   }
   return started;
 }
 
-/** Terminate the run's tool module threads together; never rejects. */
-async function closeRunModules(modules: readonly StartedToolModule[]): Promise<void> {
+/**
+ * Close a segment's tool module threads together; never rejects. With the run's `log` (its real
+ * path), a thread that runs background calls is kept for the run's next segment here instead
+ * (`KEPT_MODULES`), and closes once they have settled, unless a segment holds it again then.
+ */
+async function closeRunModules(modules: readonly StartedToolModule[], log: string | null = null): Promise<void> {
+  const closing: StartedToolModule[] = [];
+  for (const module of modules) {
+    if (log === null || module.thread.backgroundCalls === 0) {
+      closing.push(module);
+      continue;
+    }
+    const kept = KEPT_MODULES.get(log) ?? new Map<string, StartedToolModule>();
+    KEPT_MODULES.set(log, kept.set(module.path, module));
+    void module.thread.idle().then(() => {
+      if (kept.get(module.path) !== module) return;
+      kept.delete(module.path);
+      void closeThreads([module]);
+    });
+  }
+  await closeThreads(closing);
+}
+
+/** Terminate the threads of `modules` together; never rejects. */
+async function closeThreads(modules: readonly StartedToolModule[]): Promise<void> {
   await Promise.allSettled(modules.map(({ thread }) => thread.terminate()));
 }
