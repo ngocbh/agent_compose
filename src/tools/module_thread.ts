@@ -512,7 +512,8 @@ export class ToolModuleThread {
   #settled(id: number): void {
     this.#open.get(id)?.release();
     this.#open.delete(id);
-    if (this.#open.size === 0) this.#worker.unref();
+    // A thread being terminated stays referenced until it exits, or Node's loop may end first.
+    if (this.#open.size === 0 && !this.#terminated) this.#worker.unref();
     if (this.#idle !== null && this.#open.size === 0) {
       this.#idle.resolve();
       this.#idle = null;
