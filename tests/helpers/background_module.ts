@@ -5,10 +5,13 @@
  * hook giving the text `building`, polls every 20 ms until a file exists at the absolute path
  * `flag`, and returns `built`. A stop rejects it with the stop's reason, and after 20 s it throws
  * `never told to end`, so nothing outlives a test. `resumable` sets its `resumable`, `label` its
- * label, and `checked` gives it an output validator that adds ` and checked` to its result. Tests
- * write it into their temp folder and grant it with `uses:`.
+ * label, `onYield` its hook's source, and `checked` gives it an output validator that adds ` and
+ * checked` to its result. Tests write it into their temp folder and grant it with `uses:`.
  */
-export function backgroundModule(flag: string, { resumable = false, label = null as string | null, checked = false } = {}): string {
+export function backgroundModule(
+  flag: string,
+  { resumable = false, label = null as string | null, onYield = '() => ({ text: "building" })', checked = false } = {},
+): string {
   const output = 'output: { "~standard": { version: 1, vendor: "t", validate: (value) => ({ value: value + " and checked" }) } }, outputJsonSchema: { type: "string" },';
   return `import { existsSync } from "node:fs";
 export const build = {
@@ -17,7 +20,7 @@ export const build = {
   parameters: { type: "object", properties: {} },
   resumable: ${resumable},
   ${checked ? output : ""}
-  background: { wait: 0, label: ${JSON.stringify(label)}, onYield: () => ({ text: "building" }) },
+  background: { wait: 0, label: ${JSON.stringify(label)}, onYield: ${onYield} },
   execute: (_args, ctx) =>
     new Promise((resolve, reject) => {
       const started = Date.now();

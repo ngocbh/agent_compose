@@ -34,6 +34,7 @@ import {
   type RunFlowOptions,
   send,
 } from "../src/run.ts";
+import { withWarnings } from "../src/platform.ts";
 import { BackgroundAttachedRecord, NodeStepRecord, readRunLog } from "../src/runtime/log.ts";
 import { TOOL_INTERRUPTED_OUTCOME } from "../src/nodes/agent/results.ts";
 import { pending } from "../src/tools/context.ts";
@@ -636,7 +637,11 @@ const MODULE_CHAT = chatLoop().replace("nodes:\n", "uses:\n  build: ./build.ts:b
  * Start `MODULE_CHAT` on a fresh log, its `build` ending once `flag` exists, and send `go`: the
  * agent calls `build`, which moves at once, and answers `started`; the run waits at its next take.
  */
-async function movedModuleCall(flag: string, replies = [textReply("more"), textReply("it built")], how: { resumable?: boolean; checked?: boolean } = {}) {
+async function movedModuleCall(
+  flag: string,
+  replies = [textReply("more"), textReply("it built")],
+  how: { resumable?: boolean; checked?: boolean; onYield?: string } = {},
+) {
   writeFileSync(join(dir, "build.ts"), backgroundModule(flag, how));
   const log = join(dir, "log.jsonl");
   const env = hostEnv(dir);
@@ -654,7 +659,8 @@ test("a module thread with open background calls outlives its segment, is reused
   const { log, env, drive, model } = await movedModuleCall(flag);
   const kept = moduleThreadCounts();
   expect(kept.open - before.open).toBe(1);
-  expect(model.requests[1]!.messages.at(-1)!.parts[0]).toMatchObject({ content: expect.stringContaining("as `build 1`") });
+  // The yield's text is the module's hook's, asked on its thread.
+  expect(model.requests[1]!.messages.at(-1)!.parts[0]).toMatchObject({ content: expect.stringMatching(/as `build 1`[^]*\n\nbuilding$/) });
 
   await send(log, "m", userText("more"), { env });
   expect((await advance(drive)).status).toBe("waiting");
@@ -707,6 +713,21 @@ test("a host whose stopped module call never returns still exits: the kept threa
     child.kill();
   }
 }, 30_000);
+
+test.each([
+  ["throws", '() => { throw new RangeError("no label") }', "build 1", null, "onYield failed (no label)"],
+  ["answers what can't cross the thread", '() => ({ label: "x", text: () => 1 })', "build 1", null, "onYield failed ("],
+  ["names a label and a text", '() => ({ label: "make 7", text: "half" })', "make 7", "half", null],
+])("a module tool's onYield that %s signs and describes the move as a host tool's would", async (_name, onYield, label, text, warning) => {
+  const warned: string[] = [];
+
+  const { model } = await withWarnings((message) => void warned.push(message), () => movedModuleCall(join(dir, "done"), [], { onYield }));
+
+  const result = (model.requests[1]!.messages.at(-1)!.parts[0] as ToolResultPart).content;
+  expect(result).toStartWith(`Still running in the background as \`${label}\``);
+  expect(result.split("\n\n")[1] ?? null).toBe(text);
+  expect(warned).toEqual(warning === null ? [] : [expect.stringContaining(`tool \`build\`'s ${warning}`)]);
+});
 
 test("a run checks a module tool's label at its start, as a host tool's", async () => {
   writeFileSync(join(dir, "build.ts"), backgroundModule(join(dir, "done"), { label: "Ada" }));
