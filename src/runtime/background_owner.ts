@@ -332,6 +332,7 @@ export class LogOwner {
       tell: (call, told) => this.#tell(call, told),
       warn: (what, error) => this.#warn(what, error),
       held: () => ports.held(key),
+      drained: () => this.#letGo(),
     });
   }
 
@@ -348,8 +349,8 @@ export class LogOwner {
 
   /**
    * This process's owner id in the run. The first call of a taking makes a fresh id and takes its
-   * lease (`leasePath`), held until no call or label claim of this owner is live: then the next
-   * call starts a new taking.
+   * lease (`leasePath`), held until no call or label claim of this owner is live and it owes no
+   * note: then the next call starts a new taking.
    *
    * @throws FileLockError, and `lockFile`'s other errors, when the lease can't be taken.
    */
@@ -364,10 +365,11 @@ export class LogOwner {
 
   /**
    * Give the lease back once this taking has nothing live: every call it adopted has sent or dropped
-   * its end, or was cancelled, and no label claim stands. A lease that won't go is warned of.
+   * its end, or was cancelled, no label claim stands, and it owes no note. A lease that won't go is
+   * warned of.
    */
   #letGo(): void {
-    if (this.#lease === null || this.#claims.size > 0) return;
+    if (this.#lease === null || this.#claims.size > 0 || this.#notes.owes()) return;
     for (const handle of this.#live.keys()) if (!this.#cancelled.has(handle)) return;
     const lease = this.#lease;
     this.#lease = null;

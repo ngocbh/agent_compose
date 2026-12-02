@@ -485,8 +485,8 @@ export interface BackgroundCallInfo {
   /** How its end reached its agent; `null` while open. */
   readonly delivered: BackgroundDelivery | null;
   /**
-   * Whether its owner is alive: a process holds the lease of the owner id it records, so the call
-   * runs there, or its notes may still go from there.
+   * Whether its owner's lease is held: the process of the owner id it records runs the call, or
+   * still sends or owes its notes.
    */
   readonly live: boolean;
 }

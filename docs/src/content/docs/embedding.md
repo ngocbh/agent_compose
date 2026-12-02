@@ -126,7 +126,7 @@ only a warning: the call still resolves, so your program doesn't repeat it.
 | `events` | The events of this call |
 | `waits` | What a waiting run waits on: `node`, `callId`, `tool`, `inbox` (a list, for a take of several inboxes), `deadline`, `settled`, and `held` (whether [`beforeToolCall`](#gate-tool-calls) held the call) |
 | `unread` | At the end of a run, the messages no take read, as send seqs by inbox |
-| `background` | A waiting run's open [background calls](/agents/#background-calls), or at a terminal status the calls the run's end cancelled: `handle`, `inbox`, `tool`, `label`, `node`, `owner`, `startedAt` (epoch ms), `state` (see [Background calls' lifetime](#background-calls-lifetime)), `outcome`, `delivered`, and `live` (whether its owner's process is alive) |
+| `background` | A waiting run's open [background calls](/agents/#background-calls), or at a terminal status the calls the run's end cancelled: `handle`, `inbox`, `tool`, `label`, `node`, `owner`, `startedAt` (epoch ms), `state` (see [Background calls' lifetime](#background-calls-lifetime)), `outcome`, `delivered`, and `live` (whether its owner's lease is held) |
 | `crashedAttempts` | Node attempts a resume ran again after a crash, by node id |
 | `memoryDrift` | After `advance` recovers a crash or a stop, each memory that changed since the run started, the run's own writes included: `input`, `identity`, and the `recorded` and `current` versions |
 
@@ -443,8 +443,8 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
   reason. Detaching is no stop: abort the run's `signal`, or `cancelBackground`, to end the calls.
 - Each process that runs calls of a run is an **owner** with an id of its own, recorded on each
   call, and holds a lease while it does: the lock file `<log>.bg-<owner>.lock` beside the log,
-  removed once its last call settles, or at detach. A crash leaves the file, unlocked. Several
-  processes can each own calls of one run.
+  removed once its last call settles and it owes no note, or at detach. A crash leaves the file,
+  unlocked. Several processes can each own calls of one run.
 - An owner sees a record that settles its call, a cancel or the run's end made by another process,
   within `YIAN_BACKGROUND_WATCH_SECONDS` (1 s): while it has open calls and isn't moving the run, it
   reads the log's new records. It reads the run's end only while no process holds the log.
@@ -1091,7 +1091,7 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
 | Call | Gives |
 |---|---|
 | `inspectRun(log)` | Where a run stands, without the lock: `status` (`running`, `succeeded`, `failed`, `cancelled`, `unstarted`, `waiting`, `stopped`, `crashed`), `inFlight`, `waits`, `ready`, `wakeAt`, `unread`, the messages nothing has read yet as `{inbox, seq, by}`, `closedInboxes`, and `background`, the run's [background calls](#background-calls-lifetime). Pass `{ flow }` (from `loadRecordedFlow`) for an exact `status` |
-| `backgroundCalls(log)` | The run's background calls a host must still mind, and whether each owner is alive (see [Background calls' lifetime](#background-calls-lifetime)) |
+| `backgroundCalls(log)` | The run's background calls a host must still mind, and whether each owner's lease is held (see [Background calls' lifetime](#background-calls-lifetime)) |
 | `loadRecordedFlow(log)` | The flow the log recorded |
 | `iterRunRecords(log)` | The log's records, one by one, while another process may still be writing |
 | `iterRunRecordsBackwards(log)` | The same records newest first, read from the end, so a long run's latest records show without reading it all |

@@ -50,6 +50,8 @@ export interface OwedPorts {
   warn(what: string, error: unknown): void;
   /** Whether a host's hold keeps the log's notes. */
   held(): boolean;
+  /** Called once the owner owes nothing more: its owed notes went, or were forgotten. */
+  drained(): void;
 }
 
 /** One owner's notes that may be unread, and those it owes. */
@@ -67,6 +69,16 @@ export class OwedNotes {
   /** Owe `sent`, an end held at `seq`, the seq of the `background_settled` that settled it. */
   owe(seq: number, sent: Sent): void {
     this.#owed.set(seq, sent);
+  }
+
+  /** Whether this owner owes a note. */
+  owes(): boolean {
+    return this.#owed.size > 0;
+  }
+
+  /** Tell the owner once it owes nothing more. */
+  #drainedIfEmpty(): void {
+    if (this.#owed.size === 0) this.#ports.drained();
   }
 
   /** Forget the notes `waits` shows no longer withdrawable: read. */
@@ -96,6 +108,7 @@ export class OwedNotes {
   forget(): void {
     this.#unread.clear();
     this.#owed.clear();
+    this.#ports.drained();
   }
 
   /** Forget the notes of call `handle` this owner owes or may withhold: a cancel, after which none follows. */
@@ -103,6 +116,7 @@ export class OwedNotes {
     for (const notes of [this.#owed, this.#unread]) {
       for (const [seq, sent] of notes) if (sent.call.handle === handle) notes.delete(seq);
     }
+    this.#drainedIfEmpty();
   }
 
   /** Keep `sent`, which landed at `seq`, as maybe unread: withheld at once while notes are held, else told to the host. */
@@ -148,9 +162,19 @@ export class OwedNotes {
    * Send each owed note again, in the order they were first owed, until notes are held again: keyed
    * `background:<handle>:end:again:<seq>`, `seq` the one it is owed under now, saying what it said.
    * One the run refuses is dropped, warned of unless the inbox closed or the note went already;
-   * once the run ended, the rest are forgotten.
+   * once the run ended, the rest are forgotten. The owner hears once it owes nothing more, after
+   * the last send landed.
    */
   async sendOwed(): Promise<void> {
+    try {
+      await this.#sendOwed();
+    } finally {
+      this.#drainedIfEmpty();
+    }
+  }
+
+  /** `sendOwed`'s sends. */
+  async #sendOwed(): Promise<void> {
     for (const [seq, sent] of [...this.#owed].sort(([, a], [, b]) => a.first! - b.first!)) {
       if (this.#ports.held()) return;
       // Another release may have sent it meanwhile.

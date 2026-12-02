@@ -1630,3 +1630,19 @@ test("a call that moves after its host detached the run, while a segment of it r
   await settleTicks();
   expect(sendsOf(log).filter((sent) => sent.key?.startsWith("background:"))).toEqual([]);
 });
+
+test("an owner keeps its lease while it owes a note: a lone call that ended under a hold reads owed and live", async () => {
+  const build = slowTool({ wait: 0 });
+  const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], CONFIG);
+  const { log } = await chat(chatLoop({ times: 2 }), { tools: { build: build.tool }, models: serving(model) }, "go");
+  const H = handleOf(log, "c1");
+  const hold = await holdNotes(log);
+  build.finish("built");
+  await until(() => settled(log, H));
+  await settleTicks();
+  expect(backgroundCalls(log).map((call) => [call.state, call.live])).toEqual([["owed", true]]);
+  await hold.release(); // its end goes, and the owner owes nothing more
+  await until(() => inspectRun(log).background[0]!.state === "held");
+  expect(inspectRun(log).background.map((call) => [call.state, call.live])).toEqual([["held", false]]);
+  expect(readdirSync(dirname(log)).filter((name) => name.includes(".bg-"))).toEqual([]);
+});
