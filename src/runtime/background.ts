@@ -391,11 +391,15 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     return;
   }
   if (record instanceof InterruptedRecord) {
-    for (const nodeId of record.nodes) b.interrupted.set(nodeId, record.inbox);
+    // The cut ends the scopes of its agents' flow calls, and the nodes inside them settle.
+    const inScope = (nodeId: string) => record.nodes.some((named) => nodeId.startsWith(`${named}/`));
+    for (const map of [b.nodeCancels, b.interrupted]) for (const nodeId of map.keys()) if (inScope(nodeId)) map.delete(nodeId);
+    for (const nodeId of record.nodes) if (!inScope(nodeId)) b.interrupted.set(nodeId, record.inbox);
     if (!record.cancelBackground) return;
     for (const call of openOnInbox(b, record.inbox)) cancelAt(call, seq, "interrupt");
     // The cut reaches the moves of the replies it named and of those already stopping on its inbox;
-    // naming none, those of the inbox's readers.
+    // naming none, those of the inbox's readers. The fold knows no turns, so a fenced press also
+    // reaches an agent of the next turn that an earlier interrupt is still stopping.
     if (record.nodes.length === 0) b.interruptCancels.set(record.inbox, seq);
     for (const [nodeId, inbox] of b.interrupted) if (inbox === record.inbox) b.nodeCancels.set(nodeId, seq);
     return;

@@ -412,6 +412,9 @@ test("an interrupt record can cancel its inbox's background calls, and a false o
     true, true, false, false,
   ]);
   expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(later)))).toEqual(later);
+  // An interrupt of an agent ends its flow calls' scopes: the nodes inside them settle.
+  applyBackgroundRecord(later, { seq: 21, record: new InterruptedRecord("m", ["s"]) });
+  expect([later.interrupted.has("s/x"), later.nodeCancels.has("s/x"), later.interrupted.get("s")]).toEqual([false, false, "m"]);
   // Naming no agent, it reaches the moves of its inbox's readers.
   const empty = mapWithOpen(H);
   applyBackgroundRecord(empty, { seq: 20, record: new InterruptedRecord("m", [], { cancelBackground: true }) });
