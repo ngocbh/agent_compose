@@ -142,7 +142,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
           path: { exists: true, dir: false, readable: true, writable: true },
           help:
             "Recover the run recorded at PATH with the flow it recorded; FLOW and fresh input, " +
-            "provider/model, and log flags are forbidden.",
+            "--fill/--fill-file, provider/model, and log flags are forbidden.",
         },
         { name: "quiet", short: "q", type: "boolean", help: "Suppress per-node progress." },
         { name: "verbose", short: "v", type: "boolean", help: "Also print each node's output as it finishes." },

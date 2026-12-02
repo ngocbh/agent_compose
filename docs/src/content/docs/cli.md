@@ -117,18 +117,23 @@ yian run shared/sops/triage.yaml --fill-id acme_cli \
 
 - `--fill k=v` fills one hole with text, taken as given: neither `${...}` nor `{{` in it is read.
   `--fill v=1.10` is the text `1.10`, and `--fill x=` is `""`. Such a value can't fill a hole in a
-  condition, a `code:` field or a `uses:` entry, nor sit inside `${...}`, after a lone `$`, or in
-  an unquoted `call(...)`.
+  condition, a `code:` field, a `uses:` entry or a `call:` target, nor sit inside `${...}`, after
+  a lone `$`, or in an unquoted `call(...)`.
 - `--fill-file` is a YAML mapping of hole names to values, typed in as a filling's `fill:` is: a
   number, list or mapping stays one, and a `${...}` in it is read where it lands. One document, no
-  tag, each name once, at most `YIAN_MAX_INCLUDE_BYTES`.
+  tag, each name once.
 - `--fill-id` is the filled flow's id, which keys its default memory: letters, digits, `.`, `_`
-  and `-`, at most 100 characters. It needs a fill. Without it, the run takes the flow
-  template's id.
-- A name given twice, a malformed `--fill-id`, and a `--fill-file` that is too large, can't be
-  read, or fills nothing beside `--fill-id` are usage errors.
+  and `-`, starting with a letter or digit, at most 100 characters. It needs a fill. Without it,
+  the run takes the id of the file it fills: the flow template's, or a filling's own. Until
+  `yian memory` takes `--fill-id`, reach that memory through `yian memory list`, or with `--at`
+  and the folder the run printed when it made it.
+- A `--fill` name given twice, a malformed `--fill-id`, and a `--fill-file` that is larger than
+  `YIAN_MAX_INCLUDE_BYTES`, isn't a regular file, can't be read, isn't UTF-8 or fills no hole are
+  usage errors (exit 2). A name given twice in `--fill-file`, or in both flags, is a load error
+  (exit 1).
 
-The run records the fills, so a resume runs with them.
+The run records the fills as one more layer, which, its header included, must fit in
+`YIAN_MAX_INCLUDE_BYTES`. A resume runs with them.
 
 ### Run logs and resuming
 

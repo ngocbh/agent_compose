@@ -1,8 +1,8 @@
 /**
  * The start-up steps `yian run` and `yian chat` share before a run begins: reading and loading
- * the flow file (`readFlowText`, also for `--inputs`) with the fill flags, the `--provider`/`--model` layer, the key
- * preflight (`ensureProviderKeys` over the connections `agentConnections` finds) and a fresh run's
- * log path under `defaultRunsDir`.
+ * the flow file (`readFlowText`, also for `--inputs`), with `yian run`'s fill flags; the
+ * `--provider`/`--model` layer; the key preflight (`ensureProviderKeys` over the connections
+ * `agentConnections` finds); and a fresh run's log path under `defaultRunsDir`.
  *
  * Knows about: compose, the run boundary's input and LLM-cascade helpers, connections and saved
  * logins, run ids, the platform's home and folder helpers, the CLI's rendering and key prompt.
@@ -18,7 +18,7 @@ import type { ComposedFlow } from "../compose/build/pipeline.ts";
 import { LoadError } from "../compose/helpers/errors.ts";
 import { loadFlow, type LoadOptions } from "../compose/loader.ts";
 import { hostFills } from "../compose/host_layer.ts";
-import { isPlainId } from "../compose/template.ts";
+import { isPlainId, PLAIN_ID_RULE } from "../compose/template.ts";
 import { current, type Env, withEnv } from "../defaults.ts";
 import { Diagnostic, reprText } from "../diagnostics.ts";
 import { AuthError } from "../llm_clients/auth/index.ts";
@@ -86,10 +86,7 @@ export function validateFillOptions(options: CliFills & { resume?: string | unde
  */
 export function checkFillId(fillId: string | undefined): void {
   if (fillId !== undefined && !isPlainId(fillId)) {
-    throw new UsageError(
-      `Invalid value for --fill-id: ${reprText(fillId)} isn't a plain id: letters, digits, '.', '_' and '-', ` +
-        "starting with a letter or digit, at most 100 characters",
-    );
+    throw new UsageError(`Invalid value for --fill-id: ${reprText(fillId)} isn't a plain id: ${PLAIN_ID_RULE}`);
   }
 }
 
