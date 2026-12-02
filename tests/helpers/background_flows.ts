@@ -341,7 +341,7 @@ export function fakeBackground(
   const run = new BackgroundState();
   // The calls given are before any reply; one it adopts is after every reply, as it knows no seqs.
   const sign = (label: string, open: boolean, handle = `r/earlier/${run.calls.size}/0`, yieldSeq = 0) => {
-    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", startedAt: 0, yieldSeq, moved: "window" as const, why: null, notes: 0, sent: [], owed: [], endSent: null };
+    const call = { handle, inbox: "m", tool: "build", label, node: "earlier", owner: "o0", attempt: 1, startedAt: 0, yieldSeq, moved: "window" as const, why: null, notes: 0, sent: [], owed: [], endSent: null };
     const settled = { state: "settled", outcome: "done", delivered: "note", settledAt: 0 } as const;
     run.calls.set(handle, { ...call, ...(open ? { state: "open", outcome: null, delivered: null, settledAt: null } : settled) });
   };

@@ -23,6 +23,7 @@ import {
 import { type BackgroundDeliver, BackgroundOwners } from "../../src/runtime/background_owner.ts";
 import { type DeliveryOp, prepareDelivery } from "../../src/runtime/engine.ts";
 import {
+  BackgroundAttachedRecord,
   BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
@@ -42,6 +43,7 @@ import {
   commitPrepared,
   DeliveryRefused,
   inboxHoldsMessages,
+  prepareBackgroundAttached,
   prepareNodeStarted,
   prepareNodeStep,
   prepareRecord,
@@ -157,13 +159,16 @@ class BackgroundNode extends FuncNode {
   }
 }
 
-/** A run whose agent `node` is running, its latest reply (its step 1) calling `build` once as `c1`; `defaults` are its recorded settings. */
-function runningAgent(node: string, options: { backgroundTools?: boolean; defaults?: Record<string, bigint> } = {}) {
+/**
+ * A run whose agent `node` is running, its latest reply (its step 1) calling `build` once as `c1`
+ * with `args`; `defaults` are its recorded settings.
+ */
+function runningAgent(node: string, options: { backgroundTools?: boolean; defaults?: Record<string, bigint>; args?: JsonObject } = {}) {
   const flow = paramFlow(INBOXES, new BackgroundNode(node, options.backgroundTools ?? true));
   const run = started(flow, { fingerprint: FINGERPRINT, defaults: options.defaults ?? {} });
   const { log, state } = run;
   commitPrepared(log, state, prepareNodeStarted(state, node));
-  const reply = { role: "assistant", parts: [{ type: "tool_call", id: "c1", name: "build", arguments: {} }] };
+  const reply = { role: "assistant", parts: [{ type: "tool_call", id: "c1", name: "build", arguments: options.args ?? {} }] };
   commitPrepared(log, state, prepareNodeStep(state, node, { kind: "model_call", output: reply }));
   return run;
 }
@@ -354,6 +359,30 @@ function mapWithOpen(...handles: string[]): BackgroundState {
   });
   return b;
 }
+
+test("background_attached moves an open handle to a new owner and attempt; the run refuses one for a settled call", () => {
+  const record = new BackgroundAttachedRecord({ handle: H, owner: "o2", attempt: 2 });
+  const envelope = new RecordEnvelope(SCHEMA_VERSION, "run", 30, record);
+  expect(decodeRecord(encodeRecord(envelope))).toEqual(envelope);
+  expect(() => new BackgroundAttachedRecord({ handle: H, owner: "o2", attempt: 1 })).toThrow("a re-attach's attempt must be an int of at least 2");
+  const b = mapWithOpen(H);
+  expect(b.calls.get(H)).toMatchObject({ owner: "o1", attempt: 1 });
+  applyBackgroundRecord(b, { seq: 30, record });
+  expect(b.calls.get(H)).toMatchObject({ state: "open", owner: "o2", attempt: 2 });
+  expect(BackgroundState.fromJSON(JSON.parse(JSON.stringify(b)))).toEqual(b);
+  // Through the reducer, which a replay and a scan agree with.
+  const { log, state } = runningAgent("chat");
+  commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
+  expect(() => prepareBackgroundAttached(state, { handle: H, owner: "o2", attempt: 3 })).toThrow(`background call '${H}' is at attempt 1, not 2`);
+  commitPrepared(log, state, prepareBackgroundAttached(state, { handle: H, owner: "o2", attempt: 2 }));
+  expect(state.background.calls.get(H)).toMatchObject({ owner: "o2", attempt: 2 });
+  const records = readRunLog(log.path);
+  expect(replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow }).background).toEqual(state.background);
+  commitPrepared(log, state, prepareSend(state, "m", NOTE, END_KEY, BY, { handle: H, outcome: "done", result: "ok" }) as PreparedTransition);
+  const refused = thrown(() => prepareBackgroundAttached(state, { handle: H, owner: "o3", attempt: 3 })) as DeliveryRefused;
+  expect([refused.reason, refused.message]).toEqual(["settled", `background call '${H}' already settled`]);
+  expect((thrown(() => prepareBackgroundAttached(state, { handle: OTHER, owner: "o3", attempt: 2 })) as DeliveryRefused).reason).toBe("unknown_call");
+});
 
 test("a lost note settles its call lost; a refused settle drops what a settled call owes, and a closed inbox can't hold one", () => {
   const { log, state } = runningAgent("chat");
@@ -582,6 +611,21 @@ test("a committed yield opens its handle, and a second yield for it is refused",
   commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
   expect(openOnInbox(state.background, "m").map((call) => call.handle)).toEqual([H]);
   expect(() => prepareNodeStep(state, "chat", yieldStep({ label: "build 2" }))).toThrow(`call '${H}' already moved to the background`);
+});
+
+test("the run's copy of a moved call keeps its tool, the model's arguments and its call id for a restart; the scan keeps none", () => {
+  const args = { target: "a", wait: 0n };
+  const { log, state } = runningAgent("chat", { args });
+  commitPrepared(log, state, prepareNodeStep(state, "chat", yieldStep()));
+  const reattach = { tool: "build", arguments: args, toolCallId: "c1" };
+  expect(state.reattach.get(H)).toEqual(reattach);
+  const records = readRunLog(log.path);
+  expect(replayRecords(new RunState(state.flow), records, { growBuilder: buildGrow }).reattach.get(H)).toEqual(reattach);
+  // The run's calls and the scan's agree, and the scan stores none of it.
+  const scan = emptyRunScan();
+  for (const envelope of records) foldRunScan(scan, envelope);
+  expect(scan.background).toEqual(state.background);
+  expect(JSON.stringify(scan)).not.toContain('"target"');
 });
 
 /** After `chat`, a code node that throws. */

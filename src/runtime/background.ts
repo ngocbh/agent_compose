@@ -15,6 +15,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
 import {
+  BackgroundAttachedRecord,
   BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
@@ -39,6 +40,13 @@ const OUTCOMES: readonly BackgroundOutcome[] = ["done", "failed", "cancelled", "
 const CANCEL_WHYS: readonly BackgroundCancelWhy[] = ["model", "host", "interrupt", "stop", "run_end"];
 const DELIVERIES: readonly BackgroundDelivery[] = ["note", "shown", "held", "refused", "withdrawn", "none"];
 
+/** What a re-attach after a restart reads of a call: its tool as its reply named it, the model's arguments, and its call's id there. */
+export interface Reattach {
+  readonly tool: string;
+  readonly arguments: Readonly<JsonObject>;
+  readonly toolCallId: string;
+}
+
 /**
  * One background call, opened by its yield. `state`, `outcome`, `delivered` and `settledAt` change
  * when it settles (and `delivered` again when a host takes its end); `notes`, `sent`, `owed` and
@@ -55,8 +63,10 @@ export interface BackgroundCall {
   readonly label: string;
   /** The node that made the call; provenance only. */
   readonly node: string;
-  /** The id of the process that runs it. */
-  readonly owner: string;
+  /** The id of the process that runs it; a re-attach changes it. */
+  owner: string;
+  /** Its attempt: 1 at its yield, one more at each re-attach. */
+  attempt: number;
   /** When the call started, in epoch milliseconds. */
   readonly startedAt: number;
   /** The seq of its yield. */
@@ -86,8 +96,8 @@ export interface BackgroundCall {
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
 const CALL_KEYS = [
-  "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
-  "settledAt", "why", "notes", "sent", "owed", "endSent",
+  "handle", "inbox", "tool", "label", "node", "owner", "attempt", "startedAt", "yieldSeq", "moved", "state", "outcome",
+  "delivered", "settledAt", "why", "notes", "sent", "owed", "endSent",
 ] as const;
 
 /**
@@ -180,10 +190,11 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
   const settledAt = intOrNull(json["settledAt"]);
   const endSent = intOrNull(json["endSent"]);
   const notes = intOrNull(json["notes"]);
+  const attempt = intOrNull(json["attempt"]);
   const [sent, owed] = [json["sent"], json["owed"]].map((seqs) => (Array.isArray(seqs) ? seqs.map(intOrNull) : [null]));
   const nullable = (value: number | null, key: string) => value === null && json[key] !== null;
-  if (startedAt === null || yieldSeq === null || notes === null || nullable(settledAt, "settledAt") || nullable(endSent, "endSent")) {
-    throw bad("startedAt, yieldSeq, settledAt, notes and endSent must be ints");
+  if (startedAt === null || yieldSeq === null || notes === null || attempt === null || nullable(settledAt, "settledAt") || nullable(endSent, "endSent")) {
+    throw bad("attempt, startedAt, yieldSeq, settledAt, notes and endSent must be ints");
   }
   if ([...sent!, ...owed!].includes(null)) throw bad("sent and owed must be lists of ints");
   const { moved, state, outcome, delivered, why } = json;
@@ -205,6 +216,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     label: text.label,
     node: text.node,
     owner: text.owner,
+    attempt,
     startedAt,
     yieldSeq,
     moved: moved as BackgroundMove,
@@ -329,6 +341,7 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     label,
     node: record.nodeId,
     owner,
+    attempt: 1,
     startedAt,
     yieldSeq: seq,
     moved,
@@ -387,6 +400,11 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     if (record.delivered === "held") call.owed.push(seq);
     if (record.delivered === "refused") call.owed = [];
+    return;
+  }
+  if (record instanceof BackgroundAttachedRecord) {
+    const call = b.calls.get(record.handle);
+    if (call?.state === "open") Object.assign(call, { owner: record.owner, attempt: record.attempt });
     return;
   }
   if (record instanceof BackgroundCancelledRecord) {
