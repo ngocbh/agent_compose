@@ -2052,14 +2052,18 @@ export interface AdvanceOptions {
  * writes); advancing a waiting run doesn't read them. The sessions close
  * when the segment ends, a failed close reported as `runFlow` reports it.
  *
+ * Before it moves an unfinished run, it reconciles the run's background calls under the lock:
+ * each open one no live process runs settles with a quiet lost note, and the notes a dead process
+ * owed go again (`LogOwner.reconcile`), unless a hold stands here.
+ *
  * `RunResumed` is written only when the last segment crashed or stopped (work in flight, a
  * recorded stop, or no `run_waiting` as its last frontier record), `numWorkers` changes, or a
  * `beforeToolCall` hook first gates a run that can move (`gated: true`, kept from then on); then the
  * starts the log left unfinished are retried first, in their recorded order, after one
  * `RunResumed` observer and one `NodeAttemptResumed` per retried node. A waiting run with a node
  * that is wakeable (its calls settled by a delivery) or due (a deadline past by the scheduler's
- * clock) goes straight to `node_woken`. A waiting run with neither appends nothing and returns
- * `waiting`.
+ * clock) goes straight to `node_woken`. A waiting run with neither, and no background call to
+ * reconcile, appends nothing and returns `waiting`.
  *
  * When the run ends waiting, the log's lock is released and its state stays in an in-process
  * registry keyed by the log's real path, so a later `advance` (or delivery) in this process reuses

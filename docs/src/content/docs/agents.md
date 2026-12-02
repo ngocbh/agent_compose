@@ -657,13 +657,12 @@ background**:
 - An agent whose steer inbox can't hold a `Message` (a def's `Inbox(Any)` given the run's
   `Inbox(str)`) runs its calls to their end, with one warning.
 - A call still running when its process exits, or that its host
-  [detaches](/embedding/#background-calls-lifetime), is lost, as is a note still being sent again
-  while another writer holds the log: nothing settles the call yet, the run keeps listing it as
-  open, and it counts toward the cap. So does a call whose end note can't be sent at all (a disk
-  error, say), which is only warned of. A note a [hold](/embedding/#hold-background-notes)
-  withheld stays owed, and no later process sends it. `cancelBackground`, or the model's
-  `background_cancel`, settles the calls a process left open, and a cancelled call's owed notes
-  are never sent.
+  [detaches](/embedding/#background-calls-lifetime), stops there. The run's next `advance`, in any
+  process, [reconciles](/embedding/#after-a-restart) it first: the agent gets a quiet lost note,
+  ``build 1 (handle `…`) was cut off when its process ended: outcome unknown; check before
+  retrying.``, which settles the call `lost`. So does a call whose end note couldn't be sent at
+  all (a disk error, say). A resumable tool's call is settled lost too. The notes a dead process's
+  [hold](/embedding/#hold-background-notes) withheld go again then.
 
 ## Skills
 
