@@ -65,6 +65,7 @@ import { coerceInputs } from "./nodes/binding.ts";
 import { isSystemError, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
+  type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
   close,
@@ -310,6 +311,12 @@ export interface ChildFlowsOptions {
    * which `start` returns). What it throws is dropped.
    */
   onStatus?: ((status: ChildStatus) => void) | null;
+  /**
+   * The children's background calls: the label stems kept for some tools, as `runFlow`'s
+   * `background.reserved`. Their labels also may not read as a child's owner's, its people's or a
+   * label above it.
+   */
+  background?: { readonly reserved?: BackgroundRunOptions["reserved"] } | null;
   /** @internal For tests: the `advance` the drivers call. */
   advance?: typeof advance;
   /** @internal For tests: the `cancel` `stop` and `dispose` call. */
@@ -1778,6 +1785,9 @@ export class ChildFlows {
         child.fresh.push({ kind: "reply", text: writeAsText(event.output as Value) });
       }
     };
+    // Its calls' labels may pass for no one its agents hear from.
+    const people = [child.owner.label, ...child.owner.people, ...child.owner.heard];
+    const background = { people, reserved: this.#options.background?.reserved ?? null };
     const common = {
       tools: child.tools,
       skills: child.skills,
@@ -1788,6 +1798,7 @@ export class ChildFlows {
       scheduler,
       models,
       beforeToolCall,
+      background,
     };
     try {
       let result = await runFlow(child.flow, { ...inputs, ...child.memory }, {

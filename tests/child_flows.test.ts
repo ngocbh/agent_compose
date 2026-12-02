@@ -29,8 +29,10 @@ import { reprText } from "../src/diagnostics.ts";
 import { loadFlow } from "../src/compose/loader.ts";
 import {
   advance,
+  backgroundCalls,
   cancel,
   close,
+  disposeBackground,
   inspectRun,
   pendingCalls,
   release,
@@ -59,8 +61,10 @@ import { pending, ToolContext } from "../src/tools/context.ts";
 import { ReportedToolError } from "../src/tools/errors.ts";
 import type { BeforeToolCall, GatedCall, GateDecision } from "../src/tools/gate.ts";
 import { type FunctionTool, tool } from "../src/tools/function_tools.ts";
+import { BackgroundDetached, isBackgroundCancelled } from "../src/tools/background.ts";
 import { TypedValue } from "../src/typesys/values.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
+import { slowTool } from "./helpers/background_flows.ts";
 import { callReply, NO_ENV, serving, textReply } from "./helpers/run_state_fixtures.ts";
 import { heldScheduler } from "./helpers/schedulers.ts";
 
@@ -3884,6 +3888,62 @@ describe("reports", () => {
       ]);
       // What a report told, the top owner's tools don't show again.
       expect((await call(topTools, "status", { run: "r2" }))["replies"]).toBeUndefined();
+    },
+    TIMEOUT,
+  );
+});
+
+/**
+ * A chat whose agent `reply` may move its calls of `build` to the background: each turn takes all
+ * of `m`, and `reply` reads `m` as its steer inbox.
+ */
+const BUILDS = `id: builds
+name: builds
+llm_config: {provider: xai, model: grok-4.3}
+input:
+  m: !Inbox(Message)
+nodes:
+  chat:
+    kind: loop
+    input:
+      m: \${input.m}
+      said: !Optional(str) null
+    times: 4
+    nodes:
+      heard: {kind: call, call: take, input: {from: "\${input.m}", take: all}}
+      reply:
+        kind: agent
+        input: {got: "\${heard.output.events}"}
+        prompt: "heard \${got}"
+        tools: [build]
+        steer_inbox: \${input.m}
+        background_tools: true
+        output: !Optional(str)
+    output:
+      said: \${reply.output}
+output: \${chat.output.said}
+`;
+
+describe("background calls", () => {
+  // No test leaves a call running into the next.
+  afterEach(() => disposeBackground());
+
+  test(
+    "a child's background labels may not read as its owner's, its people's or a label above it, nor take a reserved stem",
+    async () => {
+      const children = childRuns({ env: KEYED, llmConfig: XAI, background: { reserved: { shell: ["terminal_run"] } } });
+      const owner = children.owner({ runId: CHAT, group: "flows", label: "yian-chat", people: ["Ada"] });
+      const starting = (by: ChildFlowOwner, label: string) =>
+        flow(BUILDS).then((builds) => by.start(builds, {}, { tools: { build: slowTool({ label }).tool } }));
+      await expect(starting(owner, "Yian-Chat")).rejects.toThrow("tool `build`'s label `Yian-Chat` reads as `yian-chat`, one of the people");
+      await expect(starting(owner, "ada")).rejects.toThrow("tool `build`'s label `ada` reads as `Ada`, one of the people");
+      await expect(starting(owner, "shell")).rejects.toThrow("tool `build`'s label stem `shell` is reserved for terminal_run");
+      // A run its child starts: its owner is the child, and the chat's labels are above it.
+      await owner.start(await flow(ECHO), {});
+      const grandOwner = children.owner({ runId: `${CHAT}-r1`, group: "flows" });
+      await expect(starting(grandOwner, "yian-chat")).rejects.toThrow("reads as `yian-chat`, one of the people");
+      // Before anything is written: no child took an id.
+      expect(children.live().map((child) => child.id)).toEqual(["r1"]);
     },
     TIMEOUT,
   );
