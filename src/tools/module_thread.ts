@@ -330,7 +330,8 @@ export class ToolModuleThread {
     const where = `tool ${reprText(ctx.toolName)} arguments`;
     const moving = background === null ? null : { posted: Promise.withResolvers<number>(), done: Promise.withResolvers<void>() };
     if (moving !== null) this.#backgroundCalls.set(background!, moving);
-    const handle = background === null ? null : { handle: background.handle };
+    // A re-attached call starts moved: its call carries that, before its first await there.
+    const handle = background === null ? null : { handle: background.handle, moved: background.moved.aborted };
     let settled = true;
     try {
       const reply = await this.#request((id) => {

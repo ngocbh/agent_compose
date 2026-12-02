@@ -546,6 +546,18 @@ test.each([
   expect(await call.result).toEqual(read);
 });
 
+test("a call in background mode sent with its moved already aborted, as a re-attach sends it, starts moved", async () => {
+  const thread = started(calling("build", "background: {}, execute: (_args, ctx) => ctx.background.moved.aborted"));
+  // Imported already, so the call runs as soon as it arrives.
+  await thread.list();
+  const moved = new AbortController();
+  moved.abort();
+  const background: BackgroundContext = { handle: H, moved: moved.signal, progress: () => {}, note: async () => ({ sent: false }) };
+  const ctx = new ToolContext({ callId: H, attempt: 2, toolName: "build", runId: "r1", node: "a", context: undefined, signal: new AbortController().signal, background });
+
+  expect(await thread.call("build", await checked(thread, "build", {}), ctx)).toBe(true);
+});
+
 test("a yield request answers ended once the call has returned, and a hook's throw comes back as its error", async () => {
   const quick = await callInThread(calling("build", "background: { onYield: () => ({}) }, execute: () => 'done'"));
   expect(await quick.call.result).toBe("done");

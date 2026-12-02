@@ -88,8 +88,11 @@ export interface ToolModuleCall {
   readonly attempt: number;
   readonly runId: string;
   readonly node: string;
-  /** The call's handle when it runs in background mode, which its context there then gets; else `null`. */
-  readonly background: { readonly handle: string } | null;
+  /**
+   * The call's handle when it runs in background mode, which its context there then gets, and
+   * whether it has moved already; else `null`.
+   */
+  readonly background: { readonly handle: string; readonly moved: boolean } | null;
 }
 
 /**
@@ -607,6 +610,7 @@ export function serveToolModule(port: MessagePort, data: ToolModuleData): void {
     // Made now, so a stop, an interrupt, a steer or a move that arrives before the import ends still reaches the call.
     const controllers = () => ({ stop: new AbortController(), interrupted: new AbortController(), steered: new AbortController(), moved: new AbortController() });
     const open: OpenCall | null = request.kind === "call" ? { ...controllers(), started: Promise.withResolvers() } : null;
+    if (open !== null && request.kind === "call" && request.background?.moved === true) open.moved.abort();
     if (open !== null) calls.set(id, open);
     install(defaults);
     // Started outside every request's store, so no request takes what the import prints.
