@@ -498,7 +498,9 @@ export function readInputsJson(path: string): Record<string, JsonValue> {
   try {
     text = readFlowText(path);
   } catch (error) {
-    if (error instanceof NotUtf8Error) throw new UsageError("Invalid value for --inputs: is not UTF-8 text");
+    if (error instanceof NotUtf8Error) {
+      throw new UsageError(`Invalid value for --inputs: ${reprText(path)} is not UTF-8 text`);
+    }
     throw error;
   }
   let parsed: JsonValue;
