@@ -1,0 +1,33 @@
+# A flow imports two fillings of one flow template, each its own flow; --crash-sweep resumes the
+# run from the recorded chain and the flow template's one record of refs.
+kind: run
+flow: |
+  id: both
+  name: both
+  uses:
+    a: ./ada
+    b: ./bob
+  nodes:
+    x: {kind: call, call: a}
+    y: {kind: call, call: b}
+  output: {a: "${x.output}", b: "${y.output}"}
+files:
+  greet.yaml: |
+    id: greet
+    name: greet
+    nodes:
+      v: !str "Hello {{who}}"
+    output: ${v.output}
+  ada.yaml: |
+    id: ada
+    template: ./greet
+    fill: {who: Ada}
+  bob.yaml: |
+    id: bob
+    template: ./greet
+    fill: {who: Bob}
+run: {num_workers: 0}
+expect:
+  output:
+    status: succeeded
+    output: {a: Hello Ada, b: Hello Bob}

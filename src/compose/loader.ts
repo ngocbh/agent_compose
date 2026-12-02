@@ -822,10 +822,13 @@ export function makeFileResolver(
           ctx.read.set(real, file);
         }
         const own = dirname(real);
-        const text = flowText(file.text);
-        const read = diskIncludes(own, ctx, file);
-        const document = await parseIncluding(text, basename(real), read, ctx.memoryTools.keys());
-        return loadFlowFile(document, null, [own], ctx, own, file);
+        const includes = diskIncludes(own, ctx, file);
+        const layer: Layer = { key: real, label: basename(real), text: flowText(file.text), dir: own, includes, file };
+        // A filling's base is its flow template, whose one record (`base.file`) every filling
+        // of it in the load shares, so it holds the refs of all its copies.
+        const { document, base, chain } = await parseFlowText(layer, diskChain(ctx, own), ctx.memoryTools.keys());
+        const identity = chain === null ? null : chainIdentity(chain);
+        return loadFlowFile(document, null, [base.dir], ctx, base.dir, base.file, identity);
       });
     }
     let message = `flow ${reprText(path)} not found on search path ${writeAsText([...searchPaths])} (looked for ${reprText(name)})`;
