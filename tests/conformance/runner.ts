@@ -593,7 +593,7 @@ function checkStop(stop: Value | undefined): void {
  * `down: true` (sent after the crash, before the resume), `{close}` items, `{withdraw}` items
  * (`withdraw(run, inbox)`; with `sends`, the run's sends to any inbox by place in the log,
  * `withdraw(run, inbox, {events})`, not with `after`) and `{interrupt}` items (`interrupt(run,
- * inbox)`; with `standing: false`, `interrupt(run, inbox, {standing: false})`; with
+ * inbox)`; with `until: now`, `interrupt(run, inbox, {until: "now"})`; with
  * `cancel_background: true`, `interrupt(run, inbox, {cancelBackground: true})`), each optionally
  * with `after`, `{cancel_background}` items (`cancelBackground(run, inbox)`; with `handles`, the
  * run's yields by place in the log), `{complete, output}` or `{complete, error}` items, and
@@ -616,7 +616,7 @@ function checkSends(value: Value | undefined, kind: Kind): void {
     const send = typeof (item as Case | null)?.["inbox"] === "string";
     const completes = typeof (item as Case | null)?.["complete"] === "string";
     const interrupts = typeof (item as Case | null)?.["interrupt"] === "string";
-    const unstanding = (item as Case | null)?.["standing"] === false;
+    const untilNow = (item as Case | null)?.["until"] === "now";
     const withdraws = typeof (item as Case | null)?.["withdraw"] === "string";
     const chosen = (item as Case | null)?.["sends"];
     const cancels = typeof (item as Case | null)?.["cancel_background"] === "string";
@@ -638,8 +638,8 @@ function checkSends(value: Value | undefined, kind: Kind): void {
       (fields === "after,withdraw" && withdraws && isMapping((item as Case)["after"])) ||
       (fields === "interrupt" && interrupts) ||
       (fields === "after,interrupt" && interrupts && isMapping((item as Case)["after"])) ||
-      (fields === "interrupt,standing" && interrupts && unstanding) ||
-      (fields === "after,interrupt,standing" && interrupts && unstanding && isMapping((item as Case)["after"])) ||
+      (fields === "interrupt,until" && interrupts && untilNow) ||
+      (fields === "after,interrupt,until" && interrupts && untilNow && isMapping((item as Case)["after"])) ||
       (fields === "cancel_background,interrupt" && interruptCancels) ||
       (fields === "after,cancel_background,interrupt" && interruptCancels && isMapping((item as Case)["after"])) ||
       (fields === "cancel_background" && cancels) ||
@@ -651,7 +651,7 @@ function checkSends(value: Value | undefined, kind: Kind): void {
       (releases && (!Object.hasOwn(item as Case, "after") || isMapping((item as Case)["after"]))));
     if (!valid) {
       throw new Error(
-        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, standing: false? | cancel_background: true?}, {cancel_background, handles?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
+        "`host.sends` items are {inbox, event, after?|down?}, {close}, {withdraw, after? | sends?}, {interrupt, after?, until: now? | cancel_background: true?}, {cancel_background, handles?}, {complete, output | error}, {release, note?, after?}, {hold_notes: true} or {release_notes: true}, each with an optional `by` mapping; " +
           "`hold: true` marks an item sent while the run waits that isn't followed by an advance",
       );
     }
@@ -1869,7 +1869,7 @@ class Inbox {
   readonly #pending: { label: string; node: string; action: Case }[] = [];
   readonly #onStop: () => void;
   readonly #deliver: (inbox: string, event: Value, by: Author | null) => void;
-  readonly #interrupt: (inbox: string, by: Author | null, standing: boolean, cancelBackground: boolean) => void;
+  readonly #interrupt: (inbox: string, by: Author | null, until: "turn" | "now", cancelBackground: boolean) => void;
   readonly #withdraw: (inbox: string, by: Author | null) => void;
   readonly #hold: (input: string) => void;
   readonly #release: (callId: string, note: string | null, by: Author | null) => void;
@@ -1879,7 +1879,7 @@ class Inbox {
     onStop: () => void = () => {},
     sends: readonly Case[] = [],
     deliver: (inbox: string, event: Value, by: Author | null) => void = () => {},
-    interrupt: (inbox: string, by: Author | null, standing: boolean, cancelBackground: boolean) => void = () => {},
+    interrupt: (inbox: string, by: Author | null, until: "turn" | "now", cancelBackground: boolean) => void = () => {},
     withdraw: (inbox: string, by: Author | null) => void = () => {},
     memory: Case = {},
     hold: (input: string) => void = () => {},
@@ -1904,7 +1904,7 @@ class Inbox {
       const { node, ...point } = item["after"] as Case;
       const by = get(item, "by", null)!;
       const action: Case = Object.hasOwn(item, "interrupt")
-        ? { after: point, interrupt: item["interrupt"]!, standing: item["standing"] ?? true, cancel: item["cancel_background"] === true, by }
+        ? { after: point, interrupt: item["interrupt"]!, until: item["until"] ?? "turn", cancel: item["cancel_background"] === true, by }
         : Object.hasOwn(item, "withdraw")
           ? { after: point, withdraw: item["withdraw"]!, by }
           : Object.hasOwn(item, "release")
@@ -1941,7 +1941,7 @@ class Inbox {
       this.#withdraw(action["withdraw"] as string, by);
       return;
     }
-    this.#interrupt(action["interrupt"] as string, by, action["standing"] as boolean, action["cancel"] as boolean);
+    this.#interrupt(action["interrupt"] as string, by, action["until"] as "turn" | "now", action["cancel"] as boolean);
   }
 
   /** Count a `model_call`, `tool_call`, `gate_call` or `refusal` of `node`; return its number, `null` unarmed. */
@@ -2441,8 +2441,8 @@ function host(case_: Case, log: string, env: Env, flow: ComposedFlow, memories?:
       sent.catch(() => {});
       delivered.push(sent);
     },
-    (name, by, standing, cancelBackground) => {
-      const cut = interrupt(log, name, { env, by, standing, cancelBackground });
+    (name, by, until, cancelBackground) => {
+      const cut = interrupt(log, name, { env, by, until, cancelBackground });
       cut.catch(() => {});
       delivered.push(cut);
     },
@@ -2802,7 +2802,7 @@ const TRACE: ReadonlyMap<string, TraceRow> = new Map<string, TraceRow>([
   ["run_waiting", [null, ["node_ids"]]],
   ["inbox_closed", [null, ["inbox", "by"]]],
   ["inbox_withdrawn", [null, ["inbox", "events", "by", "chosen"]]],
-  ["interrupted", [null, ["inbox", "nodes", "by", "standing", "cancel_background"]]],
+  ["interrupted", [null, ["inbox", "nodes", "by", "cancel_background", "unopened"]]],
   ["background_settled", [null, ["handle", "outcome", "delivered", "result"]]],
   ["background_cancelled", [null, ["inbox", "handles", "by", "why"]]],
   ["run_cancelled", [null, ["by"]]],
@@ -3216,7 +3216,7 @@ async function deliver(log: string, item: Case, env: Env): Promise<void> {
     }
   } else if (Object.hasOwn(item, "interrupt")) {
     const cancelBackground = item["cancel_background"] === true;
-    await interrupt(log, item["interrupt"] as string, { ...options, standing: (item["standing"] ?? true) as boolean, cancelBackground });
+    await interrupt(log, item["interrupt"] as string, { ...options, until: (item["until"] ?? "turn") as "turn" | "now", cancelBackground });
   } else if (Object.hasOwn(item, "cancel_background")) {
     const places = item["handles"] as bigint[] | undefined;
     const handles = places === undefined ? null : places.map((place) => placed(yieldHandles(log), place, "yield"));

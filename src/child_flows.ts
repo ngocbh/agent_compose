@@ -1518,7 +1518,7 @@ export class ChildFlows {
   }
 
   /**
-   * Interrupt child `id`'s inbox `inbox`, as `interrupt` with `standing: false` does: the agents
+   * Interrupt child `id`'s inbox `inbox`, as `interrupt` with `until: "now"` does: the agents
    * reading it as their steer inbox now stop their current step, and their open calls and released
    * calls not yet run are closed; the run goes on (`stop` ends it). With no agent reading it now,
    * nothing is cut, and its next step runs as it would have. First, so the cut agents never read
@@ -1543,8 +1543,8 @@ export class ChildFlows {
         child,
         async (log, delivery) => {
           if (by !== null) taken = await withdraw(log, inbox, delivery);
-          // A Stop left standing would stop a later turn, which may have taken another sender's message.
-          cut = await interrupt(log, inbox, { ...delivery, standing: false });
+          // A Stop left for the turn would stop its next agent, which may answer another sender's message.
+          cut = await interrupt(log, inbox, { ...delivery, until: "now" });
           return taken.length > 0 || cut.seq !== null;
         },
         options,

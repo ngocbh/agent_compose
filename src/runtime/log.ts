@@ -43,12 +43,12 @@ import { formatRecordTime as recordTimeText, RECORD_TIME } from "../typesys/temp
 import { isList, isRecord, jsonPart, requireFields, valueRepr, writeAsText } from "../typesys/values.ts";
 
 /** The only run-record schema that this version writes and reads. */
-export const SCHEMA_VERSION = 41;
+export const SCHEMA_VERSION = 42;
 
 /** Older TS schemas, which this version names instead of reporting as unknown. */
 const RETIRED_SCHEMAS: ReadonlySet<number> = new Set([
   10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
-  35, 36, 37, 38, 39, 40,
+  35, 36, 37, 38, 39, 40, 41,
 ]);
 
 /** A typed value's wire object `{kind, value}`. */
@@ -834,10 +834,9 @@ export class InboxWithdrawnRecord {
 
 /**
  * Interrupt the agents reading an inbox as their steer inbox: each named node's open calls close
- * with reason `interrupted`, and it holds a pending interrupt until it honors it or settles. It
- * also records a Stop, which a reader opening the inbox later honors, unless it is `standing:
- * false`; with no node named, it only records the Stop. With `cancelBackground` it also cancels
- * the inbox's background calls. Frozen.
+ * with reason `interrupted`, and it holds a pending interrupt until it honors it or settles. With
+ * no node named, it records a Stop instead, which the first reader to open the inbox in the same
+ * turn honors. With `cancelBackground` it also cancels the inbox's background calls. Frozen.
  */
 export class InterruptedRecord {
   /** The steer inbox the interrupt arrived on; non-empty. */
@@ -848,42 +847,40 @@ export class InterruptedRecord {
    */
   readonly nodes: readonly string[];
   /**
-   * Who made the Stop, as the host's call said (`validatedBy`); a record the run applies for a
-   * standing Stop copies that Stop's. `null` when it said no one.
+   * Who made the Stop, as the host's call said (`validatedBy`); the record the run applies for a
+   * remembered Stop copies that Stop's. `null` when it said no one.
    */
   readonly by: Author | null;
-  /**
-   * Whether it records a Stop for a reader that opens the inbox later; `false` when it cut only the
-   * agents reading the inbox as it was made, which it then names at least one of.
-   */
-  readonly standing: boolean;
   /**
    * Whether it also cancels the inbox's background calls: those open settle `cancelled`, and those
    * its agents' replies were moving as it landed are cancelled at their yield.
    */
   readonly cancelBackground: boolean;
+  /**
+   * The named nodes, in their order, that were in flight bound to the inbox but hadn't opened it
+   * yet: each takes the interrupt as it opens it, before it can start a call.
+   */
+  readonly unopened: readonly string[];
 
   /**
-   * @throws TypeError when `inbox` isn't a string, `by` isn't an author or null, or `standing` or
+   * @throws TypeError when `inbox` isn't a string, `by` isn't an author or null, or
    *   `cancelBackground` isn't a boolean.
-   * @throws RangeError when `inbox` or a field of `by` is empty, `nodes` isn't an array of unique
-   *   non-empty strings, or it is empty and `standing` is false.
+   * @throws RangeError when `inbox` or a field of `by` is empty, `nodes` or `unopened` isn't an
+   *   array of unique non-empty strings, or `unopened` names a node `nodes` doesn't.
    */
   constructor(
     inbox: string,
     nodes: readonly string[],
-    options: { by?: Author | null; standing?: boolean; cancelBackground?: boolean } = {},
+    options: { by?: Author | null; cancelBackground?: boolean; unopened?: readonly string[] } = {},
   ) {
     this.inbox = requireName(inbox, "inbox");
     this.nodes = validatedIdArray(nodes, "nodes");
     this.by = validatedBy(options.by, "by");
-    const standing = options.standing ?? true;
-    if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
-    if (!standing && this.nodes.length === 0) throw new YianRangeError("nodes must be non-empty when standing is false");
-    this.standing = standing;
     const cancelBackground = options.cancelBackground ?? false;
     if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
     this.cancelBackground = cancelBackground;
+    this.unopened = validatedIdArray(options.unopened ?? [], "unopened");
+    if (!this.unopened.every((nodeId) => this.nodes.includes(nodeId))) throw new YianRangeError("unopened must name only nodes it names");
     Object.freeze(this);
   }
 }
@@ -3599,14 +3596,14 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       inbox: record.inbox,
       nodes: [...record.nodes],
       ...byPayload(record.by),
-      ...(record.standing ? {} : { standing: false }),
       ...(record.cancelBackground ? { cancel_background: true } : {}),
+      ...(record.unopened.length > 0 ? { unopened: [...record.unopened] } : {}),
     }),
     decode: (payload, label) => {
-      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "standing", "cancel_background"]), label);
-      const standing = !Object.hasOwn(payload, "standing") || wireBool(payload["standing"], `${label} standing`);
-      if (Object.hasOwn(payload, "standing") && standing) {
-        throw new YianRangeError(`${label} standing must be false; a Stop that stands leaves it out`);
+      requireFields(payload, presentFields(payload, ["inbox", "nodes"], ["by", "cancel_background", "unopened"]), label);
+      const unopened = Object.hasOwn(payload, "unopened") ? wireTextArray(payload["unopened"], `${label} unopened`) : [];
+      if (Object.hasOwn(payload, "unopened") && unopened.length === 0) {
+        throw new YianRangeError(`${label} unopened must name a node; an interrupt with none leaves it out`);
       }
       const cancels = Object.hasOwn(payload, "cancel_background");
       const cancelBackground = cancels && wireBool(payload["cancel_background"], `${label} cancel_background`);
@@ -3615,8 +3612,8 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       }
       return new InterruptedRecord(requireName(payload["inbox"], `${label} inbox`), wireTextArray(payload["nodes"], `${label} nodes`), {
         by: byFromPayload(payload, label),
-        standing,
         cancelBackground,
+        unopened,
       });
     },
   }),

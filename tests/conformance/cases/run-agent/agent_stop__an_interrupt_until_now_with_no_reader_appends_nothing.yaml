@@ -1,6 +1,6 @@
 # Ada's message is assigned to the take, which hasn't woken, when another sender interrupts with
-# `standing: false`. No agent reads the inbox, so nothing is appended: no Stop is left for the
-# turn that takes Ada's message, which answers it in full. A standing interrupt here would record
+# `until: now`. No agent reads the inbox, so nothing is appended: no Stop is left for the turn
+# that takes Ada's message, which answers it in full. The default interrupt here would record
 # `interrupted {notes, []}` and stop that turn before its model call, using the message up.
 kind: run
 flow: |
@@ -29,7 +29,7 @@ run:
 host:
   sends:
   - {inbox: notes, event: from Ada, by: {kind: user, name: Ada}, hold: true}
-  - {interrupt: notes, standing: false, by: {kind: agent, name: boss}}
+  - {interrupt: notes, until: now, by: {kind: agent, name: boss}}
   models:
     reply:
       agent:

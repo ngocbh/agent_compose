@@ -6,7 +6,7 @@
 # child flow does NOT inherit this flow's env), and takes literals only.
 #
 # Keys yian reads:
-#   max_tool_iterations (AGENT node) — tool-loop turns; the reply at the cap runs none of its
+#   max_tool_iterations (AGENT node) — tool-loop rounds; the reply at the cap runs none of its
 #                                 tool calls and the model answers once more (default 50;
 #                                 -1 = no cap).
 

@@ -266,21 +266,21 @@ test("prepareInterrupt names running readers first, then waiting readers, and cl
   expect(state.waits.lastFrontier).toBe("node_waiting");
 });
 
+// `waitTake` starts a and w, bound to msgs, before t2's take waits: a cut names them, opened or not.
 test.each<[string, (run: Run) => void, readonly string[] | null, string[] | null]>([
-  ["idle at the take: no record", waitTake, [], null],
+  ["at the take, its readers in flight: they are named", waitTake, [], ["a", "w"]],
   [
-    "the take was answered, not woken: an empty record",
+    "the take was answered, not woken: its readers are named",
     (run) => {
       waitTake(run);
       commitPrepared(run.log, run.state, prepareSend(run.state, "msgs", "x"));
     },
     [],
-    [],
+    ["a", "w"],
   ],
   ["no take waits, nothing runs: an empty record", () => {}, [], []],
-  ["a running reader: named", waitTake, ["a"], ["a"]],
-  // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
-  ["offline, crashed nodes in flight and the take waiting: an empty record", waitTake, null, []],
+  ["a running reader: named, then the bound one", waitTake, ["w"], ["w", "a"]],
+  ["offline, crashed nodes in flight and the take waiting: the bound ones are named", waitTake, null, ["a", "w"]],
 ])("prepareInterrupt: %s", (_, setup, running, nodes) => {
   const run = readersFlow();
   setup(run);
@@ -289,37 +289,58 @@ test.each<[string, (run: Run) => void, readonly string[] | null, string[] | null
   else expect([...(prepared!.record as InterruptedRecord).nodes]).toEqual(nodes);
 });
 
+// Until now, a live press names only the readers that opened the inbox, and the waiting ones.
 test.each<[string, (run: Run) => void, readonly string[] | null, string[] | null]>([
-  ["idle at the take: no record", waitTake, [], null],
-  [
-    "the take was answered, not woken: no record",
-    (run) => {
-      waitTake(run);
-      commitPrepared(run.log, run.state, prepareSend(run.state, "msgs", "x"));
-    },
-    [],
-    null,
-  ],
+  ["at the take, its readers not reading yet: no record", waitTake, [], null],
   ["no take waits, nothing runs: no record", () => {}, [], null],
-  ["a running reader: named", waitTake, ["a"], ["a"]],
-  ["offline, crashed nodes in flight and the take waiting: no record", waitTake, null, null],
-])("prepareInterrupt that leaves no Stop: %s", (_, setup, running, nodes) => {
+  ["a running reader: named, not the bound one", waitTake, ["w"], ["w"]],
+  ["offline, crashed nodes in flight and the take waiting: the bound ones are named", waitTake, null, ["a", "w"]],
+])("prepareInterrupt until now: %s", (_, setup, running, nodes) => {
   const run = readersFlow();
   setup(run);
-  const prepared = prepareInterrupt(run.state, "msgs", running, null, false);
+  const prepared = prepareInterrupt(run.state, "msgs", running, null, { until: "now" });
   if (nodes === null) expect(prepared).toBeNull();
-  else expect(prepared!.record).toEqual(new InterruptedRecord("msgs", nodes, { standing: false }));
+  else expect(prepared!.record).toEqual(new InterruptedRecord("msgs", nodes));
 });
 
-test("an interrupt that leaves no Stop names the waiting readers offline and leaves the rest as the default does", () => {
+test("an interrupt until now names the waiting and bound readers offline and leaves the rest as the default does", () => {
   const { log, state } = interruptible();
-  const prepared = prepareInterrupt(state, "msgs", null, ADA, false)!;
-  expect(prepared.record).toEqual(new InterruptedRecord("msgs", ["w"], { by: ADA, standing: false }));
+  const prepared = prepareInterrupt(state, "msgs", null, ADA, { until: "now" })!;
+  expect(prepared.record).toEqual(new InterruptedRecord("msgs", ["w", "a"], { by: ADA }));
   commitPrepared(log, state, prepared);
   expect(state.waits.interrupts.get("w")).toBe(prepared.expectedSequence);
   expect(state.waits.stops.size).toBe(0);
   // Already stopping: every current reader holds an interrupt.
-  expect(prepareInterrupt(state, "msgs", null, ADA, false)).toBeNull();
+  expect(prepareInterrupt(state, "msgs", null, ADA, { until: "now" })).toBeNull();
+  expect(() => prepareInterrupt(state, "msgs", null, ADA, { until: "later" as never })).toThrow('until must be "turn" or "now"');
+});
+
+test("seen fences the interrupt: a pickup recorded after it records nothing; at or after the last pickup it applies", () => {
+  const run = readersFlow();
+  // The host saw the run start, before any reader started.
+  const seen = run.state.nextSequence - 1;
+  waitTake(run);
+  // The take was answered: a pickup, after the seq the host had seen.
+  commitPrepared(run.log, run.state, prepareSend(run.state, "msgs", "x"));
+  expect(run.state.waits.lastPickup).toBe(run.state.nextSequence - 1);
+  expect(prepareInterrupt(run.state, "msgs", [], null, { seen })).toBeNull();
+  expect(prepareInterrupt(run.state, "msgs", [], null, { seen, until: "now" })).toBeNull();
+  const now = prepareInterrupt(run.state, "msgs", [], null, { seen: run.state.waits.lastPickup! })!;
+  expect([...(now.record as InterruptedRecord).nodes]).toEqual(["a", "w"]);
+  expect(() => prepareInterrupt(run.state, "msgs", [], null, { seen: 1.5 })).toThrow("seen must be an integer");
+  expect(() => prepareInterrupt(run.state, "msgs", [], null, { seen: -1 })).toThrow("seen must be 0 or more");
+});
+
+test("after a pickup since seen, the interrupt cuts only the readers started by then; with none left it records nothing", () => {
+  const run = readersFlow();
+  startUpTo(run, "a");
+  const seen = run.state.nextSequence - 1;
+  // w starts after seen, then t2's take waits on msgs: a pickup.
+  waitTake(run);
+  expect(run.state.waits.lastPickup).toBeGreaterThan(seen);
+  expect([...(prepareInterrupt(run.state, "msgs", ["w"], null, { seen })!.record as InterruptedRecord).nodes]).toEqual(["a"]);
+  expect([...(prepareInterrupt(run.state, "msgs", ["a", "w"], null, { seen })!.record as InterruptedRecord).nodes]).toEqual(["a"]);
+  expect(prepareInterrupt(run.state, "msgs", ["a", "w"], null, { seen: seen - 1 })).toBeNull();
 });
 
 test("already stopping: while a Stop stands, a repeated interrupt records nothing, even with a reader just opened", () => {
@@ -331,15 +352,13 @@ test("already stopping: while a Stop stands, a repeated interrupt records nothin
   expect(prepareInterrupt(run.state, "msgs", ["a"])).toBeNull();
 });
 
-test("already stopping: a running reader that has honored an interrupt isn't named again", () => {
+test("already stopping: a running reader that has honored an interrupt isn't named again; one bound since is", () => {
   const run = readersFlow();
   startUpTo(run, "a");
   expect(interruptNow(run, ["a"])).toEqual(["a"]);
   commitStep(run.log, run.state, "a", { kind: "interrupted", by: BigInt(run.state.waits.interrupts.get("a")!) });
-  // t2's take waiting on msgs is a pickup: the Stop ends.
   waitTake(run);
-  expect(run.state.waits.stops.has("msgs")).toBe(false);
-  expect(prepareInterrupt(run.state, "msgs", ["a"])).toBeNull();
+  expect([...(prepareInterrupt(run.state, "msgs", ["a"])!.record as InterruptedRecord).nodes]).toEqual(["w"]);
 });
 
 test("already stopping: a reader holding an interrupt is left out; the others are named", () => {
@@ -362,8 +381,89 @@ test("prepareAppliedStop names the opener and each waiting reader without an int
   expect([...(prepared.record as InterruptedRecord).nodes]).toEqual(["a", "w"]);
   expect(prepareRecord(state, prepared.record).record).toEqual(prepared.record);
   commitPrepared(log, state, prepared);
-  expect(state.waits.stops.get("msgs")!.stopped).toBe(true);
+  expect(state.waits.stops.size).toBe(0);
   expect(state.waits.calls.get(agentCall("w", 1, 0))).toMatchObject({ state: "closed", closedReason: "interrupted" });
+});
+
+test("prepareAppliedStop also names each other reader in flight its wiring binds to the inbox, opened or not, in start order", () => {
+  const run = readersFlow();
+  interruptNow(run, []);
+  // a, w (both bound to msgs) and w2 (bound to other) start; none has opened its inbox.
+  startUpTo(run, "w2");
+  const prepared = prepareAppliedStop(run.state, "msgs", "w");
+  expect([...(prepared.record as InterruptedRecord).nodes]).toEqual(["w", "a"]);
+  // Replayed, an applied record may name only in-flight readers bound to its inbox.
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["w", "w2"]))).toThrow(
+    "Interrupted node 'w2' isn't bound to read steer inbox 'msgs'",
+  );
+  commitPrepared(run.log, run.state, prepared);
+  expect([...run.state.waits.interrupts.keys()]).toEqual(["w", "a"]);
+});
+
+test("a live press lists the bound readers that haven't opened the inbox as unopened; an offline one names its crashed readers plainly", () => {
+  const run = readersFlow();
+  waitTake(run);
+  const live = prepareInterrupt(run.state, "msgs", ["w"])!.record as InterruptedRecord;
+  expect([[...live.nodes], [...live.unopened]]).toEqual([["w", "a"], ["a"]]);
+  expect((prepareInterrupt(run.state, "msgs")!.record as InterruptedRecord).unopened).toEqual([]);
+  // Replayed: an unopened node is in flight; a waiting one can't be.
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["t2"], { unopened: ["t2"] }))).toThrow();
+  commitPrepared(run.log, run.state, prepareRecord(run.state, live));
+  // It takes the interrupt as it opens the inbox, as one does a Stop: its evaluation began with it.
+  expect(run.state.waits._appliedStops.get("a")).toBe(run.state.nextSequence - 1);
+  expect(run.state.waits._appliedStops.has("w")).toBe(false);
+});
+
+test("an unopened node must be in flight, and a record the run applies for a Stop lists none", () => {
+  const run = readersFlow();
+  startUpTo(run, "w2");
+  commitPrepared(run.log, run.state, prepareRunResumed(run.state, { numWorkers: 0 }));
+  expect(() => prepareRecord(run.state, new InterruptedRecord("msgs", ["a"], { unopened: ["a"] }))).toThrow(
+    "Interrupted lists node 'a' as unopened, but it isn't in flight",
+  );
+  const fresh = readersFlow();
+  interruptNow(fresh, []);
+  startUpTo(fresh, "w2");
+  expect(() => prepareRecord(fresh.state, new InterruptedRecord("msgs", ["a", "w"], { unopened: ["w"] }))).toThrow(
+    "Interrupted while a Stop stands on 'msgs' lists no unopened node",
+  );
+});
+
+test("a record names only nodes bound to its inbox, a retried one only as a cut would, and under a Stop exactly the cut's", () => {
+  const run = readersFlow();
+  startUpTo(run, "w2");
+  // A resume queues a, w (bound to msgs) and w2 (bound to other) to run again.
+  commitPrepared(run.log, run.state, prepareRunResumed(run.state, { numWorkers: 0 }));
+  expect([...(prepareInterrupt(run.state, "msgs")!.record as InterruptedRecord).nodes]).toEqual(["a", "w"]);
+  expect(prepareRecord(run.state, new InterruptedRecord("msgs", ["a"])).record).toBeDefined();
+  expect(() => prepareRecord(run.state, new InterruptedRecord("other", ["a"]))).toThrow("Interrupted node 'a' isn't bound to read steer inbox 'other'");
+  commitPrepared(run.log, run.state, prepareInterrupt(run.state, "other")!);
+  // w2 now holds an interrupt, so no cut of other would name it.
+  expect(() => prepareRecord(run.state, new InterruptedRecord("other", ["w2"]))).toThrow("already holds a pending interrupt");
+  // A Stop on msgs: the run's record names exactly the cut's readers, in any order.
+  const fresh = readersFlow();
+  interruptNow(fresh, []);
+  startUpTo(fresh, "w2");
+  expect(prepareRecord(fresh.state, new InterruptedRecord("msgs", ["w", "a"])).record).toBeDefined();
+  expect(() => prepareRecord(fresh.state, new InterruptedRecord("msgs", ["a"]))).toThrow(
+    "Interrupted while a Stop stands on 'msgs' must name exactly its readers 'a', 'w'",
+  );
+});
+
+test("a fenced cut leaves a waiting reader that started after seen, which a replay accepts", () => {
+  const run = readersFlow();
+  const { log, state } = run;
+  startUpTo(run, "a");
+  const seen = state.nextSequence - 1;
+  // w starts after seen and waits reading msgs; then t2's take on msgs waits: a pickup.
+  startUpTo(run, "w");
+  commitStep(log, state, "w", replyStep(["c1", "ask_user"]));
+  commitStep(log, state, "w", pendingStep("w", 1, 0, "c1"));
+  commitPrepared(log, state, prepareNodeWaiting(state, "w", { callIds: [agentCall("w", 1, 0)], steerInbox: "msgs" }));
+  waitTake(run);
+  const prepared = prepareInterrupt(state, "msgs", ["a"], null, { seen })!;
+  expect([...(prepared.record as InterruptedRecord).nodes]).toEqual(["a"]);
+  expect(prepareRecord(state, prepared.record).record).toEqual(prepared.record);
 });
 
 test("an applied Stop carries the standing Stop's by; a replayed one carrying another is refused", () => {
@@ -377,8 +477,9 @@ test("an applied Stop carries the standing Stop's by; a replayed one carrying an
   expect(() => prepareRecord(state, new InterruptedRecord("msgs", ["a"]))).toThrow(
     "Interrupted while a Stop stands on 'msgs' must carry that Stop's by",
   );
+  expect(state.waits.stops.get("msgs")).toEqual({ seq: host.expectedSequence, by: ADA });
   commitPrepared(log, state, prepared);
-  expect(state.waits.stops.get("msgs")).toEqual({ seq: host.expectedSequence, stopped: true, by: ADA });
+  expect([state.waits.stops.size, state.waits._appliedStops.get("a")]).toEqual([0, host.expectedSequence]);
 });
 
 test("prepareAppliedStop refusals: unknown inbox, not started, ended", () => {
@@ -408,7 +509,7 @@ test("a node with a pending interrupt is left out; all left out is null (already
 test("an interrupt on a closed inbox is accepted", () => {
   const { log, state } = interruptible();
   commitPrepared(log, state, prepareInboxClosed(state, "msgs")!);
-  expect([...(prepareInterrupt(state, "msgs", [])!.record as InterruptedRecord).nodes]).toEqual(["w"]);
+  expect([...(prepareInterrupt(state, "msgs", [])!.record as InterruptedRecord).nodes]).toEqual(["w", "a"]);
 });
 
 test("prepareInterrupt refusals: unknown inbox, ended run", () => {
@@ -429,7 +530,7 @@ test.each([
   ["a node not in flight or waiting", ["ghost"], /does not exist/],
   ["a running node that reads no steer inbox", ["t", "w"], /reads no steer inbox/],
   ["a waiting node reading another inbox", ["w2", "w"], /waits without reading steer inbox/],
-  ["a waiting reader left out", ["a"], /must name waiting node 'w'/],
+  ["no one while a reader waits", [], /must name waiting node 'w'/],
 ])("replay refuses an interrupted record naming %s", (_, nodes, message) => {
   const { state } = interruptible();
   expect(() => prepareRecord(state, new InterruptedRecord("msgs", nodes))).toThrow(message);
@@ -536,33 +637,26 @@ test("the interrupt delivery op prepares the interrupt; a missing running is non
   const { state } = interruptible();
   const viaOp = prepareDelivery(state, { kind: "interrupt", inbox: "msgs", running: ["a"] }) as PreparedTransition;
   expect([...(viaOp.record as InterruptedRecord).nodes]).toEqual(["a", "w"]);
-  // Without `running` the delivery is offline: `a` in flight counts as an open reader for the idle
-  // rule, and only the waiting reader is named.
+  // Without `running` the delivery is offline: the waiting reader, then `a`, bound to msgs.
   const offline = prepareDelivery(state, { kind: "interrupt", inbox: "msgs" }) as PreparedTransition;
-  expect([...(offline.record as InterruptedRecord).nodes]).toEqual(["w"]);
+  expect([...(offline.record as InterruptedRecord).nodes]).toEqual(["w", "a"]);
   expect(() => prepareDelivery(state, { kind: "nope" } as never)).toThrow(/send, withdraw, complete, release, close, interrupt, cancel, background_settled or background_cancel/);
 });
 
 // --- The remembered Stop's window ------------------------------------------------------------- //
 
 describe("stops", () => {
-  test("an interrupted record remembers the Stop; stopped says whether it named an agent", () => {
-    expect([...fold(...START, stop("msgs")).stops]).toEqual([["msgs", { seq: 2, stopped: false, by: null }]]);
-    expect(fold(...START, new NodeStartedRecord("reply"), stop("msgs", ["reply"])).stops.get("msgs")).toEqual({ seq: 3, stopped: true, by: null });
-    // A replayed empty record after a stopping one doesn't reset stopped (so it can't outlive the next wait).
-    expect(fold(...START, new NodeStartedRecord("reply"), stop("msgs", ["reply"]), stop("msgs")).stops.get("msgs")).toEqual({
-      seq: 3,
-      stopped: true,
-      by: null,
-    });
+  test("an interrupted record naming no one remembers the Stop; one naming an agent leaves none", () => {
+    expect([...fold(...START, stop("msgs")).stops]).toEqual([["msgs", { seq: 2, by: null }]]);
+    expect(fold(...START, new NodeStartedRecord("reply"), stop("msgs", ["reply"])).stops.size).toBe(0);
   });
 
-  test("the record the run applies for a Stop keeps its seq, which the in-flight reader it names holds until it honors or settles", () => {
+  test("the record the run applies for a Stop uses it up and keeps its seq, which the in-flight reader it names holds until it honors or settles", () => {
     // 2 the host's Stop, 3 reply starts, 4 w waits reading msgs, 5 the applied record naming both.
     const records = [...START, stop("msgs"), new NodeStartedRecord("reply"), new NodeWaitingRecord("w", ["r/w"], { steerInbox: "msgs" })];
     const w = fold(...records, stop("msgs", ["reply", "w"]));
-    expect([w.stops.get("msgs"), [...w._appliedStops], [...w.interrupts]]).toEqual([
-      { seq: 2, stopped: true, by: null },
+    expect([w.stops.size, [...w._appliedStops], [...w.interrupts]]).toEqual([
+      0,
       [["reply", 2]],
       [["reply", 5], ["w", 5]],
     ]);
@@ -573,7 +667,7 @@ describe("stops", () => {
     expect(fold(...START, new NodeStartedRecord("reply"), stop("msgs", ["reply"]))._appliedStops.size).toBe(0);
   });
 
-  test("a run_waiting keeps a Stop that stopped no one and clears one that did", () => {
+  test("a Stop that stopped no one stands through run_waiting, a host stop and a resume", () => {
     const w = fold(
       ...START,
       stop("msgs"),
@@ -583,15 +677,11 @@ describe("stops", () => {
       new RunWaitingRecord(["approve"]),
     );
     expect(w.stops.has("msgs")).toBe(true);
-    applyWaitsRecord(w, { seq: 7, record: new NodeStartedRecord("reply") });
-    applyWaitsRecord(w, { seq: 8, record: stop("msgs", ["reply"]) }); // the applied record
-    applyWaitsRecord(w, { seq: 9, record: new RunWaitingRecord(["approve"]) });
-    expect(w.stops.has("msgs")).toBe(false);
   });
 
-  test("a Stop on one inbox isn't closed by a pickup from another", () => {
-    const w = fold(...START, stop("msgs"), takeWait("heard", "one", "other"));
-    expect(w.stops.has("msgs")).toBe(true);
+  test("a pickup from any inbox ends every Stop", () => {
+    const w = fold(...START, stop("msgs"), stop("other"), takeWait("heard", "one", "other"));
+    expect([w.stops.size, w.lastPickup]).toEqual([0, 4]);
   });
 
   test.each<[string, RunRecord[], RunRecord[]]>([
@@ -607,9 +697,10 @@ describe("stops", () => {
       [takeWait("heard", "one"), send("msgs", "x"), new InboxClosedRecord("msgs")],
       [new InboxWithdrawnRecord("msgs", [3])],
     ],
-  ])("a pickup closes the window: %s", (_, before, after) => {
-    const w = fold(...START, ...before, stop("msgs"), ...after);
-    expect(w.stops.has("msgs")).toBe(false);
+  ])("a pickup closes the window, and is the last pickup: %s", (_, before, after) => {
+    const records = [...START, ...before, stop("msgs"), ...after];
+    const w = fold(...records);
+    expect([w.stops.has("msgs"), w.lastPickup]).toEqual([false, records.length - 1]);
   });
 
   test.each<[string, RunRecord[], RunRecord[]]>([
@@ -626,7 +717,7 @@ describe("stops", () => {
     ],
     ["a node_woken that times nothing out", [takeWait("heard", "one"), send("msgs", "x")], [new NodeWokenRecord("heard")]],
     ["a node_step", [new NodeStartedRecord("reply")], [modelCall("reply", 1)]],
-    ["a run_waiting before it stopped anyone", [], [new RunWaitingRecord(["approve"])]],
+    ["a run_waiting", [], [new RunWaitingRecord(["approve"])]],
   ])("not a closer: %s", (_, before, after) => {
     const w = fold(...START, ...before, stop("msgs"), ...after);
     expect(w.stops.has("msgs")).toBe(true);
@@ -648,25 +739,20 @@ describe("stops", () => {
     expect(w.stops.has("msgs")).toBe(true);
   });
 
-  test("a record that leaves no Stop sets none, and keeps the one that stands", () => {
-    const cut = new InterruptedRecord("msgs", ["reply"], { standing: false });
-    const w = fold(...START, new NodeStartedRecord("reply"), cut);
-    expect([w.stops.size, w.interrupts.get("reply")]).toEqual([0, 3]);
-    const kept = fold(...START, stop("msgs"), new NodeStartedRecord("reply"), cut);
-    expect([kept.stops.get("msgs"), kept._appliedStops.size]).toEqual([{ seq: 2, stopped: false, by: null }, 0]);
-  });
-
   test("an interrupted record's by is the Stop's", () => {
     const w = fold(...START, new InterruptedRecord("msgs", [], { by: ADA }));
-    expect(w.stops.get("msgs")).toEqual({ seq: 2, stopped: false, by: ADA });
+    expect(w.stops.get("msgs")).toEqual({ seq: 2, by: ADA });
   });
 
-  test("toJSON/fromJSON keeps stops and their by; a bad stop entry is refused", () => {
-    const w = fold(...START, stop("msgs"), new InterruptedRecord("other", [], { by: ADA }));
-    expect([...WaitsState.fromJSON(JSON.parse(JSON.stringify(w.toJSON()))).stops]).toEqual([...w.stops]);
-    for (const entry of [{ seq: 1, stopped: true }, { seq: "1", stopped: true, by: null }, { seq: 1, stopped: true, by: { kind: "app", name: "x" } }]) {
+  test("toJSON/fromJSON keeps stops, their by and the last pickup; a bad entry is refused", () => {
+    const w = fold(...START, takeWait("heard", "one", "other"), stop("msgs"), new InterruptedRecord("other", [], { by: ADA }));
+    const back = WaitsState.fromJSON(JSON.parse(JSON.stringify(w.toJSON())));
+    expect([[...back.stops], back.lastPickup]).toEqual([[...w.stops], 2]);
+    expect(WaitsState.fromJSON(JSON.parse(JSON.stringify(new WaitsState().toJSON()))).lastPickup).toBeNull();
+    for (const entry of [{ seq: 1 }, { seq: "1", by: null }, { seq: 1, by: { kind: "app", name: "x" } }]) {
       expect(() => WaitsState.fromJSON({ ...w.toJSON(), stops: [["msgs", entry]] } as never)).toThrow(/stops 'msgs' must be a stop/);
     }
+    expect(() => WaitsState.fromJSON({ ...w.toJSON(), lastPickup: "2" } as never)).toThrow(/lastPickup must be an integer or null/);
   });
 });
 
@@ -696,5 +782,5 @@ test("a Stop between a take's wake and its commit stands through the commit", ()
     new NodeSucceededRecord("heard", 6),
     new NodeStartedRecord("reply"),
   );
-  expect(w.stops.get("msgs")).toEqual({ seq: 5, stopped: false, by: null });
+  expect(w.stops.get("msgs")).toEqual({ seq: 5, by: null });
 });

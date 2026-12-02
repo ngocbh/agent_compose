@@ -1,8 +1,7 @@
 # The body's output template folds each LOOP iteration. Both LOOP occurrences read inbox `notes`;
 # an interrupt delivered once `loop#0/reply`'s model call finishes names only that running
-# occurrence: it skips its ping call and ends null (folded as "-"). The Stop is remembered: no
-# take or wait comes between the occurrences, so `loop#1/reply` opens while it stands, gets its
-# own `interrupted` record and ends null before its model call: "s|-|-".
+# occurrence: it skips its ping call and ends null (folded as "-"). The cut uses the Stop up, so
+# `loop#1/reply`, in the same turn, answers in full: "s|-|went on".
 kind: run
 flow: |
   id: t
@@ -65,10 +64,18 @@ host:
             id: p-1
             name: ping
             arguments: {}
+    loop#1/reply:
+      agent:
+      - reply:
+          format: yian.message.v1
+          role: assistant
+          parts:
+          - type: text
+            text: went on
 expect:
   output:
     status: succeeded
-    output: s|-|-
+    output: s|-|went on
   trace:
   - - run_started
     - null
@@ -175,44 +182,54 @@ expect:
     - loop#1/__start__
     - commit: 25
   - [node_started, loop#1/reply]
-  - - interrupted
-    - null
-    - inbox: notes
-      nodes: [loop#1/reply]
   - - node_step
     - loop#1/reply
     - n: 1
-      step: {by: 30, kind: interrupted}
+      step:
+        finish: null
+        kind: model_call
+        model: gpt-5.5
+        output:
+          format: yian.message.v1
+          parts:
+          - {text: went on, type: text}
+          role: assistant
+        purpose: chat
+        request_sha256: a7a4456f043640b762fba1491cdc9a485731033383ff459c53def2272ec63b93
+        response_id: null
+        usage: null
   - - pool_commit
     - loop#1/reply
+    - value: went on
   - - pool_commit
     - loop#1/reply
-    - {key: loop#1/reply.new_messages, steps: [31]}
+    - key: loop#1/reply.new_messages
+      steps: [30]
   - - node_succeeded
     - loop#1/reply
-    - {commit: 32, messages: 33}
+    - {commit: 31, messages: 32}
   - [node_started, loop#1/__end__]
   - - pool_commit
     - loop#1/__end__
-    - from: {loop#1/__start__: 25, loop#1/reply: 32}
+    - from: {loop#1/__start__: 25, loop#1/reply: 31}
   - - node_succeeded
     - loop#1/__end__
-    - {commit: 36}
+    - {commit: 35}
   - [node_started, loop~2]
   - - pool_commit
     - loop~2
     - key: loop
-      from: {loop#1/__end__: 36}
+      from: {loop#1/__end__: 35}
   - - node_succeeded
     - loop~2
-    - {commit: 39}
+    - {commit: 38}
   - [node_started, __end__]
   - - pool_commit
     - __end__
-    - value: s|-|-
+    - value: s|-|went on
   - - node_succeeded
     - __end__
-    - {commit: 42}
+    - {commit: 41}
   events:
   - [RunStarted]
   - - NodeStarted
@@ -303,19 +320,26 @@ expect:
       interrupted: false
   - - NodeStarted
     - node_id: loop#1/reply
-  - - Interrupted
-    - inbox: notes
-      nodes: [loop#1/reply]
-      scopes: []
-  - - NodeSucceeded
+  - - ModelCallStarted
     - node_id: loop#1/reply
-      interrupted: true
+      n: 1
+      purpose: chat
+      provider: openai
+      model: gpt-5.5
+  - - ModelCallFinished
+    - node_id: loop#1/reply
+      n: 1
+      purpose: chat
+      provider: openai
+      model: gpt-5.5
+  - - NodeSucceeded
+    - {node_id: loop#1/reply, output: went on, interrupted: false}
   - - NodeStarted
     - node_id: loop#1/__end__
   - - NodeSucceeded
     - node_id: loop#1/__end__
       output:
-        transcript: s|-|-
+        transcript: s|-|went on
       interrupted: false
   - - NodeStarted
     - node_id: loop~2
@@ -323,16 +347,16 @@ expect:
     - commit_as: loop
       node_id: loop~2
       output:
-        transcript: s|-|-
+        transcript: s|-|went on
       interrupted: false
   - - NodeStarted
     - node_id: __end__
   - - NodeSucceeded
     - node_id: __end__
-      output: s|-|-
+      output: s|-|went on
       interrupted: false
   - - RunSucceeded
-    - output: s|-|-
+    - output: s|-|went on
   stream:
   - chunk: partial
     final: false
@@ -346,3 +370,5 @@ expect:
     node_id: loop#0/reply
     n: 1
     index: 1
+  - {node_id: loop#1/reply, key: text, chunk: went on, final: false, n: 1, index: 0}
+  - {node_id: loop#1/reply, key: text, chunk: '', final: true, n: 1, index: 1}

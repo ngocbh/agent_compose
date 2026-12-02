@@ -755,8 +755,8 @@ export interface NodeBackground {
   readonly labels: BackgroundLabels;
   /** Whether the run's top-level inbox `inbox` can hold a call's notes, `Message`s; else its calls stay in the foreground. */
   holdsMessages(inbox: string): boolean;
-  /** Whether an interrupt recorded after the record at `seq` cancelled the background calls of `inbox`. */
-  cancelledSince(inbox: string, seq: number): boolean;
+  /** Whether an interrupt recorded after the record at `seq` cancelled the background calls `node` moves on `inbox`. */
+  cancelledSince(inbox: string, node: string, seq: number): boolean;
   /**
    * Claim a label for a call of `tool` (the name the model sees) about to move: `label`, its hook's
    * or else `stem`, the tool's own (numbered when it ends in no number), unless the run's labels or
@@ -1606,6 +1606,15 @@ export abstract class Node {
     options: { bind?: ReservedBinder | null } = {},
   ): Record<string, unknown> {
     return {};
+  }
+
+  /**
+   * Return the inbox this node opens as its steer inbox, as `nodeWiring` binds it in `pool`, whether
+   * or not it has opened it; `null` when it reads none, or the binding doesn't resolve to an inbox.
+   * The base reads none.
+   */
+  boundSteerInbox(nodeWiring: ReadonlyMap<string, unknown>, pool: VariablePool): string | null {
+    return null;
   }
 
   /**

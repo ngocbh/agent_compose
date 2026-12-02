@@ -215,6 +215,7 @@ import {
   commitPrepared,
   DeliveryRefused,
   inboxHoldsMessages,
+  pickedUpSince,
   PreparedTransition,
   prepareBackgroundCancelled,
   prepareRunResumed,
@@ -656,7 +657,7 @@ function segmentBackground(
       if (!holds) owner.warnOnce(`inbox ${inbox}`, `calls on steer inbox ${reprText(inbox)} run to their end: ${why}`);
       return holds;
     },
-    cancelledSince: (inbox, seq) => cancelledSince(state.background, inbox, seq),
+    cancelledSince: (inbox, node, seq) => cancelledSince(state.background, inbox, node, seq),
     claimLabel: (label, tool, stem, failed) => owner.claimLabel(label, state.background, tool, stem, labels, failed),
     adopt: (call) => owner.adopt(call),
     note: (handle, text, quiet) => owner.note(handle, text, quiet),
@@ -2911,16 +2912,28 @@ export interface InterruptResult {
   readonly released: readonly string[];
   /** With `cancelBackground`, the handles of the background calls it cancelled, sorted; absent otherwise. */
   readonly cancelled?: readonly string[];
+  /**
+   * With `seen`, whether a take recorded after it found the turn over, with none of its agents
+   * left, so nothing was cut; absent otherwise.
+   */
+  readonly turnOver?: boolean;
 }
 
-/** The options of `interrupt`: `DeliveryOptions`, and whether its Stop stands. */
+/** The options of `interrupt`: `DeliveryOptions`, how long it lasts, and the seq the host had seen. */
 export interface InterruptOptions extends DeliveryOptions {
   /**
-   * Whether the Stop stands for an agent that opens the inbox soon (the default, `true`). With
-   * `false` only the agents reading it now are cut: the record leaves no Stop, and with none to cut
-   * nothing is appended, so a later turn, and a message another sender queued for it, go on.
+   * How long it lasts. `"turn"` (the default) also stops the first agent to open the inbox before
+   * the next take, when none reads it now. `"now"` cuts only the agents reading it now, and with
+   * none nothing is appended, so a later turn, and a message another sender queued for it, go on.
    */
-  standing?: boolean;
+  until?: "turn" | "now";
+  /**
+   * The seq of the last record the host had seen, such as the one its view showed when the person
+   * pressed Stop. When a take was recorded after it, the turn the host meant is over: only its
+   * agents still reading the inbox (started by `seen`) are cut, and with none nothing is. Absent,
+   * the interrupt stops the turn current when it lands.
+   */
+  seen?: number;
   /**
    * Whether it also cancels the agents' background calls on the inbox (default `false`): those open
    * settle `cancelled` in the same record, and those a reply of theirs was moving are cancelled at
@@ -2931,27 +2944,35 @@ export interface InterruptOptions extends DeliveryOptions {
 
 /**
  * Stop the turn on the top-level inbox `inbox`: interrupt the agents reading it as their steer
- * inbox, and remember the Stop for one that opens it soon. Each named agent's current reply is cut
- * and its result is null, which its declared output decides (`Optional(...)` succeeds with null;
- * anything else, no `output:` included, fails `agent.interrupted`). The interrupt closes their open
- * calls, and a waiting agent's released calls (`CallClosed {reason: "interrupted"}`), so a later
- * `complete` of one is refused. A live engine cuts a running reply at once; a waiting agent honors
- * it when the run next moves. Queued steers stay in the inbox: `withdraw` takes them back.
+ * inbox, or, with none, remember the Stop for the first one to open it in the same turn (a turn
+ * is the work between two takes). Each named agent's current reply is cut and its result is null,
+ * which its declared output decides (`Optional(...)` succeeds with null; anything else, no
+ * `output:` included, fails `agent.interrupted`). The interrupt closes their open calls, and a
+ * waiting agent's released calls (`CallClosed {reason: "interrupted"}`), so a later `complete` of
+ * one is refused. A live engine cuts a running reply at once; a waiting agent honors it when the
+ * run next moves. Queued steers stay in the inbox: `withdraw` takes them back.
  *
- * It appends nothing (`seq: null`) when the run waits for the next message on `inbox` (a take of
- * it waits with nothing unread and no reader is open), or when it is already stopping (a Stop on
- * `inbox` stands, or every current reader already holds or has honored an interrupt). Otherwise
- * it records `interrupted {inbox, nodes}`, and `nodes` may be empty. The Stop is remembered until
- * the next pickup from `inbox` (a take of it waits, a waiting take is answered or times out, an
- * inline take commits, a withdraw reopens a take), the first `run_waiting` after it stopped an
- * agent, or run end: a reader that opens `inbox` meanwhile is stopped before its first model
- * call, and only its own `interrupted` record (carrying the Stop's `options.by`) and `CallClosed`
- * events report it. With `options.standing` false no Stop is remembered: only the agents reading
- * `inbox` now are cut, and nothing is appended when none is. Delivered as `send` is; offline only
- * waiting agents are named, and under a standing Stop a crashed run's agents stop when they reopen.
- * With `options.cancelBackground` it also cancels the inbox's background calls, in the same record
- * (`cancel_background`). When it would append nothing, a `background_cancelled` cancels them
- * instead, if one is open or an agent reading the inbox is still running; else nothing is appended.
+ * It names every agent reading `inbox` then: those that opened it, the waiting ones, and the others
+ * in flight, or queued again by a resume, whose wiring binds it as their steer inbox, opened yet
+ * or not (the record lists those live as `unopened`; with `until: "now"` only a crash's count),
+ * each stopping as it opens it. With `options.seen`, a take recorded after it means the turn
+ * the host meant is over: only that turn's agents (started by `seen`) are cut, as with `until:
+ * "now"`, and with none nothing is appended (`turnOver`). It also appends nothing when the run
+ * waits for the next message on `inbox` (a take of it waits with nothing unread and no reader is
+ * there), or when it is already stopping (a Stop on `inbox` stands, or every current reader
+ * already holds or has honored an interrupt). Otherwise it records `interrupted {inbox, nodes}`,
+ * and `nodes` is empty only when no agent reads `inbox`: then the Stop is remembered until a
+ * reader opens `inbox`, the next pickup from any inbox (a take waits, a waiting take is answered
+ * or times out, an inline take commits, a withdraw reopens a take), or run end. The first reader
+ * to open `inbox` meanwhile is stopped before its first model call, with every other agent then
+ * bound to it, which uses the Stop up; only the run's own `interrupted` record (carrying the
+ * Stop's `options.by`) and `CallClosed` events report it. With `options.until` `"now"` no Stop is
+ * remembered: only the agents reading `inbox` now are cut, and nothing is appended when none is.
+ * Delivered as `send` is; offline, a crashed run's agents stop when they run again. With `options.cancelBackground` it also cancels the inbox's background
+ * calls, in the same record (`cancel_background`). When it would append nothing, a
+ * `background_cancelled` cancels them instead, if one is open or an agent reading the inbox is
+ * still running; else nothing is appended. When `seen` finds the turn over and cuts no one, it
+ * cancels only the open ones (`why: "host"`).
  *
  * @param log The run's JSONL log.
  * @param inbox The name of one of the flow's `Inbox(T)` inputs.
@@ -2959,23 +2980,25 @@ export interface InterruptOptions extends DeliveryOptions {
  * @returns The record's seq, the agents it named, and the open host calls and released calls it
  *   closed.
  * @throws TypeError when `inbox` isn't a string, `options.by` isn't an author or `null`,
- *   `options.standing` or `options.cancelBackground` isn't a boolean, or `options.flow` isn't a
- *   `ComposedFlow` or `null`.
- * @throws RangeError when a field of `options.by` is empty.
+ *   `options.cancelBackground` isn't a boolean, `options.seen` isn't an integer, or `options.flow`
+ *   isn't a `ComposedFlow` or `null`.
+ * @throws RangeError when a field of `options.by` is empty, `options.until` is neither `"turn"`
+ *   nor `"now"`, or `options.seen` is negative.
  * @throws DeliveryRefused (nothing appended) with reason `ended` once the run has a terminal
  *   result, `not_started`, or `unknown_inbox`.
  * @throws RunBusyError, RangeError, LoadError, DefaultsMismatchError and `ENOENT`, as `send`.
  */
 export async function interrupt(log: string, inbox: string, options: InterruptOptions = {}): Promise<InterruptResult> {
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
-  const { standing = true, cancelBackground = false } = options;
-  if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  const { until = "turn", seen = null, cancelBackground = false } = options;
   if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   let open: readonly PendingCall[] = [];
   let released: string[] = [];
   let inBackground: string[] = [];
-  const op: DeliveryOp = { kind: "interrupt", inbox, standing, cancelBackground };
+  let over = false;
+  const op: DeliveryOp = { kind: "interrupt", inbox, until, seen, cancelBackground };
   const { seq, events, record } = await deliverTo(log, op, options, (state) => {
+    over = pickedUpSince(state, seen);
     open = openHostCalls(state.waits, (call) => stateArguments(state, call));
     released = [...state.waits.calls.values()].filter((call) => call.state === "released").map((call) => call.callId);
     inBackground = openOnInbox(state.background, inbox).map((call) => call.handle);
@@ -2983,7 +3006,8 @@ export async function interrupt(log: string, inbox: string, options: InterruptOp
   const closed = new Set(events.flatMap((event) => (event instanceof CallClosed ? [event.callId] : [])));
   const nodes = record instanceof InterruptedRecord ? [...record.nodes] : [];
   const calls = open.filter((call) => closed.has(call.callId));
-  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)) };
+  const turnOver = over && !(record instanceof InterruptedRecord);
+  const result = { seq, nodes, calls, released: released.filter((id) => closed.has(id)), ...(seen === null ? {} : { turnOver }) };
   if (!cancelBackground) return result;
   if (record instanceof BackgroundCancelledRecord) return { ...result, cancelled: [...record.handles] };
   return { ...result, cancelled: record === null ? [] : inBackground.sort(compareCodeUnits) };

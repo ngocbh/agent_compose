@@ -1,8 +1,6 @@
-# `chat` waits on its pending `hold` call, reading `notes`, when the host interrupts with
-# `standing: false`: the record names `chat`, closes `hold` and says `standing: false`. `chat`
-# honors it and succeeds null. `then` opens the same inbox right after, with no wait between, and
-# answers in full: no Stop stands. A standing interrupt's Stop would stand until the run waits, and
-# stop `then` before its model call too.
+# `chat` waits on its pending `hold` call, reading `notes`, when the host interrupts: the record
+# names `chat` and closes `hold`. `chat` honors it and succeeds null. `then` opens the same inbox
+# right after, in the same turn, and answers in full: the cut used the Stop up.
 kind: run
 flow: |
   id: steer
@@ -31,7 +29,7 @@ run:
   num_workers: 0
 host:
   sends:
-  - {interrupt: notes, standing: false}
+  - {interrupt: notes}
   tools:
     hold:
       description: Wait for an answer.
@@ -125,7 +123,6 @@ expect:
     - null
     - inbox: notes
       nodes: [chat]
-      standing: false
   - [node_woken, chat]
   - - node_step
     - chat

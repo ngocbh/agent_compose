@@ -252,12 +252,12 @@ A run log is a JSON Lines file: one record per line, appended and never rewritte
 compact JSON with its keys sorted:
 
 ```json
-{"at":"2026-10-27T08:47:40.404Z","kind":"node_started","payload":{"node_id":"greet"},"run_id":"31fc75ac4c0640de867d47f59f928ea3","schema":41,"seq":8}
+{"at":"2026-10-27T08:47:40.404Z","kind":"node_started","payload":{"node_id":"greet"},"run_id":"31fc75ac4c0640de867d47f59f928ea3","schema":42,"seq":8}
 ```
 
 | Key | What it holds |
 |---|---|
-| `schema` | The record format, `41`. yian reads only this one. A log of schema 10 to 40 reads as `run log schema N predates schema 41 and is not supported`, any other as `unsupported run-record schema: N` |
+| `schema` | The record format, `42`. yian reads only this one. A log of schema 10 to 41 reads as `run log schema N predates schema 42 and is not supported`, any other as `unsupported run-record schema: N` |
 | `run_id` | The run's id |
 | `seq` | The record's place in the log, from 0 |
 | `at` | When the record was appended, in UTC with milliseconds. Use `seq`, not `at`, for order |
@@ -283,13 +283,13 @@ compact JSON with its keys sorted:
 | `node_failed` | A node failed, with its failure. The run is over, unless the node is inside an AGENT's flow call (`call_id`, `scope`): that call fails and its scope's other nodes end |
 | `inbox_closed` | An inbox was closed; it takes no more messages |
 | `inbox_withdrawn` | Messages nobody had read yet were taken back from an inbox; `events` lists them. With `by`, they were sent with that `by`. `chosen: true` when the host named them, else they were all the unread ones |
-| `interrupted` | The agents reading an inbox were interrupted. `standing: false` when it left no Stop for an agent that opens the inbox later |
+| `interrupted` | The agents reading an inbox were interrupted. `unopened` lists those of them bound to it that hadn't opened it yet. With `nodes` empty, the first agent to open the inbox before the next take is |
 
 A record a host call made holds `by` when the call passed one: who made it, as
 `{kind, name, run?, node?}`, its kind `user` (a person), `agent`, `tool`, `host` or `run`. These are
 a send's `pool_commit`, the `node_step` of a `complete` or `release` (beside its `step`),
 `inbox_closed`, `inbox_withdrawn`, `interrupted` and `run_cancelled`. An `interrupted` record that
-stops an agent opening the inbox after a Stop copies that Stop's `by`. No model reads it. The
+stops the agent opening the inbox after an empty one copies that one's `by`. No model reads it. The
 payload's `by` is an author; an agent's `interrupted` step holds a different `by`, the seq of the
 `interrupted` record it honors.
 
@@ -314,12 +314,14 @@ its release sends it again, keyed `background:<handle>:end:again:<seq>` and hold
 withdraw by any other `by` that takes the send of a call's end leaves it `delivered: withdrawn`.
 
 `background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
-one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`),
-`interrupt` (an interrupt that cancels, when it appends no `interrupted`) or `stop` (a host stop,
-whose record names every open call and no inbox).
+one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`, or
+an interrupt that cancels whose turn was over), `interrupt` (an interrupt that cancels, when it
+appends no `interrupted`) or `stop` (a host stop, whose record names every open call and no inbox).
 An `interrupted` record with `cancel_background: true` settles every open call of its inbox
-`cancelled`. A yield whose inbox has such an interrupt recorded after its reply's `model_call`
-holds `cancelled: true`: it opens and settles the call at once.
+`cancelled`. A yield whose agent such an interrupt named, or an earlier `interrupted` of its inbox
+named, after its reply's `model_call` holds `cancelled: true`: it opens and settles the call at
+once. One that names no agent, or a `background_cancelled` by an interrupt, does this for every
+reader of its inbox.
 
 A call's `tool_result` that shows background calls' ends (a tool's `claim(handle).show()`) holds
 `shows: [{handle, outcome}]`, each `outcome` `done`, `failed` or `timed_out`. It settles each call

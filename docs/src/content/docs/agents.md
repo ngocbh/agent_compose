@@ -53,7 +53,7 @@ it, and the loop goes on.
 | `skills` | Skill names, or `all` |
 | `steer_inbox` | An `Inbox` input whose messages steer the agent while it runs |
 | `llm_config` | Provider, model and request settings (see [Models and providers](/models/)) |
-| `env` | `max_tool_iterations`, the tool loop's turn cap |
+| `env` | `max_tool_iterations`, the cap on the tool loop's rounds |
 
 ## Prompts
 
@@ -306,7 +306,7 @@ server. Each entry grants one of these:
   the call's result and carries on. MCP tool errors work this way. Any other error fails the node.
 - A host program can check each call before it runs, and run, refuse or hold it (see
   [Gate tool calls](/embedding/#gate-tool-calls)). The model reads a refusal as the call's error.
-- `max_tool_iterations` caps the model turns. The default is 50, and `-1` means no cap. At the
+- `max_tool_iterations` caps the tool loop's rounds. The default is 50, and `-1` means no cap. At the
   cap, a reply that still asks for tools runs none of them, and the model answers once more. Set
   it in the node's `env:` or the flow's `env:`.
 
@@ -487,7 +487,7 @@ The flow said HI!
 - The model reads the flow's output: text as itself, any other value as JSON, cut to
   `YIAN_MAX_FLOW_RESULT_CHARS` characters (20,000 by default). The run log holds the whole value.
 - A reply's flow calls start once its other calls have run, and run together, up to the worker
-  count, as `map` items do. Each counts as one tool call in its turn.
+  count, as `map` items do. Each counts as one tool call of its reply.
 - A failure inside the flow is the call's error result, and the agent goes on: the model reads
   `Flow shout failed at node loud (node.execute): <message>`. The flow's other unfinished nodes end
   with it, its open questions included. A call whose flow would grow the run's graph past
@@ -728,8 +728,9 @@ output: ${worker.output :- "(stopped)"}
 
 - **Steers.** Before each model call, the agent reads everything queued in the inbox and sends it
   with that request as a user message. A steer that arrives during the final answer gets one more
-  model call, within the turn cap. An agent with [structured output](/agents/#structured-output) and
-  no tools or skills reads its steers once, before its only call.
+  model call, within `max_tool_iterations`. An agent with
+  [structured output](/agents/#structured-output) and no tools or skills reads its steers once,
+  before its only call.
 - **Waiting tools.** A tool call that waits, such as a long command, can end early when a steer
   arrives, so the agent reads it at its next step, once the reply's other calls end: the tool
   watches [`ctx.steered`](/embedding/#tools-and-skills), which is already aborted when the steer
@@ -747,10 +748,11 @@ output: ${worker.output :- "(stopped)"}
   keeps it for the next turn instead of answering it. A background call's quiet note is one too.
   This condition tells one apart:
   `len(m.parts) > 0 and all([p.type == "action" for p in m.parts])`.
-- **Interrupts.** A host can interrupt every agent reading an inbox. The agent stops at its next
-  safe point: before a model call, while it waits for a reply, between streamed chunks, at the end
-  of the stream (a reply whose text had all arrived is still cut), or before a tool call. A running
-  tool call finishes, early when its tool watches
+- **Interrupts.** A host can interrupt every agent reading an inbox, or, when none is, the first
+  to open it before the next take (see [Turns and interrupts](/inboxes/#turns-and-interrupts)).
+  The agent stops at its next safe point: before a model call, while it waits for a reply, between
+  streamed chunks, at the end of the stream (a reply whose text had all arrived is still cut), or
+  before a tool call. A running tool call finishes, early when its tool watches
   [`ctx.interrupted`](/embedding/#tools-and-skills), and an MCP server's call is cancelled. A call
   in [background mode](#background-calls) still in its window moves to the background instead, and
   its end note starts a turn as any does. A running [flow call](#flows-as-tools) ends where it is.

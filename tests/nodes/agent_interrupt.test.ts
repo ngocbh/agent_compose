@@ -738,7 +738,7 @@ nodes:
 output: \${loop.output.transcript}
 `;
 
-test("an interrupt names only the running loop occurrence; the next one opens while the Stop stands and stops too", async () => {
+test("an interrupt names only the running loop occurrence; the cut uses the Stop up, so the next one answers", async () => {
   const log = `${process.env["TMPDIR"] ?? "/tmp"}/yian-agent-interrupt-loop-${process.pid}-${Date.now()}.jsonl`;
   let started = 0;
   // The first occurrence is interrupted during its model call, so its ping call is skipped.
@@ -754,20 +754,18 @@ test("an interrupt names only the running loop occurrence; the next one opens wh
     log,
   });
   expect(result.status, result.failure?.message).toBe("succeeded");
-  // No take or wait ends the Stop between the occurrences, so the second is stopped before its
-  // model call by its own record.
-  expect(result.output).toBe("s|-|-");
-  expect(model.requests).toHaveLength(1);
+  expect(result.output).toBe("s|-|turn2");
+  expect(model.requests).toHaveLength(2);
   const stops = readRunLog(log).flatMap(({ record }) => (record instanceof InterruptedRecord ? [[...record.nodes]] : []));
-  expect(stops).toEqual([["loop#0/reply"], ["loop#1/reply"]]);
+  expect(stops).toEqual([["loop#0/reply"]]);
 });
 
-test("a reader loop with no take or wait stops each iteration while the Stop stands; END ends it", async () => {
+test("a reader loop with no take or wait: a Stop recorded before it stops only its first iteration", async () => {
   const log = `${process.env["TMPDIR"] ?? "/tmp"}/yian-agent-stop-loop-${process.pid}-${Date.now()}.jsonl`;
   // Recorded as the LOOP starts, before its first body opens the inbox.
   const onEvent = (event: unknown) => void (event instanceof NodeStarted && event.nodeId === "loop" && interrupt(log, "notes"));
   const ping = new FunctionTool({ name: "ping", description: "Ping.", parametersJsonSchema: { type: "object", properties: {} }, execute: () => "pong" });
-  const model = new ScriptedModel([], CONFIG);
+  const model = new ScriptedModel([reply("two"), reply("three")], CONFIG);
   const result = await runFlow(await loadFlow(LOOP_FLOW.replace("times: 2", "times: 3")), { seed: "s" }, {
     tools: { ping },
     onEvent,
@@ -777,13 +775,13 @@ test("a reader loop with no take or wait stops each iteration while the Stop sta
     log,
   });
   expect(result.status, result.failure?.message).toBe("succeeded");
-  expect(result.output).toBe("s|-|-|-");
-  expect(model.requests).toHaveLength(0);
+  expect(result.output).toBe("s|-|two|three");
+  expect(model.requests).toHaveLength(2);
   const records = readRunLog(log);
   const stops = records.flatMap(({ record }) => (record instanceof InterruptedRecord ? [[...record.nodes]] : []));
-  expect(stops).toEqual([[], ["loop#0/reply"], ["loop#1/reply"], ["loop#2/reply"]]);
+  expect(stops).toEqual([[], ["loop#0/reply"]]);
   const honors = records.filter(({ record }) => record instanceof NodeStepRecord && record.step["kind"] === "interrupted");
-  expect(honors.map(({ record }) => (record as NodeStepRecord).nodeId)).toEqual(["loop#0/reply", "loop#1/reply", "loop#2/reply"]);
+  expect(honors.map(({ record }) => (record as NodeStepRecord).nodeId)).toEqual(["loop#0/reply"]);
   const w = new WaitsState();
   for (const envelope of records) applyWaitsRecord(w, envelope);
   expect(w.stops.size).toBe(0);

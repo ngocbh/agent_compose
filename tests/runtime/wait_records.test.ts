@@ -133,13 +133,6 @@ test("inbox_withdrawn holds an inbox, its strictly increasing, non-empty send se
   expectError(() => new InboxWithdrawnRecord("msgs", [1.5]), RangeError, "events must be positive integers");
 });
 
-test("interrupted says whether it leaves a Stop: it does unless standing is false", () => {
-  expect(new InterruptedRecord("m", []).standing).toBe(true);
-  expect(new InterruptedRecord("m", ["reply"], { standing: false }).standing).toBe(false);
-  expectError(() => new InterruptedRecord("m", [], { standing: 0 as never }), TypeError, "standing must be a boolean");
-  expectError(() => new InterruptedRecord("m", [], { standing: false }), RangeError, "nodes must be non-empty when standing is false");
-});
-
 test("node_woken, run_waiting, inbox_closed, run_cancelled and run_failed", () => {
   expect(new NodeWokenRecord("heard").timedOut).toEqual([]);
   expect(Object.isFrozen(new NodeWokenRecord("nap", ["r/nap"]).timedOut)).toBe(true);
@@ -194,8 +187,8 @@ test.each([
   ["interrupted", new InterruptedRecord("owner", []), { inbox: "owner", nodes: [] }],
   [
     "interrupted",
-    new InterruptedRecord("owner", ["reply"], { standing: false }),
-    { inbox: "owner", nodes: ["reply"], standing: false },
+    new InterruptedRecord("owner", ["reply", "side"], { unopened: ["side"] }),
+    { inbox: "owner", nodes: ["reply", "side"], unopened: ["side"] },
   ],
   ["run_cancelled", new RunCancelledRecord(), {}],
   ["run_failed", new RunFailedRecord(FAILURE), { failure: FAILURE.toJSON() }],
@@ -250,19 +243,19 @@ test.each<[string, string, Record<string, unknown>, typeof TypeError | typeof Ra
   ],
   ["a text chosen", "inbox_withdrawn", { inbox: "msgs", events: [3n], chosen: "yes" }, TypeError, "inbox_withdrawn payload chosen must be a boolean"],
   [
-    "standing: true",
+    "an empty unopened",
     "interrupted",
-    { inbox: "m", nodes: ["reply"], standing: true },
+    { inbox: "m", nodes: ["reply"], unopened: [] },
     RangeError,
-    "interrupted payload standing must be false; a Stop that stands leaves it out",
+    "interrupted payload unopened must name a node; an interrupt with none leaves it out",
   ],
-  ["a text standing", "interrupted", { inbox: "m", nodes: ["reply"], standing: "no" }, TypeError, "interrupted payload standing must be a boolean"],
+  ["an unopened node it doesn't name", "interrupted", { inbox: "m", nodes: ["reply"], unopened: ["side"] }, RangeError, "unopened must name only nodes it names"],
   [
-    "standing: false naming no node",
+    "a standing field, which no interrupt records",
     "interrupted",
-    { inbox: "m", nodes: [], standing: false },
+    { inbox: "m", nodes: ["reply"], standing: false },
     RangeError,
-    "nodes must be non-empty when standing is false",
+    'invalid interrupted payload fields; missing=[], extra=["standing"]',
   ],
 ])("decode refuses %s", (_name, kind, payload, cls, message) => {
   expectError(() => decodeRecord(line(kind, payload)), cls, message);

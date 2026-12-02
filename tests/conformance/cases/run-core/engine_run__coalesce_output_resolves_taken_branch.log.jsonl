@@ -1,19 +1,19 @@
-{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"\nid: run-case\nname: case_flow\ninput:\n  topic: !str\n  seed: !float\nnodes:\n  score:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:score\n    input:\n      seed: ${input.seed}\n    output: !float\n  gate:\n    kind: case\n    cases:\n      - when: \"score.output >= 0.5\"\n        then: positive\n    else: cautious\n  positive:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:positive\n    input:\n      topic: ${input.topic}\n    output: !str\n  cautious:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:cautious\n    input:\n      topic: ${input.topic}\n    output: !str\noutput: ${positive.output | cautious.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"7eb0ad51506c7560058b06cdb02fc262f9b3aa29b5cf1d870d0deb4c10f9e780","num_workers":0,"skills":{},"start_wiring_override":{"seed":"${input.seed}","topic":"${input.topic}"},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":41,"seq":0}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":1}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":41,"seq":2}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":41,"seq":3}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"seed":0.2,"topic":"BETA"}},"run_id":"r1","schema":41,"seq":4}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":41,"seq":5}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"seed":0.2,"topic":"BETA"}},"run_id":"r1","schema":41,"seq":6}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":41,"seq":7}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"score"},"run_id":"r1","schema":41,"seq":8}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"score","kind":"float","node_id":"score","value":0.2},"run_id":"r1","schema":41,"seq":9}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":9,"messages":null,"node_id":"score"},"run_id":"r1","schema":41,"seq":10}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"gate"},"run_id":"r1","schema":41,"seq":11}
-{"at":"<masked>","kind":"node_routed","payload":{"handle":"#else","node_id":"gate","terminal_failure":null},"run_id":"r1","schema":41,"seq":12}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"cautious"},"run_id":"r1","schema":41,"seq":13}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"cautious","kind":"str","node_id":"cautious","value":"cautious note for BETA"},"run_id":"r1","schema":41,"seq":14}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":14,"messages":null,"node_id":"cautious"},"run_id":"r1","schema":41,"seq":15}
-{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":41,"seq":16}
-{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"cautious note for BETA"},"run_id":"r1","schema":41,"seq":17}
-{"at":"<masked>","kind":"node_succeeded","payload":{"commit":17,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":41,"seq":18}
+{"at":"<masked>","kind":"run_started","payload":{"call_time_llm":null,"defaults":{},"effective_llm_by_static_path":{},"flow":{"code_root":null,"dir":"<masked>","files":{"flow.yaml":{"refs":{},"text":"\nid: run-case\nname: case_flow\ninput:\n  topic: !str\n  seed: !float\nnodes:\n  score:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:score\n    input:\n      seed: ${input.seed}\n    output: !float\n  gate:\n    kind: case\n    cases:\n      - when: \"score.output >= 0.5\"\n        then: positive\n    else: cautious\n  positive:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:positive\n    input:\n      topic: ${input.topic}\n    output: !str\n  cautious:\n    kind: code\n    code: ./fixtures/compose_codefns.ts:cautious\n    input:\n      topic: ${input.topic}\n    output: !str\noutput: ${positive.output | cautious.output}\n"}},"root":"flow.yaml"},"flow_fingerprint":"7eb0ad51506c7560058b06cdb02fc262f9b3aa29b5cf1d870d0deb4c10f9e780","num_workers":0,"skills":{},"start_wiring_override":{"seed":"${input.seed}","topic":"${input.topic}"},"tool_groups":{},"tools":{},"yian_version":"<masked>"},"run_id":"r1","schema":42,"seq":0}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.now","kind":"datetime","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":42,"seq":1}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.run_id","kind":"str","node_id":"__start__","value":"r1"},"run_id":"r1","schema":42,"seq":2}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"system.today","kind":"date","node_id":"__start__","value":"<masked>"},"run_id":"r1","schema":42,"seq":3}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"seed":0.2,"topic":"BETA"}},"run_id":"r1","schema":42,"seq":4}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__start__"},"run_id":"r1","schema":42,"seq":5}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__start__","kind":"object","node_id":"__start__","value":{"seed":0.2,"topic":"BETA"}},"run_id":"r1","schema":42,"seq":6}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":6,"messages":null,"node_id":"__start__"},"run_id":"r1","schema":42,"seq":7}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"score"},"run_id":"r1","schema":42,"seq":8}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"score","kind":"float","node_id":"score","value":0.2},"run_id":"r1","schema":42,"seq":9}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":9,"messages":null,"node_id":"score"},"run_id":"r1","schema":42,"seq":10}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"gate"},"run_id":"r1","schema":42,"seq":11}
+{"at":"<masked>","kind":"node_routed","payload":{"handle":"#else","node_id":"gate","terminal_failure":null},"run_id":"r1","schema":42,"seq":12}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"cautious"},"run_id":"r1","schema":42,"seq":13}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"cautious","kind":"str","node_id":"cautious","value":"cautious note for BETA"},"run_id":"r1","schema":42,"seq":14}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":14,"messages":null,"node_id":"cautious"},"run_id":"r1","schema":42,"seq":15}
+{"at":"<masked>","kind":"node_started","payload":{"node_id":"__end__"},"run_id":"r1","schema":42,"seq":16}
+{"at":"<masked>","kind":"pool_commit","payload":{"key":"__end__","kind":"str","node_id":"__end__","value":"cautious note for BETA"},"run_id":"r1","schema":42,"seq":17}
+{"at":"<masked>","kind":"node_succeeded","payload":{"commit":17,"messages":null,"node_id":"__end__"},"run_id":"r1","schema":42,"seq":18}

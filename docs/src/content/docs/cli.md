@@ -162,8 +162,8 @@ yian run chat.yaml
 | Key | What it does |
 |---|---|
 | Enter | Sends the line |
-| Esc | Takes back the lines you typed that the flow hasn't read yet, and stops the reply. Anything else sent to the inbox, such as a person's [action](/agents/#steering-and-interrupts) a host sent or a tool's note, stays sent |
-| Ctrl-C | Stops the reply. A second Ctrl-C within 2 seconds, or one at the prompt, cancels the run |
+| Esc | Takes back the lines you typed that the flow hasn't read yet, and stops the reply you saw: once the flow has taken your next message, that turn runs on. Anything else sent to the inbox, such as a person's [action](/agents/#steering-and-interrupts) a host sent or a tool's note, stays sent |
+| Ctrl-C | Stops the reply you saw, as Esc does. A second Ctrl-C within 2 seconds, or one at the prompt, cancels the run |
 | `/exit`, `/quit` or Ctrl-D | Ends the chat once the flow has read your lines |
 
 Lines you type or paste while the flow replies wait, in order, for the next prompt.

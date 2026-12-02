@@ -24,7 +24,8 @@ import {
 import { ChatView } from "../../src/cli/chat_view.ts";
 import { main } from "../../src/cli/index.ts";
 import { type CliIo, HostStop, UsageError, type Writer } from "../../src/cli/utils.ts";
-import { Message } from "../../src/llm/messages.ts";
+import { type ChatModel, EventStream, Finish, PartDone, TextDelta } from "../../src/llm/events.ts";
+import { Message, type Request as ModelRequest, TextPart } from "../../src/llm/messages.ts";
 import { FileLockError, lockFile, virtualScheduler } from "../../src/platform.ts";
 import { advance, cancel, inspectRun, readRunIndex, send, withdraw } from "../../src/run.ts";
 import {
@@ -42,7 +43,7 @@ import {
 import type { ToolContext } from "../../src/tools/context.ts";
 import { defaultIdentity, defaultLocation } from "../../src/cli/memory_bind.ts";
 import { FunctionTool } from "../../src/tools/function_tools.ts";
-import { NO_ENV, SUMMARIZER_FIRST_LINE, writeSmallBudgetChat } from "../helpers/run_state_fixtures.ts";
+import { NO_ENV, serving, SUMMARIZER_FIRST_LINE, writeSmallBudgetChat } from "../helpers/run_state_fixtures.ts";
 import { toHost } from "../../src/typesys/values.ts";
 import { heldScheduler } from "../helpers/schedulers.ts";
 import {
@@ -129,13 +130,13 @@ async function runChat(
   extra: InboxChatDeps & InboxChatHost = {},
 ): Promise<{ code: number; log: string }> {
   const log = join(tmp, "run.jsonl");
-  const { tools, news, onInterrupt, by, inputs, skills, runId, flow: loaded, ...deps } = extra;
+  const { tools, news, onInterrupt, by, inputs, skills, runId, flow: loaded, queue, ...deps } = extra;
   const code = await inboxChat(
     flow,
     { inputValues: [], engineTrace: false, log, ...options },
     io,
     { scheduler: virtualScheduler(Date.parse("2026-01-01T00:00:00Z")), signals, ...deps },
-    { tools, news, onInterrupt, by, inputs, skills, runId, flow: loaded },
+    { tools, news, onInterrupt, by, inputs, skills, runId, flow: loaded, queue },
   );
   return { code, log };
 }
@@ -2256,6 +2257,146 @@ test(
     expect((await chatting).code).toBe(0);
     expect(stdout()).toStartWith("echo: shell_type | later\n");
     expect(sends().map((record) => record.sendKey)).toEqual(["press-1", null, again.sendKey, null]);
+  },
+  TIMEOUT,
+);
+
+/** Each turn takes every line of `messages` and `queued`, and `reply`, steered by `messages`, answers them. */
+const QUEUE_CHAT = `id: queue_chat
+name: queue_chat
+llm_config: {provider: xai, model: grok-4.3}
+input:
+  messages: !Inbox(str)
+  queued: !Inbox(str)
+defs:
+  turn:
+    input:
+      closed: !bool
+      said: !str
+      messages: !Inbox(str)
+      queued: !Inbox(str)
+    nodes:
+      heard:
+        kind: call
+        call: take
+        input:
+          from: ["\${input.messages}", "\${input.queued}"]
+          take: all
+      reply:
+        kind: agent
+        steer_inbox: \${input.messages}
+        input: {got: "\${heard.output.events}"}
+        prompt: "answer \${got}"
+        output: !Optional(str)
+    output:
+      closed: \${heard.output.closed}
+      said: '\${reply.output :- "-"}'
+nodes:
+  chat:
+    kind: loop
+    call: turn
+    input:
+      closed: false
+      said: ""
+      messages: \${input.messages}
+      queued: \${input.queued}
+    while: not closed
+output: done
+`;
+
+/** A model whose n-th reply streams `reply `, then ends `reply n` once the test opens gate n; a cut ends it. */
+class GatedReplies implements ChatModel {
+  readonly provider = "xai";
+  readonly model = "grok-4.3";
+  readonly requests: ModelRequest[] = [];
+  readonly #gates = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+  open(n: number): void {
+    this.#gates[n - 1]!.resolve();
+  }
+  stream(request: ModelRequest, options: { signal?: AbortSignal } = {}): EventStream {
+    this.requests.push(request);
+    const n = this.requests.length;
+    const gate = this.#gates[n - 1]!.promise;
+    const cut = new Promise((resolve) => options.signal?.addEventListener("abort", resolve, { once: true }));
+    async function* events() {
+      yield new TextDelta(0, "reply ");
+      await Promise.race([gate, cut]);
+      yield new TextDelta(0, `${n}`);
+      yield new PartDone(0, new TextPart(`reply ${n}`));
+      yield new Finish({ reason: "stop" });
+    }
+    return new EventStream(events());
+  }
+}
+
+test(
+  "Esc that lands after the next turn took a queued line appends nothing, and that turn answers it",
+  async () => {
+    const { io, stdin, stdout, stderr } = chatIo({ tty: true, env: XAI });
+    const log = join(tmp, "run.jsonl");
+    const model = new GatedReplies();
+    // Esc waits for the host's hold before it acts: the test lets it go once the next turn runs.
+    const holding = Promise.withResolvers<void>();
+    const news = { subscribe: () => () => {}, hold: () => holding.promise.then(() => []), release: async () => {} };
+    stdin.write("hi" + ENTER);
+    const options = { inbox: "messages" };
+    const chatting = runChat(flowFile(QUEUE_CHAT), io, options, { models: serving(model), news, queue: "queued" });
+    await until(() => model.requests.length === 1);
+    await send(log, "queued", "second", { env: io.env });
+    stdin.write(ESCAPE);
+    // The press saw turn 1; the next turn takes the queued line before the Esc lands.
+    await pastEscapeTimeout();
+    model.open(1);
+    await until(() => model.requests.length === 2);
+    holding.resolve();
+    await until(() => stdout().includes("reply 1"));
+    model.open(2);
+    await until(() => stdout().includes("reply 2") || stderr().includes("(interrupted)"));
+    stdin.write("/exit" + ENTER);
+    model.open(3);
+    expect((await chatting).code).toBe(0);
+    expect(stdout()).toBe("reply 1\nreply 2\nreply 3\n");
+    expect(records(log).filter((record) => record instanceof InterruptedRecord)).toEqual([]);
+    expect(stderr()).not.toContain(STOPPING);
+    expect(model.requests[1]!.messages.at(-1)!.text()).toContain("second");
+  },
+  TIMEOUT,
+);
+
+test(
+  "a Ctrl-C whose turn was over cuts nothing, so a second within 2 s interrupts the next turn instead of cancelling",
+  async () => {
+    const { io, stdin, stdout, stderr } = chatIo({ tty: true, env: XAI });
+    const log = join(tmp, "run.jsonl");
+    const model = new GatedReplies();
+    // The press waits for the host's hold before it acts: the test lets it go once the next turn runs.
+    const holding = Promise.withResolvers<void>();
+    const news = { subscribe: () => () => {}, hold: () => holding.promise.then(() => []), release: async () => {} };
+    stdin.write("hi" + ENTER);
+    const chatting = runChat(flowFile(QUEUE_CHAT), io, { inbox: "messages" }, { models: serving(model), news, queue: "queued" });
+    await until(() => model.requests.length === 1);
+    await send(log, "queued", "second", { env: io.env });
+    stdin.write(CTRL_C);
+    await until(() => stderr().includes(INTERRUPTING));
+    model.open(1);
+    await until(() => model.requests.length === 2);
+    holding.resolve();
+    // Time for the first press's interrupt to land, cutting nothing.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stdin.write(CTRL_C);
+    const cut = () => records(log).some((record) => record instanceof InterruptedRecord);
+    await until(() => cut() || stderr().includes("chat cancelled"));
+    // The reply honors the cut at its next chunk.
+    model.open(2);
+    await until(() => stderr().includes("(interrupted)") || stderr().includes("chat cancelled"));
+    stdin.write("/exit" + ENTER);
+    model.open(3);
+    expect((await chatting).code).toBe(0);
+    expect(stderr()).not.toContain("chat cancelled");
+    expect(stderr().split(INTERRUPTING).length - 1).toBe(2);
+    expect(stdout()).toBe("reply 1\nreply 3\n");
+    const stops = records(log).filter((record) => record instanceof InterruptedRecord);
+    expect(stops.map((record) => [...(record as InterruptedRecord).nodes])).toEqual([["chat#1/reply"]]);
   },
   TIMEOUT,
 );

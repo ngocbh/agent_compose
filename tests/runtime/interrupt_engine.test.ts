@@ -11,7 +11,7 @@ import { acceptsNull, type CallView, HostToolCall, NodeSteps } from "../../src/n
 import { toolCallId } from "../../src/tools/context.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
 import { noGrowth, RUN_ID } from "../helpers/run_state_fixtures.ts";
-import { InterruptedRecord, NodeStartedRecord, NodeWokenRecord, RunStoppedRecord } from "../../src/runtime/log.ts";
+import { InterruptedRecord, NodeWokenRecord, RunStoppedRecord } from "../../src/runtime/log.ts";
 import { typeFor } from "../../src/typesys/types.ts";
 import {
   commitPrepared,
@@ -53,6 +53,11 @@ class InterruptProbe extends Node {
 
   release(): void {
     this.#gate.resolve();
+  }
+
+  /** Its wiring binds `inbox`, whether or not it opens it. */
+  override boundSteerInbox(): string {
+    return this.inbox;
   }
 
   override async forward(_inputs: Record<string, unknown>, caps: NodeCaps): Promise<NodeResult> {
@@ -111,6 +116,12 @@ function chainWith(options: Parameters<typeof inboxEngine>[1], ...nodes: Node[])
   return inboxEngine(inboxFlow(["m", "o"], nodes, ids.slice(1).map((id, index) => [ids[index]!, id] as const)), options);
 }
 
+/** A chain of a gate `g`, then `nodes`: a press while `g` runs finds no reader, so it leaves a Stop. */
+function gated(...nodes: Node[]) {
+  const gate = new GateNode("g");
+  return { engine: chain(gate, ...nodes), gate };
+}
+
 test("deliver(interrupt) names the opened running reader and aborts its signal in the same tick", async () => {
   const probe = new InterruptProbe("p");
   const engine = chain(probe);
@@ -130,7 +141,7 @@ test("deliver(interrupt) names the opened running reader and aborts its signal i
   expect(engine.state.pool.store.get("p")!.toObject()).toBe(true);
 });
 
-test("a reader that hasn't opened its inbox yet isn't named: an empty Stop is recorded", async () => {
+test("a reader bound to the inbox that hasn't opened it yet is named all the same", async () => {
   const probe = new InterruptProbe("p", "m", false);
   const engine = chain(probe);
   const running = engine.run();
@@ -138,9 +149,20 @@ test("a reader that hasn't opened its inbox yet isn't named: an empty Stop is re
   const before = engine.log.records().length;
   const { seq, events, record } = engine.deliver({ kind: "interrupt", inbox: "m" });
   expect(seq).toBe(before);
-  expect(events).toEqual([new Interrupted({ inbox: "m", nodes: [], scopes: [] })]);
+  expect(events).toEqual([new Interrupted({ inbox: "m", nodes: ["p"], scopes: [] })]);
   expect(record).toEqual(engine.log.records().at(-1)!.record);
-  expect([...(record as InterruptedRecord).nodes]).toEqual([]);
+  probe.release();
+  await running;
+});
+
+test("before any reader starts, an empty Stop is recorded", async () => {
+  const probe = new InterruptProbe("p");
+  const { engine, gate } = gated(probe);
+  const running = engine.run();
+  await gate.started;
+  expect([...(engine.deliver({ kind: "interrupt", inbox: "m" }).record as InterruptedRecord).nodes]).toEqual([]);
+  gate.release();
+  await probe.started;
   probe.release();
   await running;
 });
@@ -291,28 +313,26 @@ test("acceptsNull: Optional(...) accepts null, str doesn't", () => {
 
 test("a reader that opens while a Stop stands gets an applied interrupted record, an aborted signal, and interruptedBy", async () => {
   const probe = new GatedProbe("p");
-  const engine = chain(probe);
+  const { engine, gate } = gated(probe);
   const running = engine.run();
-  await probe.startedBeforeOpen;
+  await gate.started;
   const host = engine.deliver({ kind: "interrupt", inbox: "m" });
   expect([...(host.record as InterruptedRecord).nodes]).toEqual([]);
+  gate.release();
+  await probe.startedBeforeOpen;
   probe.letOpen();
   await probe.started;
   const applied = engine.log.records().at(-1)!;
-  expect(applied.seq).toBe(host.seq! + 1);
   expect([(applied.record as InterruptedRecord).inbox, [...(applied.record as InterruptedRecord).nodes]]).toEqual(["m", ["p"]]);
   expect(probe.opened!.interrupt.aborted).toBe(true);
-  expect(probe.opened!.interruptedBy()).toBe(host.seq! + 1);
-  // The Stop keeps the host's seq. The reader began before it, but took it as it opened, before it
-  // could start a call: its start counts as one that began with the interrupt.
-  expect(engine.state.waits.stops.get("m")).toEqual({ seq: host.seq!, stopped: true, by: null });
-  const began = engine.log.records().find(({ record }) => record instanceof NodeStartedRecord && record.nodeId === "p")!.seq;
-  expect(probe.opened!.interruptedSince()).toBe(began - 1);
+  expect(probe.opened!.interruptedBy()).toBe(applied.seq);
+  // The reader used the Stop up and keeps its seq. It took it as it opened, before it could start a
+  // call: its start counts as one that began with the interrupt.
+  expect([engine.state.waits.stops.size, engine.state.waits._appliedStops.get("p")]).toEqual([0, host.seq!]);
+  expect(probe.opened!.interruptedSince()).toBe(host.seq!);
   probe.release();
   await running;
   expect(engine.state.pool.store.get("p")!.toObject()).toBe(true);
-  // END's success ends the window.
-  expect(engine.state.waits.stops.size).toBe(0);
 });
 
 test("the applied record also names a waiting reader without one, and its CallClosed is published", async () => {
@@ -352,10 +372,12 @@ test("the applied record also names a waiting reader without one, and its CallCl
 
 test("no applied record once the run has a result", async () => {
   const probe = new GatedProbe("p");
-  const engine = chain(probe);
+  const { engine, gate } = gated(probe);
   const running = engine.run();
-  await probe.startedBeforeOpen;
+  await gate.started;
   engine.deliver({ kind: "interrupt", inbox: "m" });
+  gate.release();
+  await probe.startedBeforeOpen;
   engine.deliver({ kind: "cancel" });
   probe.letOpen();
   await probe.started;
@@ -368,10 +390,13 @@ test("no applied record once the run has a result", async () => {
 test("no append during a stop drain; the rerun gets the Stop", async () => {
   const probe = new GatedProbe("p");
   const stop = new AbortController();
-  const first = chainWith({ signal: stop.signal }, probe);
+  const gate = new GateNode("g");
+  const first = chainWith({ signal: stop.signal }, gate, probe);
   const running = first.run();
-  await probe.startedBeforeOpen;
+  await gate.started;
   first.deliver({ kind: "interrupt", inbox: "m" });
+  gate.release();
+  await probe.startedBeforeOpen;
   stop.abort(new Error("host stop"));
   probe.letOpen();
   await probe.started;
@@ -393,7 +418,64 @@ test("no append during a stop drain; the rerun gets the Stop", async () => {
   expect(state.pool.store.get("p")!.toObject()).toBe(true);
 });
 
-test("two readers opening in one tick each get exactly one interrupt (pooled)", async () => {
+test("of two readers opening in one tick, the first's applied record names both, so each is stopped (pooled)", async () => {
+  const p = new GatedProbe("p");
+  const q = new GatedProbe("q");
+  const gate = new GateNode("g");
+  const engine = inboxEngine(
+    inboxFlow(["m"], [gate, p, q], [
+      [START_ID, "g"],
+      ["g", "p"],
+      ["g", "q"],
+      ["p", END_ID],
+      ["q", END_ID],
+    ]),
+    { numWorkers: 2 },
+  );
+  const running = engine.run();
+  await gate.started;
+  engine.deliver({ kind: "interrupt", inbox: "m" });
+  gate.release();
+  await Promise.all([p.startedBeforeOpen, q.startedBeforeOpen]);
+  p.letOpen();
+  q.letOpen();
+  await Promise.all([p.started, q.started]);
+  expect(stopsOf(engine)).toEqual([
+    ["m", []],
+    ["m", ["p", "q"]],
+  ]);
+  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  p.release();
+  q.release();
+  await running;
+});
+
+test("a press names a waiting reader and a bound one that has started but not opened, which is stopped as it opens", async () => {
+  const h = new SteerHost("h");
+  const p = new GatedProbe("p");
+  const engine = inboxEngine(
+    inboxFlow(["m"], [h, p], [
+      [START_ID, "h"],
+      [START_ID, "p"],
+      ["h", END_ID],
+      ["p", END_ID],
+    ]),
+    { numWorkers: 2 },
+  );
+  const running = engine.run();
+  await p.startedBeforeOpen;
+  while (!engine.state.waits.waiting.has("h")) await new Promise((resolve) => setTimeout(resolve, 1));
+  const press = engine.deliver({ kind: "interrupt", inbox: "m" }).record as InterruptedRecord;
+  expect([[...press.nodes], [...press.unopened]]).toEqual([["h", "p"], ["p"]]);
+  p.letOpen();
+  await p.started;
+  expect(p.opened!.interrupt.aborted).toBe(true);
+  expect(stopsOf(engine)).toEqual([["m", ["h", "p"]]]);
+  p.release();
+  await running;
+});
+
+test("a press while one reader has opened the inbox and another bound to it hasn't names both", async () => {
   const p = new GatedProbe("p");
   const q = new GatedProbe("q");
   const engine = inboxEngine(
@@ -407,16 +489,18 @@ test("two readers opening in one tick each get exactly one interrupt (pooled)", 
   );
   const running = engine.run();
   await Promise.all([p.startedBeforeOpen, q.startedBeforeOpen]);
-  engine.deliver({ kind: "interrupt", inbox: "m" });
   p.letOpen();
+  await p.started;
+  const delivered = engine.deliver({ kind: "interrupt", inbox: "m" });
+  const press = delivered.record as InterruptedRecord;
+  expect([[...press.nodes], [...press.unopened]]).toEqual([["p", "q"], ["q"]]);
+  // q took it as it opened, before it could start a call.
+  const pressSeq = delivered.seq!;
   q.letOpen();
-  await Promise.all([p.started, q.started]);
-  expect(stopsOf(engine)).toEqual([
-    ["m", []],
-    ["m", ["p"]],
-    ["m", ["q"]],
-  ]);
+  await q.started;
   expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  expect([p.opened!.interruptedSince(), q.opened!.interruptedSince()]).toEqual([pressSeq, firstStartOf(engine, "q") - 1]);
+  expect(stopsOf(engine)).toEqual([["m", ["p", "q"]]]);
   p.release();
   q.release();
   await running;
@@ -424,10 +508,13 @@ test("two readers opening in one tick each get exactly one interrupt (pooled)", 
 
 test("a host interrupt while the Stop stands appends nothing; a reader opening after it still gets the applied record", async () => {
   const probe = new GatedProbe("p");
-  const engine = chain(probe);
+  const { engine, gate } = gated(probe);
   const running = engine.run();
-  await probe.startedBeforeOpen;
+  await gate.started;
   expect(engine.deliver({ kind: "interrupt", inbox: "m" }).seq).not.toBeNull();
+  expect(engine.deliver({ kind: "interrupt", inbox: "m" })).toEqual({ seq: null, events: [], record: null });
+  gate.release();
+  await probe.startedBeforeOpen;
   expect(engine.deliver({ kind: "interrupt", inbox: "m" })).toEqual({ seq: null, events: [], record: null });
   probe.letOpen();
   await probe.started;
@@ -440,6 +527,9 @@ test("a host interrupt while the Stop stands appends nothing; a reader opening a
   probe.release();
   await running;
 });
+
+/** The seq of `nodeId`'s first start in the log of `engine`. */
+const firstStartOf = (engine: FlowEngine, nodeId: string) => engine.state.nodeStartSeqs.get(nodeId)![0]!;
 
 /** The seq of the host's `interrupted` record, the first of the log of `engine`. */
 const hostStop = (engine: FlowEngine) => engine.log.records().find(({ record }) => record instanceof InterruptedRecord)!.seq;
@@ -492,6 +582,40 @@ test("a crash before the applied record: the resumed reader opens and gets it", 
   // The start the crash cut began after the Stop, so it could start nothing before taking it.
   expect(probe.opened!.interruptedSince()).toBe(hostStop(engine));
   probe.release();
+  await running;
+});
+
+test("two readers that started after a Stop and crashed: the first to reopen names both, and the other counts only its later start", async () => {
+  const [p, q] = [new InterruptProbe("p"), new InterruptProbe("q")];
+  const engine = inboxEngine(
+    inboxFlow(["m"], [p, q], [
+      [START_ID, "p"],
+      [START_ID, "q"],
+      ["p", END_ID],
+      ["q", END_ID],
+    ]),
+    { numWorkers: 2 },
+  );
+  const { log, state } = engine;
+  commitPrepared(log, state, prepareNodeStarted(state, START_ID));
+  succeed(log, state, START_ID, { m: new InboxRef("m") });
+  // The host's Stop finds no reader; both start, then crash before either opens the inbox, and the
+  // resume queues both to run again.
+  commitPrepared(log, state, prepareInterrupt(state, "m")!);
+  for (const node of ["p", "q"]) commitPrepared(log, state, prepareNodeStarted(state, node));
+  commitPrepared(log, state, prepareRunResumed(state, { numWorkers: 2 }));
+  const running = engine.run();
+  await Promise.all([p.started, q.started]);
+  expect(stopsOf(engine)).toEqual([
+    ["m", []],
+    ["m", ["p", "q"]],
+  ]);
+  expect([p.opened!.interrupt.aborted, q.opened!.interrupt.aborted]).toEqual([true, true]);
+  // q's start before the crash never took the Stop; its start after the applied record did.
+  const applied = q.opened!.interruptedBy()!;
+  expect([p.opened!.interruptedSince(), q.opened!.interruptedSince()]).toEqual([hostStop(engine), applied]);
+  p.release();
+  q.release();
   await running;
 });
 

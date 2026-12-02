@@ -370,6 +370,8 @@ export class RunState {
   crashedAttempts = new Map<string, number>();
   /** The sequence of the last `RunStopped` since the last `RunResumed`, or `null` when none. */
   lastStopSequence: number | null = null;
+  /** The sequence of each `RunResumed`, in log order. */
+  readonly resumeSequences: number[] = [];
   /** The derived terminal result, or `null` while the run is live. */
   result: RunSucceeded | RunFailed | RunCancelled | null = null;
   /** The inbox and call fold: the waiting set, registered calls, inboxes and records-only status facts. */
@@ -1721,62 +1723,85 @@ export function prepareRunCancelled(state: RunState, by: Author | null = null): 
   return prepareRecord(state, new RunCancelledRecord({ by }));
 }
 
+/** How long a host's interrupt lasts: the rest of the turn (the default), or only the readers open now. */
+export type InterruptUntil = "turn" | "now";
+
+/** The options of `prepareInterrupt`. */
+export interface PrepareInterruptOptions {
+  /** How long it lasts (`"turn"` by default). */
+  readonly until?: InterruptUntil;
+  /** The seq of the last record the host had seen; a pickup after it means its turn is over. */
+  readonly seen?: number | null;
+  /** Whether it also cancels the inbox's background calls. */
+  readonly cancelBackground?: boolean;
+}
+
 /**
  * Prepare a host's interrupt (a Stop) of `inbox`: an `interrupted` record naming the agents
- * reading it as their steer inbox, `running` (the engine's in-flight readers, in flight order)
- * then each waiting node whose `node_waiting` named `inbox`, leaving out nodes already being
- * stopped (holding a pending interrupt, or running after honoring one). With no reader it names
- * none and only records the Stop, which a reader opening the inbox while it stands honors. With
- * `standing` false the record leaves no Stop: it cuts only the readers it names, and with none to
- * name nothing is recorded. The record closes the named nodes' open calls, and a waiting node's
- * released calls (`interrupted`, `interruptedCalls`); a closed inbox can still be interrupted,
+ * reading it as their steer inbox, `running` (the engine's in-flight readers that opened it, in
+ * flight order), then each waiting node whose `node_waiting` named `inbox`, then the other readers
+ * bound to it (`boundReaders`), leaving out nodes already being stopped (holding a pending
+ * interrupt, or running after honoring one). With no reader it names none and only records the
+ * Stop, which the first reader to open the inbox before the next pickup honors. With `until:
+ * "now"` it cuts only the readers it names, and with none to name nothing is recorded. With
+ * `seen`, a pickup recorded after that seq means the turn the host meant is over: it cuts only
+ * that turn's readers (started by `seen`), as `until: "now"` does, and with none nothing is
+ * recorded. The record closes the named nodes' open calls, and a waiting node's released calls (`interrupted`, `interruptedCalls`); a closed inbox can still be interrupted,
  * since a reply may still run on what it already read. With `cancelBackground` it also cancels
  * the inbox's background calls; when it would record nothing, a `background_cancelled` by the
  * interrupt cancels them instead, if any is open or a reader is in flight, whose replies may
- * still be moving calls.
+ * still be moving calls. When `seen` finds the turn over and none of its readers left, a
+ * `background_cancelled` by the host cancels only the open ones: the readers in flight belong to
+ * the next turn.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
- * @param running The in-flight nodes reading `inbox` as their steer inbox, which only the engine
- *   knows; `null` offline, where any in-flight node counts as an open reader for the idle rule,
- *   and any in-flight node that reads a steer inbox as a current reader for "already stopping".
- *   With `standing` false only the waiting readers are named offline.
+ * @param running The in-flight nodes that opened `inbox` as their steer inbox, which only the
+ *   engine knows; `null` offline, where any in-flight node counts as an open reader for the idle
+ *   rule, and the readers bound to it are named.
  * @param by Who makes the Stop, recorded with it, and copied by the record the run applies for
  *   it; `null` for none.
- * @param standing Whether the Stop stands for a reader that opens the inbox later.
- * @param cancelBackground Whether it also cancels the inbox's background calls.
+ * @param options See `PrepareInterruptOptions`.
  * @returns The canonical `InterruptedRecord`, its plan and a `CallClosed {reason: "interrupted"}`
- *   per open host call of the named nodes; `null` when the run waits for the inbox's next message
- *   (a take of it waits with nothing unread and no reader is open), when it is already stopping
- *   (a Stop on the inbox stands, or every current reader holds or has honored an interrupt), or,
- *   with `standing` false, when it would name no reader. With `cancelBackground`, a
- *   `background_cancelled` in place of `null`, as above.
- * @throws TypeError when an argument has the wrong type.
+ *   per open host call of the named nodes; `null` when `seen` finds the turn over and none of its
+ *   readers left, when the run
+ *   waits for the inbox's next message (a take of it waits with nothing unread and no reader is
+ *   open), when it is already stopping (a Stop on the inbox stands, or every current reader holds
+ *   or has honored an interrupt), or, with `until: "now"`, when it would name no reader. With
+ *   `cancelBackground`, a `background_cancelled` in place of `null`, as above.
+ * @throws TypeError when an argument has the wrong type, or `seen` isn't an integer.
+ * @throws RangeError when `until` is neither `"turn"` nor `"now"`, or `seen` is negative; and
+ *   when a running node can't be interrupted (see `validateInterrupted`).
  * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result;
  *   `not_started` before its run start is complete; `unknown_inbox` when the START declares no
  *   such inbox.
- * @throws RangeError when a running node can't be interrupted (see `validateInterrupted`).
  */
 export function prepareInterrupt(
   state: RunState,
   inbox: string,
   running: readonly string[] | null = null,
   by: Author | null = null,
-  standing = true,
-  cancelBackground = false,
+  options: PrepareInterruptOptions = {},
 ): PreparedTransition | null {
   if (!isExactly(state, RunState)) throw new YianTypeError("prepareInterrupt expects a RunState");
   if (typeof inbox !== "string") throw new YianTypeError("inbox must be a string");
   if (running !== null && (!Array.isArray(running) || running.some((nodeId) => typeof nodeId !== "string"))) {
     throw new YianTypeError("running must be null or an array of node ids");
   }
-  if (typeof standing !== "boolean") throw new YianTypeError("standing must be a boolean");
+  const { until = "turn", seen = null, cancelBackground = false } = options;
+  if (until !== "turn" && until !== "now") throw new YianRangeError('until must be "turn" or "now"');
+  if (seen !== null && !Number.isSafeInteger(seen)) throw new YianTypeError("seen must be an integer");
+  if (seen !== null && seen < 0) throw new YianRangeError("seen must be 0 or more");
   if (typeof cancelBackground !== "boolean") throw new YianTypeError("cancelBackground must be a boolean");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
-  const named = interruptNames(state, inbox, running, standing);
-  if (named !== null) return prepareRecord(state, new InterruptedRecord(inbox, named, { by, standing, cancelBackground }));
+  // A take since `seen` ended the turn the host meant: only its readers still there are cut.
+  const over = pickedUpSince(state, seen);
+  const cut = interruptNames(state, inbox, running, until, over ? seen : null);
+  if (cut !== null) return prepareRecord(state, new InterruptedRecord(inbox, cut.named, { by, cancelBackground, unopened: cut.unopened }));
   if (!cancelBackground) return null;
+  // Background calls outlive turns; only a cut of the turn the host meant would reach their moves.
+  if (over) return prepareBackgroundCancelled(state, { inbox, handles: null, why: "host", by });
   const open = openOnInbox(state.background, inbox).map((call) => call.handle).sort(compareCodeUnits);
   // A reader still in flight may be moving calls of a reply an earlier interrupt cut: the record cancels them at their yield.
   if (open.length === 0 && runningReaders(state, running).length === 0) return null;
@@ -1788,40 +1813,84 @@ function runningReaders(state: RunState, running: readonly string[] | null): rea
   return running ?? [...state.inFlight].filter((nodeId) => state.flow.nodes.get(nodeId)?.readsSteerInbox === true);
 }
 
+/** Whether a pickup was recorded after `seen`, the seq the host had seen: the turn it meant is over. */
+export function pickedUpSince(state: RunState, seen: number | null): boolean {
+  const last = state.waits.lastPickup;
+  return seen !== null && last !== null && last > seen;
+}
+
 /**
- * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), or `null` when it records
- * nothing: the run waits for the inbox's next message, is already stopping, or, with `standing`
- * false, it would name no reader.
+ * The agents a host's interrupt of `inbox` names (`prepareInterrupt`), and those of them that
+ * hadn't opened it, or `null` when it records nothing: the run waits for the inbox's next message,
+ * is already stopping, or, with `until: "now"`, it would name no reader. It names the readers that
+ * opened the inbox (`running`, live), the waiting ones, then the others bound to it
+ * (`boundReaders`): live, those that haven't opened it yet, `unopened`, but none with `until:
+ * "now"`; offline, those a crash or a stop left, whose evaluations are over. It leaves out those
+ * already stopping. With `startedBy`, only the nodes whose first start is at or before that seq
+ * count, and it leaves no Stop.
  */
-function interruptNames(state: RunState, inbox: string, running: readonly string[] | null, standing: boolean): readonly string[] | null {
+function interruptNames(
+  state: RunState,
+  inbox: string,
+  running: readonly string[] | null,
+  until: InterruptUntil,
+  startedBy: number | null = null,
+): { readonly named: readonly string[]; readonly unopened: readonly string[] } | null {
   const w = state.waits;
+  const counts = (nodeId: string): boolean => startedBy === null || firstStart(state, nodeId) <= startedBy;
+  const opened = (running ?? []).filter(counts);
+  const bound = boundReaders(state, inbox).filter(
+    (nodeId) => counts(nodeId) && !opened.includes(nodeId) && (running === null || until === "turn"),
+  );
   // Offline no engine says which in-flight node opened the inbox, so any counts as a reader.
-  const readersOpen = running === null ? state.inFlight.size > 0 : running.length > 0;
+  const readersOpen = (running ?? [...state.inFlight]).some(counts) || bound.length > 0;
   if (!readersOpen && awaitsNextMessage(w, inbox)) return null;
   // Already stopping: a second Esc never carries a Stop into the next reply.
   if (w.stops.has(inbox)) return null;
-  // Offline every in-flight node that reads a steer inbox may have opened this one, so each counts
-  // as a current reader, but none is named. Only an interrupt of this inbox makes one stopping
-  // (a crashed reader of it still holding its interrupt); one of another inbox leaves it a
-  // possible reader of this one.
-  const reading = runningReaders(state, running);
+  // Only an interrupt of this inbox makes a reader stopping: one holding it, or, in flight, having
+  // honored it.
+  const reading = [...opened, ...bound];
   const stopping = (nodeId: string): boolean =>
     w._interruptInboxes.get(nodeId) === inbox &&
     (w.interrupts.has(nodeId) || (reading.includes(nodeId) && w._honored.has(nodeId)));
-  const waiting = waitingReaders(state, inbox);
-  const readers = [...reading, ...waiting];
+  const waiting = waitingReaders(state, inbox).filter(counts);
+  const readers = [...opened, ...waiting, ...bound];
   if (readers.length > 0 && readers.every(stopping)) return null;
-  const named = (running === null ? waiting : readers).filter((nodeId) => !stopping(nodeId));
-  // Without a standing Stop an interrupt naming no one would change nothing.
-  if (!standing && named.length === 0) return null;
-  return named;
+  const named = readers.filter((nodeId) => !stopping(nodeId));
+  // Leaving no Stop (until now, or for a turn that is over), an interrupt naming no one would
+  // change nothing.
+  if ((until === "now" || startedBy !== null) && named.length === 0) return null;
+  // A reader a resume queued again starts after the record, so it is named plainly, as offline.
+  const unopened = running === null ? [] : named.filter((nodeId) => bound.includes(nodeId) && state.inFlight.has(nodeId));
+  return { named, unopened };
+}
+
+/** The seq of `nodeId`'s first start, unsettled; `Infinity` when it hasn't started. */
+function firstStart(state: RunState, nodeId: string): number {
+  return state.nodeStartSeqs.get(nodeId)?.[0] ?? Infinity;
+}
+
+/**
+ * The readers a cut of `inbox` reaches besides the waiting ones: each node in flight, or queued
+ * again by a resume, whose wiring binds `inbox` as its steer inbox, whether or not it has opened
+ * it, in start order. Those already stopping are among them; the waiting ones aren't.
+ */
+function boundReaders(state: RunState, inbox: string): string[] {
+  return [...state.inFlight, ...state.ready.filter((nodeId) => retried(state, nodeId))]
+    .filter((nodeId) => !state.waits.waiting.has(nodeId) && boundSteerInbox(state, nodeId) === inbox)
+    .sort((a, b) => firstStart(state, a) - firstStart(state, b));
+}
+
+/** The readers a cut of `inbox` names besides the waiting ones: `boundReaders` holding and having honored no interrupt. */
+function freeBoundReaders(state: RunState, inbox: string): string[] {
+  return boundReaders(state, inbox).filter((nodeId) => !state.waits.interrupts.has(nodeId) && !state.waits._honored.has(nodeId));
 }
 
 /**
  * Prepare the remembered Stop on `inbox` for `nodeId`, which has just opened it as its steer
- * inbox: an `interrupted` record naming it and each waiting reader without a pending interrupt,
- * carrying the Stop's `by`. The caller checks that a Stop stands and that the node holds and has
- * honored none.
+ * inbox: an `interrupted` record naming it, each waiting reader without a pending interrupt, then
+ * the other bound readers (`freeBoundReaders`); it carries the Stop's `by`. The caller checks that
+ * a Stop stands and that the node holds and has honored none.
  *
  * @param state The run's state.
  * @param inbox The name of one of the START's `Inbox(T)` params.
@@ -1838,9 +1907,21 @@ export function prepareAppliedStop(state: RunState, inbox: string, nodeId: strin
   if (typeof nodeId !== "string") throw new YianTypeError("nodeId must be a string");
   requireDeliverable(state);
   requireDeclaredInbox(state, inbox);
-  const waiting = waitingReaders(state, inbox).filter((id) => id !== nodeId && !state.waits.interrupts.has(id));
-  const by = state.waits.stops.get(inbox)?.by ?? null;
-  return prepareRecord(state, new InterruptedRecord(inbox, [nodeId, ...waiting], { by }));
+  const w = state.waits;
+  const waiting = waitingReaders(state, inbox).filter((id) => !w.interrupts.has(id));
+  // The cut is the turn's: it reaches the readers about to open the inbox too, whatever the timing.
+  const bound = freeBoundReaders(state, inbox).filter((id) => id !== nodeId);
+  const by = w.stops.get(inbox)?.by ?? null;
+  return prepareRecord(state, new InterruptedRecord(inbox, [nodeId, ...waiting, ...bound], { by }));
+}
+
+/** The inbox `nodeId`'s wiring binds as its steer inbox in the pool now (`Node.boundSteerInbox`); `null` for none. */
+function boundSteerInbox(state: RunState, nodeId: string): string | null {
+  const node = state.flow.nodes.get(nodeId);
+  if (node?.readsSteerInbox !== true) return null;
+  const override = state.wiringOverrides.get(nodeId);
+  const wiring = override === undefined ? (state.flow.wiring.get(nodeId) ?? new Map<string, unknown>()) : new Map(Object.entries(override));
+  return node.boundSteerInbox(wiring, state.pool);
 }
 
 /** The waiting nodes whose `node_waiting` named `inbox` as their steer inbox, in waiting order. */
@@ -3699,6 +3780,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
       for (const nodeId of state.inFlight) state.touched.add(nodeId);
       addCrashedAttempts(state.crashedAttempts, state.acceptedStarts, state.lastStopSequence);
       state.lastStopSequence = null;
+      state.resumeSequences.push(prepared.expectedSequence);
       // Steps and start counts outlive the segment: a retried node reads them back. One `unshift`
       // per id, last first, puts the retries ahead in order without spreading a wide list.
       for (let index = delta.retryNodeIds.length - 1; index >= 0; index--) {
@@ -4097,6 +4179,7 @@ function hasReducerContainers(state: RunState): boolean {
     isExactly(state.touched, Set) &&
     isExactly(state.producers, Map) &&
     isExactly(state.crashedAttempts, Map) &&
+    Array.isArray(state.resumeSequences) &&
     isExactly(state.depth, Map) &&
     isExactly(state.growthOwner, Map) &&
     isExactly(state.deferredPrune, Set) &&
@@ -4521,13 +4604,13 @@ function validateInboxWithdrawn(state: RunState, record: InboxWithdrawnRecord): 
 
 /**
  * Require an interrupt record to name, once each, nodes reading its declared inbox as their steer
- * inbox: in flight with `readsSteerInbox` (which inbox a running node opened is the engine's word,
- * bound at run time), or waiting with `node_waiting.steer_inbox` equal to it; none holding a
- * pending interrupt already; and every waiting reader of the inbox without one among them. It may
- * name none: the Stop is recorded for a reader that opens the inbox later (one that leaves no Stop
- * names at least one, as the record holds). While a Stop stands on the inbox, only the run applies
- * one, which carries that Stop's `by`. When a host may record one (the idle and already-stopping
- * rules) is `prepareInterrupt`'s.
+ * inbox: in flight, or queued again by a resume, with `readsSteerInbox` and wiring that binds the
+ * inbox (`Node.boundSteerInbox`), or waiting with `node_waiting.steer_inbox` equal to it; none
+ * holding a pending interrupt already, and none a resume queued again that has honored one. It may
+ * name none only when no reader is there to cut: the Stop is recorded for a reader that opens the
+ * inbox later. While a Stop stands on the inbox, only the run applies one, which carries that
+ * Stop's `by` and names exactly its cut's readers (`prepareAppliedStop`). When a host may record
+ * one (the idle, already-stopping and fence rules) is `prepareInterrupt`'s.
  */
 function validateInterrupted(state: RunState, record: InterruptedRecord): void {
   const { inbox, nodes } = record;
@@ -4548,17 +4631,41 @@ function validateInterrupted(state: RunState, record: InterruptedRecord): void {
       if (waiting.steerInbox !== inbox) {
         throw new YianRangeError(`Interrupted node ${reprText(nodeId)} waits without reading steer inbox ${reprText(inbox)}`);
       }
-    } else if (!state.inFlight.has(nodeId)) {
+    } else if (!state.inFlight.has(nodeId) && !retried(state, nodeId)) {
       throw new YianRangeError(`Interrupted node ${reprText(nodeId)} is neither in flight nor waiting`);
     } else if (!node.readsSteerInbox) {
       throw new YianRangeError(`Interrupted node ${reprText(nodeId)} reads no steer inbox`);
+    } else if (boundSteerInbox(state, nodeId) !== inbox) {
+      throw new YianRangeError(`Interrupted node ${reprText(nodeId)} isn't bound to read steer inbox ${reprText(inbox)}`);
     }
     if (w.interrupts.has(nodeId)) throw new YianRangeError(`Interrupted node ${reprText(nodeId)} already holds a pending interrupt`);
-  }
-  for (const [nodeId, waiting] of w.waiting) {
-    if (waiting.steerInbox === inbox && !w.interrupts.has(nodeId) && !nodes.includes(nodeId)) {
-      throw new YianRangeError(`Interrupted must name waiting node ${reprText(nodeId)}, which reads steer inbox ${reprText(inbox)}`);
+    // A node a resume queued again is named only as a cut would: before it ran on, still free.
+    if (retried(state, nodeId) && w._honored.has(nodeId)) {
+      throw new YianRangeError(`Interrupted node ${reprText(nodeId)}, queued again by a resume, has honored an interrupt`);
     }
+  }
+  for (const nodeId of record.unopened) {
+    // Only a live press lists them: in flight, bound to the inbox (as checked above), not waiting.
+    if (!state.inFlight.has(nodeId)) {
+      throw new YianRangeError(`Interrupted lists node ${reprText(nodeId)} as unopened, but it isn't in flight`);
+    }
+  }
+  if (stop !== undefined && record.unopened.length > 0) {
+    throw new YianRangeError(`Interrupted while a Stop stands on ${reprText(inbox)} lists no unopened node`);
+  }
+  if (stop === undefined && nodes.length > 0) return;
+  const waiting = waitingReaders(state, inbox).filter((nodeId) => !w.interrupts.has(nodeId));
+  const cut = [...waiting, ...freeBoundReaders(state, inbox)];
+  if (stop === undefined) {
+    // A record naming no one says no reader is there to cut.
+    if (cut.length === 0) return;
+    const what = waiting.length > 0 ? "waiting node" : "node";
+    throw new YianRangeError(`Interrupted must name ${what} ${reprText(cut[0]!)}, which reads steer inbox ${reprText(inbox)}`);
+  }
+  // The run applies a Stop to exactly its cut's readers, the opener among them.
+  if (cut.length !== nodes.length || !cut.every((nodeId) => nodes.includes(nodeId))) {
+    const names = [...cut].sort(compareCodeUnits).map(reprText).join(", ");
+    throw new YianRangeError(`Interrupted while a Stop stands on ${reprText(inbox)} must name exactly its readers ${names}`);
   }
 }
 
@@ -7168,6 +7275,7 @@ function requirePristine(state: RunState): void {
     state.inputsCommitted === false &&
     state.crashedAttempts.size === 0 &&
     state.lastStopSequence === null &&
+    state.resumeSequences.length === 0 &&
     state.gated === false &&
     state.result === null &&
     state.terminalUnreachableFailure === null &&

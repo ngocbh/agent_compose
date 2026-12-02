@@ -385,10 +385,10 @@ const EARLY: Partial<Record<BackgroundMove, string>> = {
  * inside its host's call, so its move runs a microtask later, in the window's own async context.
  * Only once the yield is written does the call's signal stop following `group`'s, so a call that
  * didn't move dies with its group. Then the process adopts it, its end rendered by `callEnd`, and
- * this resolves with `Moved`. A call whose inbox has an interrupt-cancel recorded after its reply
- * (`NodeBackground.cancelledSince`), whatever moved it, is cancelled at its yield instead: the
- * yield records `cancelled`, the model reads that the interrupt cancelled it, and the call is
- * aborted and never adopted. A call whose signal aborted (a stop, or a sibling's failure) before
+ * this resolves with `Moved`. A call with an interrupt-cancel of its agent, or of its inbox,
+ * recorded after its reply (`NodeBackground.cancelledSince`), whatever moved it, is cancelled at its
+ * yield instead: the yield records `cancelled`, the model reads that the interrupt cancelled it,
+ * and the call is aborted and never adopted. A call whose signal aborted (a stop, or a sibling's failure) before
  * its yield doesn't move. A label claim, an owner id or a yield write that throws gives the label
  * back and stops the window, and this rejects with what it threw, the call still in its group; an
  * adoption that throws aborts the call and rejects too.
@@ -444,7 +444,7 @@ export function windowed(call: WindowedCall, group: AbortSignal, ports: WindowPo
         const label = failed === null ? (given?.label ?? call.plan.stem) : call.tool;
         claim = background.claimLabel(label, call.tool, call.plan.stem, failed);
         const { handle, inbox, tool } = call;
-        const cancelled = background.cancelledSince(inbox, call.replySeq);
+        const cancelled = background.cancelledSince(inbox, call.node, call.replySeq);
         fields = { handle, inbox, tool, label: claim.label, owner: background.owner(), moved: how, cancelled };
         const seconds = Math.max(0, Math.round((ports.scheduler.now() - call.startedAt) / 1000));
         text = cancelled

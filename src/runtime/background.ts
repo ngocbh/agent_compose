@@ -20,7 +20,10 @@ import {
   BackgroundSettledRecord,
   InboxWithdrawnRecord,
   InterruptedRecord,
+  NodeFailedRecord,
+  NodeRoutedRecord,
   NodeStepRecord,
+  NodeSucceededRecord,
   PoolCommitRecord,
   type RunRecord,
   recordTimeMs,
@@ -89,16 +92,32 @@ const CALL_KEYS = [
 
 /**
  * The background calls a run's records build, by handle, in yield order, and the seq of the latest
- * interrupt that cancelled each steer inbox's calls.
+ * interrupt that cancelled the calls each steer inbox's readers, or each named reader, move.
  */
 export class BackgroundState {
   readonly calls = new Map<string, BackgroundCall>();
-  /** By inbox: the seq of the latest `interrupted` with `cancel_background`, or `background_cancelled` by an interrupt. */
+  /**
+   * By inbox: the seq of the latest `background_cancelled` by an interrupt, or `interrupted` with
+   * `cancel_background` that named no agent.
+   */
   readonly interruptCancels = new Map<string, number>();
+  /**
+   * By unsettled node: the seq of the latest `interrupted` with `cancel_background` that named it,
+   * or found it stopping on its inbox.
+   */
+  readonly nodeCancels = new Map<string, number>();
+  /** By unsettled node an `interrupted` record named: that record's inbox, which it is stopping on. */
+  readonly interrupted = new Map<string, string>();
 
   /** Return the plain JSON form, each map as its entries in order. */
-  toJSON(): { calls: [string, BackgroundCall][]; interruptCancels: [string, number][] } {
-    return { calls: [...this.calls], interruptCancels: [...this.interruptCancels] };
+  toJSON(): {
+    calls: [string, BackgroundCall][];
+    interruptCancels: [string, number][];
+    nodeCancels: [string, number][];
+    interrupted: [string, string][];
+  } {
+    const { calls, interruptCancels, nodeCancels, interrupted } = this;
+    return { calls: [...calls], interruptCancels: [...interruptCancels], nodeCancels: [...nodeCancels], interrupted: [...interrupted] };
   }
 
   /**
@@ -108,23 +127,38 @@ export class BackgroundState {
    * @throws RangeError when `json` isn't such a form.
    */
   static fromJSON(json: unknown): BackgroundState {
-    const sized = isRecord(json) && Object.keys(json).length === 2;
-    const [entries, cancels] = sized ? [json["calls"], json["interruptCancels"]] : [];
-    if (!Array.isArray(entries) || !Array.isArray(cancels)) {
-      throw new YianRangeError("background JSON must hold exactly calls and interruptCancels, arrays");
+    const sized = isRecord(json) && Object.keys(json).length === 4;
+    const lists: unknown[] = sized ? [json["calls"], json["interruptCancels"], json["nodeCancels"], json["interrupted"]] : [];
+    if (!sized || !lists.every(Array.isArray)) {
+      throw new YianRangeError("background JSON must hold exactly calls, interruptCancels, nodeCancels and interrupted, arrays");
     }
+    const [entries, cancels, nodeCancels, interrupted] = lists as unknown[][];
     const state = new BackgroundState();
-    for (const entry of entries) {
+    for (const entry of entries!) {
       const [handle, call] = Array.isArray(entry) && entry.length === 2 ? entry : [];
       if (typeof handle !== "string") throw new YianRangeError("background JSON calls must be [handle, call] pairs");
       state.calls.set(handle, callFromJson(call, handle));
     }
-    for (const entry of cancels) {
+    for (const entry of cancels!) {
       const [inbox, seq] = Array.isArray(entry) && entry.length === 2 ? [entry[0], intOrNull(entry[1])] : [];
       if (typeof inbox !== "string" || seq === null || seq === undefined) {
         throw new YianRangeError("background JSON interruptCancels must be [inbox, seq] pairs");
       }
       state.interruptCancels.set(inbox, seq);
+    }
+    for (const entry of nodeCancels!) {
+      const [node, seq] = Array.isArray(entry) && entry.length === 2 ? [entry[0], intOrNull(entry[1])] : [];
+      if (typeof node !== "string" || seq === null || seq === undefined) {
+        throw new YianRangeError("background JSON nodeCancels must be [node, seq] pairs");
+      }
+      state.nodeCancels.set(node, seq);
+    }
+    for (const entry of interrupted!) {
+      const [node, inbox] = Array.isArray(entry) && entry.length === 2 ? entry : [];
+      if (typeof node !== "string" || typeof inbox !== "string") {
+        throw new YianRangeError("background JSON interrupted must be [node, inbox] pairs");
+      }
+      state.interrupted.set(node, inbox);
     }
     return state;
   }
@@ -319,9 +353,11 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
  * own `by` makes the note it takes owed, as a held end's settle is, unless the call was cancelled;
  * any other that takes the send of its end leaves it `withdrawn`. A `background_cancelled` settles
  * each call it names `cancelled`, which then owes nothing, as an `interrupted` that cancels
- * background calls settles each one open on its inbox; either, by an interrupt, is kept as the
- * inbox's latest interrupt-cancel. A handle already in the map is never opened again, and a send
- * the run would refuse (`backgroundSendRefusal`) changes nothing.
+ * background calls settles each one open on its inbox. An `interrupted` that cancels is kept as
+ * the latest interrupt-cancel of each agent it names or that an earlier one of its inbox named
+ * (still stopping), or, naming none, of its inbox, as a `background_cancelled` by an interrupt
+ * is; a node's is dropped as it settles. A handle already in the map is never opened again, and a
+ * send the run would refuse (`backgroundSendRefusal`) changes nothing.
  */
 export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly seq: number; readonly record: RunRecord }): void {
   const { seq, record } = envelope;
@@ -355,10 +391,28 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     return;
   }
   if (record instanceof InterruptedRecord) {
+    // The cut ends the scopes of its agents' flow calls, and the nodes inside them settle.
+    const inScope = (nodeId: string) => record.nodes.some((named) => nodeId.startsWith(`${named}/`));
+    for (const map of [b.nodeCancels, b.interrupted]) for (const nodeId of map.keys()) if (inScope(nodeId)) map.delete(nodeId);
+    for (const nodeId of record.nodes) if (!inScope(nodeId)) b.interrupted.set(nodeId, record.inbox);
     if (!record.cancelBackground) return;
     for (const call of openOnInbox(b, record.inbox)) cancelAt(call, seq, "interrupt");
-    b.interruptCancels.set(record.inbox, seq);
+    // The cut reaches the moves of the replies it named and of those already stopping on its inbox;
+    // naming none, those of the inbox's readers. The fold knows no turns, so a fenced press also
+    // reaches an agent of the next turn that an earlier interrupt is still stopping.
+    if (record.nodes.length === 0) b.interruptCancels.set(record.inbox, seq);
+    for (const [nodeId, inbox] of b.interrupted) if (inbox === record.inbox) b.nodeCancels.set(nodeId, seq);
     return;
+  }
+  // A settled node moves no more calls: its own, and its scope's for a flow call's failure.
+  const settled =
+    record instanceof NodeSucceededRecord || record instanceof NodeRoutedRecord
+      ? (nodeId: string) => nodeId === record.nodeId
+      : record instanceof NodeFailedRecord
+        ? (nodeId: string) => nodeId === record.failure.nodeId || (record.scope !== null && nodeId.startsWith(`${record.scope}/`))
+        : null;
+  if (settled !== null) {
+    for (const map of [b.nodeCancels, b.interrupted]) for (const nodeId of map.keys()) if (settled(nodeId)) map.delete(nodeId);
   }
   if (record instanceof InboxWithdrawnRecord) {
     // A withdraw by a call's own `by` is a hold's, so the note is owed, unless the call was
@@ -424,10 +478,10 @@ export function settleAtEnd(b: BackgroundState, seq: number): void {
   for (const call of b.calls.values()) cancelAt(call, seq, "run_end");
 }
 
-/** Whether an interrupt recorded after the record at `seq` cancelled the calls of `inbox`. */
-export function cancelledSince(b: BackgroundState, inbox: string, seq: number): boolean {
-  const at = b.interruptCancels.get(inbox);
-  return at !== undefined && at > seq;
+/** Whether an interrupt recorded after the record at `seq` cancelled the calls `node` moves on `inbox`. */
+export function cancelledSince(b: BackgroundState, inbox: string, node: string, seq: number): boolean {
+  const after = (at: number | undefined) => at !== undefined && at > seq;
+  return after(b.interruptCancels.get(inbox)) || after(b.nodeCancels.get(node));
 }
 
 /** Return the open calls of `inbox`, in yield order. */

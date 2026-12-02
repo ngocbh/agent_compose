@@ -668,6 +668,17 @@ export class AgentNode extends Node {
     return reserved;
   }
 
+  /** The inbox `steer_inbox:` binds in `pool`; `null` without one, or when it doesn't resolve to an inbox. */
+  override boundSteerInbox(nodeWiring: ReadonlyMap<string, unknown>, pool: VariablePool): string | null {
+    if (!this.steerInbox || !nodeWiring.has(STEER_INBOX_KEY)) return null;
+    try {
+      return inboxName(resolveSource(nodeWiring.get(STEER_INBOX_KEY), pool));
+    } catch {
+      // A binding that doesn't resolve binds no inbox now; the node's own run fails on it.
+      return null;
+    }
+  }
+
   /** Name the reserved `__llm_config`, `__steer_inbox` and `__memory_<input>` keys as the authored fields. */
   override reservedKeyLabel(key: string): string {
     if (key === LLM_CONFIG_KEY) return "llm_config";
