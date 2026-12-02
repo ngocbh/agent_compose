@@ -81,7 +81,7 @@ expect:
       [node_succeeded, loop#0/heard, {commit: 18}],
       [node_started, loop#0/chat],
       [node_step, loop#0/chat, {n: 1, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{arguments: {}, id: c1, name: build, type: tool_call}], role: assistant}, purpose: chat, request_sha256: 32225a5901c70b403b5a5014746e9dbd23d9c6c18aa9ccf900abfe735e9a85a7, response_id: null, usage: null}}],
-      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: shell 3, moved: at_once, owner: o1, tool: build}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `shell 3` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it.\n\n$ make\nbuilding..."}}],
+      [node_step, loop#0/chat, {n: 2, step: {background: {cancelled: false, handle: r1/loop#0/chat/1/0, inbox: m, label: shell 3, moved: at_once, owner: o1, tool: build, attempt: 1}, call_id: c1, is_error: false, kind: tool_result, output: "Still running in the background as `shell 3` (handle `r1/loop#0/chat/1/0`, 0 s so far). You'll be told when it ends; don't poll it.\n\n$ make\nbuilding..."}}],
       [node_step, loop#0/chat, {n: 3, step: {finish: null, kind: model_call, model: gpt-5.5, output: {format: yian.message.v1, parts: [{text: started, type: text}], role: assistant}, purpose: chat, request_sha256: f7f27b6c255ed41a920c31970b773f8ebd34b0972851ccdcab04a9634f30a392, response_id: null, usage: null}}],
       [pool_commit, loop#0/chat, {value: started}],
       [pool_commit, loop#0/chat, {key: loop#0/chat.new_messages, steps: [21, 22, 23]}],

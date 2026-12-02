@@ -37,6 +37,8 @@ export interface Told {
   readonly quiet: boolean;
   readonly seq: number;
   readonly outcome: CallEnd["outcome"] | "lost" | null;
+  /** Whether it tells of a re-attach after a restart that the host's gate refused or held. */
+  readonly reattach?: true;
 }
 
 /** What an owner's notes reach the log, the host and the hold through. */

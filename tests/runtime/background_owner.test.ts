@@ -277,7 +277,7 @@ function mapWith(labels: readonly string[]): BackgroundState {
   const map = new BackgroundState();
   labels.forEach((label, index) => {
     const handle = `r/chat/1/${index}`;
-    const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", startedAt: 0, yieldSeq: 9 + index, moved: "window" };
+    const call = { handle, inbox: "m", tool: "build", label, node: "chat", owner: "o1", attempt: 1, startedAt: 0, yieldSeq: 9 + index, moved: "window" };
     map.calls.set(handle, { ...call, moved: "window", state: "open", outcome: null, delivered: null, settledAt: null, why: null, notes: 0, sent: [], owed: [], endSent: null });
   });
   return map;
@@ -736,7 +736,7 @@ function recordLine(seq: number, record: RunRecord): string {
 
 /** The yield of call `handle`, `build 1` of agent `chat`, which opens it. */
 function yieldOf(handle: string): NodeStepRecord {
-  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", cancelled: false };
+  const background = { handle, inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "at_once", attempt: 1n, cancelled: false };
   return new NodeStepRecord("chat", 2, { kind: "tool_result", call_id: "c1", started_at: "2026-01-01T00:00:00.000Z", output: "Still running.", is_error: false, background });
 }
 
@@ -861,7 +861,7 @@ function runCalls(...each: { handle: string; owner: string; owed?: number[] }[])
   for (const { handle, owner, owed = [] } of each) {
     const settled = owed.length > 0;
     b.calls.set(handle, {
-      handle, inbox: "m", tool: "build", label: `build ${b.calls.size + 1}`, node: "chat", owner, startedAt: 0, yieldSeq: 1,
+      handle, inbox: "m", tool: "build", label: `build ${b.calls.size + 1}`, node: "chat", owner, attempt: 1, startedAt: 0, yieldSeq: 1,
       moved: "window", state: settled ? "settled" : "open", outcome: settled ? "done" : null, delivered: settled ? "held" : null,
       settledAt: settled ? owed[0]! : null, why: null, notes: 0, sent: [], owed, endSent: null,
     });

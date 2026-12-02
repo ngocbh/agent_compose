@@ -447,8 +447,10 @@ const calls = backgroundCalls(log); // [{ handle, state: "open", live: false, ..
   `BackgroundDetached`, an end that comes later is dropped, and no more of its notes go. Nothing is
   appended, so the calls stay open, as after a crash, until the run's next `advance`
   [reconciles](#after-a-restart) them. A call a segment still running here moves afterwards is
-  detached as it moves. It never throws for a log that is gone. Detaching is no stop: abort the
-  run's `signal`, or `cancelBackground`, to end the calls.
+  detached as it moves. It never throws for a log that is gone. A resumable tool that keeps its
+  work outside the process, such as a shell, may leave it running on `BackgroundDetached`, find it
+  again by `ctx.callId` when the call re-attaches, and stop it on any other reason. Detaching is no
+  stop: abort the run's `signal`, or `cancelBackground`, to end the calls.
 - Each process that runs calls of a run is an **owner** with an id of its own, recorded on each
   call, and holds a lease while it does: the lock file `<log>.bg-<owner>.lock` beside the log,
   removed once its last call settles and it owes no note, or at detach. A crash leaves the file,
@@ -471,10 +473,24 @@ lock, before it moves the run:
 
 - **An open call no live owner runs**, because its owner's lease is free (its process exited or
   detached), or because this process's owner no longer runs it (its end note couldn't be sent),
-  gets a quiet **lost note**: an action of the tool `background`, signed by its label, keyed
-  `background:<handle>:lost`, saying ``build 1 (handle `…`) is run by no process any more:
-  outcome unknown; check before retrying.`` It settles the call `lost`, and `onNote` hears `end`
-  with `outcome: "lost"` and `quiet: true`. A resumable tool's call is settled lost too.
+  **re-attaches** when its tool is resumable and the `advance` gives it: the notes it owes go
+  first, `background_attached` names this process's owner and the attempt after the one the call
+  moved at, and the tool runs again with the same `ctx.callId`, that `ctx.attempt`, and
+  `ctx.background.moved` already aborted. It keeps its label, its first start (so its time limit
+  doesn't start over) and its notes' numbers. Its arguments are the model's, checked again; with a
+  [`beforeToolCall`](#gate-tool-calls) hook the call is asked about again, with `attempt` above 1
+  and no `scopes`, and a host stop meanwhile is the stop. With no hook, a tool that sets
+  `refuseUngated` isn't run again.
+  - A refusal (the hook's, `refuseUngated`, or arguments that no longer pass) settles it `failed`:
+    its end note says ``The host refused to resume it after a restart: …. How its first run ended
+    is unknown; check before retrying.``
+  - A hold (`pending()`) can't wait for a call that may have run: it gets a lost note.
+  - For both, `onNote` hears `reattach: true`, and its `kind` is the gate's ruling, `refused` or
+    `held`. Stop then any work you kept outside the process for that call id.
+  - Any other call gets a quiet **lost note**: an action of the tool `background`, signed by its
+    label, keyed `background:<handle>:lost`, saying ``build 1 (handle `…`) is run by no process any
+    more: outcome unknown; check before retrying.`` It settles the call `lost`, and `onNote` hears
+    `end` with `outcome: "lost"` and `quiet: true`.
 - **A note no live owner will send**, a dead owner's or one this owner no longer holds, goes again,
   keyed `background:<handle>:end:again:<seq>`, read from the log; a held end is written again with
   no time, since when it ended is unknown there. While a hold stands in this process, the lost note

@@ -63,7 +63,6 @@ import { ArgumentsTooDeepError, type ChatModel, parseDeepArguments } from "../..
 import { RouteModel } from "../../llm/executor.ts";
 import { scrubCallCredentials } from "../../llm_clients/connection.ts";
 import {
-  copyJson,
   Message,
   Request,
   type Response,
@@ -80,11 +79,12 @@ import { ASK_USER, type BackgroundContext, isPending } from "../../tools/context
 import { isReportedToolError, isToolCheckError, ReportedToolError } from "../../tools/errors.ts";
 import {
   type BeforeToolCall,
-  checkGateTarget,
-  checkGateText,
   type FlowCallScope,
   GATE_FAILED_TEXT,
   type GatedCall,
+  gatedCall as gatedView,
+  type GateRuling,
+  gateRuling,
   isThenable,
   type ToolSource,
 } from "../../tools/gate.ts";
@@ -96,10 +96,10 @@ import {
   requestToolSpecs,
 } from "../../tools/grants.ts";
 import { type CheckedCall, ToolSet } from "../../tools/registry.ts";
-import { YianRangeError, YianTypeError } from "../../typesys/errors.ts";
-import { freezeParsed, type JsonObject } from "../../typesys/json.ts";
+import { YianRangeError } from "../../typesys/errors.ts";
+import type { JsonObject } from "../../typesys/json.ts";
 import { formatRecordTime, parseDuration } from "../../typesys/temporal.ts";
-import { isRecord, rejectDeepNesting, type Type, TypeCheckError, type ValueRecord } from "../../typesys/values.ts";
+import { rejectDeepNesting, type Type, TypeCheckError, type ValueRecord } from "../../typesys/values.ts";
 import { CapabilityFault, Output, Pending, type RebuiltRequest, type RebuiltRequests, type ShownEnd, type SteerInbox } from "../base.ts";
 import type { CallView } from "../contracts.ts";
 import {
@@ -1783,7 +1783,6 @@ type GateAnswer = { readonly value: unknown } | { readonly fault: unknown };
  * A valid decision of the hook: run the call, with its note (`null` for none), refuse it with the
  * text the model reads, or hold it.
  */
-type GateRuling = { readonly note: string | null } | { readonly refuse: string } | { readonly hold: true };
 
 /**
  * One call the hook is asked about and what it sees of it, with why its target failed, which
@@ -1895,20 +1894,10 @@ function gatedCall(turn: ToolTurn, planned: AskedCall, groupEnd: number): Asked 
   if (callId === undefined) {
     throw new AgentLoopError(`agent node ${reprText(turn.ctx.nodeId)}: beforeToolCall checks tool calls only in a run`);
   }
-  const args = freezeParsed(copyJson(call.arguments!));
   const scopes = turn.ctx.steps?.flowCalls() ?? NO_SCOPES;
-  let target: Readonly<JsonObject> | null = null;
-  let fault: string | null = null;
-  try {
-    target = checkGateTarget(planned.target.read(), "its result");
-    if (target !== null) fault = turn.steps.holdTooLarge(holdFields(turn, planned, target, groupEnd));
-  } catch (error) {
-    fault = faultText(error);
-  }
-  if (fault !== null) target = null;
-  const node = turn.ctx.nodeId;
-  const gated: GatedCall = { callId, node, tool: call.name, source, arguments: args, target, scopes, attempt };
-  return { planned, call: Object.freeze(gated), fault };
+  const fields = { callId, node: turn.ctx.nodeId, tool: call.name, source, arguments: call.arguments!, scopes, attempt };
+  const fits = (target: Readonly<JsonObject>) => turn.steps.holdTooLarge(holdFields(turn, planned, target, groupEnd));
+  return { planned, ...gatedView(fields, () => planned.target.read(), fits) };
 }
 
 /**
@@ -1937,48 +1926,13 @@ function decide(
       refusals.set(planned, planned.target.failed);
       continue;
     }
-    try {
-      const answer = answers.get(planned)!;
-      if ("fault" in answer) throw answer.fault;
-      ruling = checkDecision(answer.value);
-    } catch (error) {
-      const where = `node ${reprText(turn.ctx.nodeId)}: beforeToolCall failed for tool ${reprText(planned.call.name)}`;
-      warn(`${where}: ${faultText(error)}; the call is refused`);
-      ruling = { refuse: GATE_FAILED_TEXT };
-    }
+    const where = `node ${reprText(turn.ctx.nodeId)}: beforeToolCall failed for tool ${reprText(planned.call.name)}`;
+    ruling = gateRuling(answers.get(planned)!, where, warn);
     if ("refuse" in ruling) refusals.set(planned, ruling.refuse);
     else if ("hold" in ruling) holds.add(planned);
     else if (ruling.note !== null) notes.set(planned, ruling.note);
   }
   return { refusals, notes, holds };
-}
-
-/**
- * Return `value` as a ruling when it is a valid decision: `undefined`, a plain object
- * `{run: true}` or `{run: true, note}` (a `note` that is `undefined` is none), `{refuse}`, each
- * text passing `checkGateText`, or `pending()`.
- *
- * @throws TypeError or RangeError for anything else.
- */
-function checkDecision(value: unknown): GateRuling {
-  if (value === undefined) return { note: null };
-  if (isPending(value)) return { hold: true };
-  const shapes = "a decision must be undefined, {run: true}, {run: true, note} or {refuse}";
-  if (!isRecord(value)) throw new YianTypeError(shapes);
-  const keys = Object.keys(value);
-  if (keys.length === 1 && keys[0] === "refuse") return { refuse: checkGateText(value["refuse"], "refuse") };
-  if (!keys.every((key) => key === "run" || key === "note") || value["run"] !== true) throw new YianTypeError(shapes);
-  const note = Object.hasOwn(value, "note") ? value["note"] : undefined;
-  return { note: note === undefined ? null : checkGateText(note, "note") };
-}
-
-/** The message of `error` for a warning; never throws. */
-function faultText(error: unknown): string {
-  try {
-    return error instanceof Error ? error.message : String(error);
-  } catch {
-    return typeof error;
-  }
 }
 
 /** Write `planned`'s refusal, `text`, as its `refused` result, then its brackets. */
@@ -2052,7 +2006,7 @@ function runInWindow(turn: ToolTurn, planned: PlannedCall, startedAt: number, gr
   const inbox = ctx.steerInbox!.inbox;
   const signals = { steered: steered.signal, interrupted: interrupted.signal };
   const replySeq = ctx.steps!.seqOf(turn.n);
-  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, replySeq, startedAt, ...signals };
+  const facts = { plan: plan!, handle: handle!, tool: call.name, inbox, node: ctx.nodeId, replySeq, startedAt, attempt: planned.attempt, ...signals };
   return windowed(facts, group, { background: ctx.background!, scheduler: ctx.scheduler ?? realScheduler, invoke, write });
 }
 

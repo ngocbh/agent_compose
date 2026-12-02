@@ -272,8 +272,9 @@ A resume does this:
 1. Takes the log's lock, and drops a cut-off last line.
 2. Checks every record and the flow's fingerprint.
 3. Replays the log.
-4. Settles each [background call](/agents/#background-calls) no live process runs with a quiet lost
-   note, and sends again the notes a dead process owed (see
+4. Re-attaches each [background call](/agents/#background-calls) of a resumable tool no live
+   process runs, settles any other with a quiet lost note, and sends again the notes a dead process
+   owed (see
    [After a restart](/embedding/#after-a-restart)).
 5. Writes `run_resumed`, listing the nodes that started but never finished.
 6. Runs those nodes again first, then carries on with the rest of the graph.

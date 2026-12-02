@@ -101,6 +101,7 @@ import { NodeState } from "./common.ts";
 import { rebuildDerived } from "./eval_node.ts";
 import {
   type BackgroundCancelBy,
+  BackgroundAttachedRecord,
   BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
@@ -378,6 +379,8 @@ export class RunState {
   readonly waits = new WaitsState();
   /** The run's background calls by handle, kept for the whole run. */
   readonly background = new BackgroundState();
+  /** The model's arguments of each open background call, by handle, which a re-attach after a restart needs; a scan has none. */
+  readonly reattach = new Map<string, Readonly<JsonObject>>();
   /** Each send's value by its seq, kept until its consumer settles. */
   readonly inboxEvents = new Map<number, TypedValue>();
   /** Who made each send whose call said, by its seq, kept as `inboxEvents` keeps its value. */
@@ -884,6 +887,12 @@ interface BackgroundCancelledDelta {
   readonly handles: readonly string[];
 }
 
+/** A restart's re-attach of a background call; the background fold applies it. */
+interface BackgroundAttachedDelta {
+  readonly kind: "backgroundAttached";
+  readonly handle: string;
+}
+
 /** Interrupting steer-inbox readers; the waits fold applies it. `closedCalls` are the host calls it closes. */
 interface InterruptedDelta {
   readonly kind: "interrupted";
@@ -930,7 +939,8 @@ interface FrontierPlan extends PlanAnchors {
     | InboxWithdrawnDelta
     | InterruptedDelta
     | BackgroundSettledDelta
-    | BackgroundCancelledDelta;
+    | BackgroundCancelledDelta
+    | BackgroundAttachedDelta;
 }
 
 /** The touched coordinates of one successful output commit. */
@@ -1540,6 +1550,36 @@ function settleRefusal(state: RunState, record: BackgroundSettledRecord): { reas
   const size = record.result === null ? 0 : eventBytes(record.result);
   if (size <= state.runDefaults.maxEventBytes) return null;
   return { reason: "too_large", message: eventTooLarge(`the result of background call ${handle}`, size, state) };
+}
+
+/**
+ * Prepare a restart's re-attach of the open background call `attach.handle`: owner `attach.owner`
+ * runs it again as attempt `attach.attempt`, one more than its last.
+ *
+ * @throws DeliveryRefused, in this order: `ended` once the run has a terminal result; `not_started`
+ *   before its run start is complete; `unknown_call` when the run has no call of the handle,
+ *   `settled` once it settled.
+ * @throws RangeError when `attach` is no `BackgroundAttachedRecord`'s fields, or its attempt isn't
+ *   one more than the call's.
+ */
+export function prepareBackgroundAttached(state: RunState, attach: ConstructorParameters<typeof BackgroundAttachedRecord>[0]): PreparedTransition {
+  if (!isExactly(state, RunState)) throw new YianTypeError("prepareBackgroundAttached expects a RunState");
+  requireDeliverable(state);
+  const record = new BackgroundAttachedRecord(attach);
+  const refused = attachRefusal(state, record);
+  if (refused === null) return prepareRecord(state, record);
+  if (refused.reason === undefined) throw new YianRangeError(refused.message);
+  throw new DeliveryRefused(refused.reason, refused.message);
+}
+
+/** Why the run refuses `record`: no open call has its handle, or its attempt isn't the next; `null` when it doesn't. */
+function attachRefusal(state: RunState, record: BackgroundAttachedRecord): { reason?: DeliveryRefusal; message: string } | null {
+  const call = state.background.calls.get(record.handle);
+  const handle = reprText(record.handle);
+  if (call === undefined) return { reason: "unknown_call", message: `the run has no background call ${handle}` };
+  if (call.state !== "open") return { reason: "settled", message: `background call ${handle} already settled` };
+  if (record.attempt !== call.attempt + 1) return { message: `background call ${handle} is at attempt ${call.attempt}, not ${record.attempt - 1}` };
+  return null;
 }
 
 /**
@@ -2630,6 +2670,7 @@ const FRONTIER_RECORDS = [
   InterruptedRecord,
   BackgroundSettledRecord,
   BackgroundCancelledRecord,
+  BackgroundAttachedRecord,
 ] as const;
 
 /**
@@ -2765,6 +2806,10 @@ export function prepareRecord(
     const refused = cancelRefusal(state, canonical);
     if (refused !== null) throw new YianRangeError(refused);
     delta = { kind: "backgroundCancelled", handles: canonical.handles };
+  } else if (isExactly(canonical, BackgroundAttachedRecord)) {
+    const refused = attachRefusal(state, canonical);
+    if (refused !== null) throw new YianRangeError(refused.message);
+    delta = { kind: "backgroundAttached", handle: canonical.handle };
   } else if (isExactly(canonical, InboxClosedRecord)) {
     validateInboxClosed(state, canonical);
     delta = { kind: "inboxClosed", inbox: canonical.inbox };
@@ -2820,6 +2865,7 @@ function frontierObservers(record: RunRecord, delta: FrontierPlan["delta"]): Run
     case "withdrawn":
     case "backgroundSettled":
     case "backgroundCancelled":
+    case "backgroundAttached":
       return [];
   }
 }
@@ -3529,8 +3575,27 @@ export function commitPrepared(log: RunLog, state: RunState, prepared: PreparedT
   const envelope = { seq: prepared.expectedSequence, record: prepared.record };
   applyWaitsRecord(state.waits, envelope);
   applyBackgroundRecord(state.background, envelope);
+  keepReattach(state, envelope);
   if (!ended && state.result !== null) settleAtEnd(state.background, envelope.seq);
   return observers;
+}
+
+/**
+ * Keep, while it is open, the model's arguments of the call the yield `envelope` opened, as the
+ * node's latest reply holds them, since a settled node forgets its reply; drop those of a call that
+ * settled. A re-attach after a restart reads them.
+ */
+function keepReattach(state: RunState, { seq, record }: { readonly seq: number; readonly record: RunRecord }): void {
+  for (const handle of state.reattach.keys()) if (state.background.calls.get(handle)?.state !== "open") state.reattach.delete(handle);
+  if (!(record instanceof NodeStepRecord) || record.step["kind"] !== "tool_result" || !isRecord(record.step["background"])) return;
+  const handle = String(record.step["background"]["handle"]);
+  const call = state.background.calls.get(handle);
+  if (call?.yieldSeq !== seq || call.state !== "open") return;
+  const at = latestReply(state, record.nodeId);
+  const reply = at === null ? null : state.nodeSteps.get(record.nodeId)?.[at - 1]?.["output"];
+  const parts = isRecord(reply) && Array.isArray(reply["parts"]) ? reply["parts"] : [];
+  const part = parts.find((each): each is JsonObject => isRecord(each) && each["type"] === "tool_call" && each["id"] === record.step["call_id"]);
+  if (part !== undefined && isRecord(part["arguments"])) state.reattach.set(handle, part["arguments"] as JsonObject);
 }
 
 /**
@@ -3767,6 +3832,8 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     if (delta.handle !== record.handle) throw new YianRangeError("frontier settle delta disagrees with its record");
   } else if (isExactly(record, BackgroundCancelledRecord) && delta.kind === "backgroundCancelled") {
     if (!sameItems(delta.handles, record.handles)) throw new YianRangeError("frontier cancel delta disagrees with its record");
+  } else if (isExactly(record, BackgroundAttachedRecord) && delta.kind === "backgroundAttached") {
+    if (delta.handle !== record.handle) throw new YianRangeError("frontier re-attach delta disagrees with its record");
   } else {
     throw new YianTypeError("frontier record and prevalidated delta disagree");
   }
@@ -3843,6 +3910,7 @@ function commitFrontier(log: RunLog, state: RunState, prepared: PreparedTransiti
     case "inboxClosed":
     case "backgroundSettled":
     case "backgroundCancelled":
+    case "backgroundAttached":
       break;
   }
   state.nextSequence = prepared.expectedSequence + 1;
@@ -7296,6 +7364,7 @@ function requirePristine(state: RunState): void {
     state.withdrawnSeqs.length === 0 &&
     state.sendKeys.size === 0 &&
     state.background.calls.size === 0 &&
+    state.reattach.size === 0 &&
     state.waits.waiting.size === 0 &&
     state.waits.calls.size === 0 &&
     state.waits.inboxes.size === 0 &&

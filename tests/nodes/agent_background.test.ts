@@ -133,7 +133,7 @@ test("a call past its window moves: the model reads still running, and the yield
   expect(output).toEqual(new Output("started it"));
   const text = "Still running in the background as `build 1` (handle `r/chat/1/0`, 5 s so far). You'll be told when it ends; don't poll it.";
   expect(toolResultText(model.requests[1]!, "c1")).toBe(text);
-  expect(yieldOf(steps, "c1")).toEqual({ handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", cancelled: false });
+  expect(yieldOf(steps, "c1")).toEqual({ handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window", attempt: 1n, cancelled: false });
   expect(results(steps)[0]).toMatchObject({ output: text, is_error: false, started_at: "1970-01-01T00:00:00.000Z" });
   // The finished event carries what the model reads.
   expect(test.events.filter((event) => event instanceof ToolCallFinished).map((event) => (event as ToolCallFinished).result)).toEqual([text]);
@@ -308,7 +308,7 @@ test("a steer's move runs in the window's own context, never inside the sender's
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
   const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 }, watchSeconds: 1 });
   const map = new BackgroundState();
-  map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4, why: null, notes: 0, sent: [], owed: [], endSent: null });
+  map.calls.set("r/old/1/0", { handle: "r/old/1/0", inbox: "m", tool: "build", label: "build 1", node: "old", owner: "o1", attempt: 1, startedAt: 0, yieldSeq: 3, moved: "window", state: "settled", outcome: "done", delivered: "note", settledAt: 4, why: null, notes: 0, sent: [], owed: [], endSent: null });
   const labels = { people: ["the user"], reserved: {} };
   const background = { ...fakeBackground(), claimLabel: (label: string, tool: string, stem: string) => log.claimLabel(label, map, tool, stem, labels) };
   const scheduler = virtualScheduler(0);
@@ -347,7 +347,7 @@ test("a steer that lands just after the call ended in its window moves nothing: 
   const steer = new AbortController();
   const writes: string[] = [];
   let done: Promise<unknown> = Promise.resolve();
-  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000, timeLimitS: null }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", replySeq: 1, startedAt: 0, steered: steer.signal, interrupted: new AbortController().signal };
+  const call = { plan: { stem: "build", waitMs: 5_000, ask: null, graceMs: 2_000, timeLimitS: null }, handle: "r/chat/1/0", tool: "build", inbox: "m", node: "chat", replySeq: 1, startedAt: 0, attempt: 1, steered: steer.signal, interrupted: new AbortController().signal };
   const ports = {
     background: fakeBackground(),
     scheduler: virtualScheduler(0),

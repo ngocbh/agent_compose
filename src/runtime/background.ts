@@ -15,6 +15,7 @@ import { YianRangeError } from "../typesys/errors.ts";
 import type { JsonObject } from "../typesys/json.ts";
 import { isRecord } from "../typesys/values.ts";
 import {
+  BackgroundAttachedRecord,
   BackgroundCancelledRecord,
   type BackgroundSend,
   BackgroundSettledRecord,
@@ -55,8 +56,10 @@ export interface BackgroundCall {
   readonly label: string;
   /** The node that made the call; provenance only. */
   readonly node: string;
-  /** The id of the process that runs it. */
-  readonly owner: string;
+  /** The id of the process that runs it; a re-attach changes it. */
+  owner: string;
+  /** Its attempt: 1 at its yield, one more at each re-attach. */
+  attempt: number;
   /** When the call started, in epoch milliseconds. */
   readonly startedAt: number;
   /** The seq of its yield. */
@@ -86,8 +89,8 @@ export interface BackgroundCall {
 
 /** The keys of a `BackgroundCall`'s JSON form, in order. */
 const CALL_KEYS = [
-  "handle", "inbox", "tool", "label", "node", "owner", "startedAt", "yieldSeq", "moved", "state", "outcome", "delivered",
-  "settledAt", "why", "notes", "sent", "owed", "endSent",
+  "handle", "inbox", "tool", "label", "node", "owner", "attempt", "startedAt", "yieldSeq", "moved", "state", "outcome",
+  "delivered", "settledAt", "why", "notes", "sent", "owed", "endSent",
 ] as const;
 
 /**
@@ -180,10 +183,11 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
   const settledAt = intOrNull(json["settledAt"]);
   const endSent = intOrNull(json["endSent"]);
   const notes = intOrNull(json["notes"]);
+  const attempt = intOrNull(json["attempt"]);
   const [sent, owed] = [json["sent"], json["owed"]].map((seqs) => (Array.isArray(seqs) ? seqs.map(intOrNull) : [null]));
   const nullable = (value: number | null, key: string) => value === null && json[key] !== null;
-  if (startedAt === null || yieldSeq === null || notes === null || nullable(settledAt, "settledAt") || nullable(endSent, "endSent")) {
-    throw bad("startedAt, yieldSeq, settledAt, notes and endSent must be ints");
+  if (startedAt === null || yieldSeq === null || notes === null || attempt === null || nullable(settledAt, "settledAt") || nullable(endSent, "endSent")) {
+    throw bad("attempt, startedAt, yieldSeq, settledAt, notes and endSent must be ints");
   }
   if ([...sent!, ...owed!].includes(null)) throw bad("sent and owed must be lists of ints");
   const { moved, state, outcome, delivered, why } = json;
@@ -205,6 +209,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
     label: text.label,
     node: text.node,
     owner: text.owner,
+    attempt,
     startedAt,
     yieldSeq,
     moved: moved as BackgroundMove,
@@ -221,7 +226,7 @@ function callFromJson(json: unknown, handle: string): BackgroundCall {
 }
 
 /** The keys of a yield's `background`. */
-const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "cancelled"] as const;
+const YIELD_KEYS = ["handle", "inbox", "tool", "label", "owner", "moved", "attempt", "cancelled"] as const;
 /** The keys of a yield's `background` that hold texts. */
 const YIELD_TEXTS = ["handle", "inbox", "tool", "label", "owner"] as const;
 
@@ -233,13 +238,14 @@ export interface YieldFacts {
   readonly label: string;
   readonly owner: string;
   readonly moved: BackgroundMove;
+  readonly attempt: number;
   readonly cancelled: boolean;
   readonly startedAt: number;
 }
 
 /**
  * Return what the yield `step` (a `tool_result` with a `background`) says: its `background` holds
- * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove` and `cancelled` a bool,
+ * exactly `YIELD_KEYS`, its texts non-empty, `moved` a `BackgroundMove`, `attempt` a positive int and `cancelled` a bool,
  * and the step has no `closed`, `is_error` false and a record-time `started_at`. The reducer
  * refuses a step this refuses, and the fold skips it, so the two never disagree on a yield.
  *
@@ -259,6 +265,8 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
     throw new YianRangeError(`a yield's moved must be one of ${BACKGROUND_MOVES.join(", ")}`);
   }
   if (typeof cancelled !== "boolean") throw new YianRangeError("a yield's cancelled must be a bool");
+  const attempt = intOrNull(fields["attempt"]);
+  if (attempt === null || attempt < 1) throw new YianRangeError("a yield's attempt must be a positive int");
   if (Object.hasOwn(step, "closed")) throw new YianRangeError("a yield is no closer");
   if (step["is_error"] !== false) throw new YianRangeError("a yield is no error");
   let startedAt: number;
@@ -269,7 +277,7 @@ export function yieldFacts(step: Readonly<JsonObject>): YieldFacts {
   }
   const texts = fields as Record<(typeof YIELD_TEXTS)[number], string>;
   const { handle, inbox, tool, label, owner } = texts;
-  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, cancelled, startedAt };
+  return { handle, inbox, tool, label, owner, moved: moved as BackgroundMove, attempt, cancelled, startedAt };
 }
 
 /** The outcomes of a call whose end a claimer's result may show: one that ran to its end. */
@@ -329,6 +337,7 @@ function openedBy(seq: number, record: RunRecord): BackgroundCall | null {
     label,
     node: record.nodeId,
     owner,
+    attempt: facts.attempt,
     startedAt,
     yieldSeq: seq,
     moved,
@@ -387,6 +396,11 @@ export function applyBackgroundRecord(b: BackgroundState, envelope: { readonly s
     Object.assign(call, { state: "settled", outcome: record.outcome, delivered: record.delivered, settledAt: seq });
     if (record.delivered === "held") call.owed.push(seq);
     if (record.delivered === "refused") call.owed = [];
+    return;
+  }
+  if (record instanceof BackgroundAttachedRecord) {
+    const call = b.calls.get(record.handle);
+    if (call?.state === "open") Object.assign(call, { owner: record.owner, attempt: record.attempt });
     return;
   }
   if (record instanceof BackgroundCancelledRecord) {

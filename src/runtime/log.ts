@@ -1111,6 +1111,28 @@ export class BackgroundCancelledRecord {
 }
 
 /**
+ * A restart's re-attach of an open background call: the process of owner `owner` runs it again, as
+ * attempt `attempt` (one more than its last). Frozen.
+ */
+export class BackgroundAttachedRecord {
+  /** The call's handle; non-empty. */
+  readonly handle: string;
+  /** The id of the owner that runs it now; non-empty. */
+  readonly owner: string;
+  /** At least 2. */
+  readonly attempt: number;
+
+  /** @throws RangeError when the handle or owner is empty, or `attempt` isn't an int of at least 2. */
+  constructor(fields: { handle: string; owner: string; attempt: number }) {
+    this.handle = requireName(fields.handle, "handle");
+    this.owner = requireName(fields.owner, "owner");
+    if (!Number.isSafeInteger(fields.attempt) || fields.attempt < 2) throw new YianRangeError("a re-attach's attempt must be an int of at least 2");
+    this.attempt = fields.attempt;
+    Object.freeze(this);
+  }
+}
+
+/**
  * Write one value to the variable pool under `key`. Frozen.
  *
  * The run start writes the system values (`system.<name>`) and the START inputs this way; a node's
@@ -1440,6 +1462,7 @@ export type RunRecord =
   | InterruptedRecord
   | BackgroundSettledRecord
   | BackgroundCancelledRecord
+  | BackgroundAttachedRecord
   | RunCancelledRecord
   | RunFailedRecord
   | NodeStartedRecord
@@ -3640,6 +3663,16 @@ const RECORD_CODECS: readonly RecordCodec[] = [
       const handles = wireTextArray(payload["handles"], `${label} handles`);
       const why = payload["why"] as BackgroundCancelBy;
       return new BackgroundCancelledRecord({ inbox, handles, by: byFromPayload(payload, label), why });
+    },
+  }),
+  recordCodec({
+    cls: BackgroundAttachedRecord,
+    kind: "background_attached",
+    encode: (record) => ({ handle: record.handle, owner: record.owner, attempt: BigInt(record.attempt) }),
+    decode: (payload, label) => {
+      requireFields(payload, ["handle", "owner", "attempt"], label);
+      const attempt = wireInt(payload["attempt"], `${label} attempt`);
+      return new BackgroundAttachedRecord({ handle: payload["handle"] as string, owner: payload["owner"] as string, attempt });
     },
   }),
   recordCodec({

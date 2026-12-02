@@ -820,9 +820,10 @@ test("AgentSteps writes model_call and tool_result payloads and returns each n",
 
 test("a yield tool_result records its background, and other results don't", () => {
   const { steps, recorded } = recordingSteps();
-  const background = { handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window" as const, cancelled: false };
+  const background = { handle: "r/chat/1/0", inbox: "m", tool: "build", label: "build 1", owner: "o1", moved: "window" as const, attempt: 1, cancelled: false };
   steps.toolResult({ callId: "c1", startedAt: 0, output: "Still running ...", isError: false, background });
-  expect(recorded.at(-1)![0]).toMatchObject({ kind: "tool_result", call_id: "c1", background });
+  // Its attempt is written as an int.
+  expect(recorded.at(-1)![0]).toMatchObject({ kind: "tool_result", call_id: "c1", background: { ...background, attempt: 1n } });
   steps.toolResult({ callId: "c2", startedAt: 0, output: "ok", isError: false });
   expect(Object.hasOwn(recorded.at(-1)![0] as object, "background")).toBe(false);
 });

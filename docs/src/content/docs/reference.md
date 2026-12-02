@@ -295,9 +295,10 @@ payload's `by` is an author; an agent's `interrupted` step holds a different `by
 
 A call that moves to the background is recorded by its yield: the call's `tool_result` step, whose
 `output` is what the model reads, holding `background: {handle, inbox, tool, label, owner, moved,
-cancelled}`. `handle` is the call id, `inbox` the steer inbox its notes go to, `tool` the name the
-model sees, `owner` the id of the process that runs it, and `moved` one of `window`, `steer`,
-`at_once` or `interrupt`. The yield opens the call. A replay reads it as the call's result, so the
+attempt, cancelled}`. `handle` is the call id, `inbox` the steer inbox its notes go to, `tool` the
+name the model sees, `owner` the id of the process that runs it, `moved` one of `window`, `steer`,
+`at_once` or `interrupt`, and `attempt` the call's attempt as it moved (above 1 for a call sent
+again after a cut). The yield opens the call. A replay reads it as the call's result, so the
 tool never runs again.
 
 A background call's end note is a send to its agent's steer inbox, keyed `background:<handle>:end`,
@@ -319,7 +320,9 @@ settled call's own outcome drops what it owes, whose notes can never go; a held 
 After a restart, a call no live process runs gets a quiet lost note, keyed
 `background:<handle>:lost` and holding `background: {handle, lost: true}`, which settles it
 `outcome: lost`; a `background_settled` may hold `outcome: lost` too, when that note is held or
-refused.
+refused. A call re-attached after a restart is recorded by `background_attached` (`handle`,
+`owner`, `attempt`): the owner that runs it now, and its attempt, one more than its last (the
+yield's, or the last re-attach's).
 
 `background_cancelled` (`inbox`, `handles`, `by`, `why`) settles each call it names `cancelled`, in
 one record. `why` is `model` (`background_cancel`, by the agent), `host` (`cancelBackground`, or

@@ -586,6 +586,7 @@ they are, except as the rules below say), and an empty payload is left out.
 | `interrupted` | null | `inbox`, `nodes` (may be empty), `by`, `cancel_background`, `unopened` |
 | `background_settled` | null | `handle`, `outcome`, `delivered`, `result` |
 | `background_cancelled` | null | `inbox` (left out for a stop's), `handles`, `by`, `why` |
+| `background_attached` | null | `handle`, `owner` (as a yield's), `attempt` |
 | `run_cancelled` | null | `by` |
 | `run_failed` | null | `failure` |
 | `node_started` | `node_id` | none |
@@ -757,22 +758,23 @@ uncut run's log or in a resumed log fails the sweep too, as does a memory's fold
 A cut detaches the cut run's background calls (`disposeBackground`), as a dead process would:
 they stop, and their handles stay open in the log. A hold the host took stays, as the host would
 take it again. A cut whose prefix of the uncut log holds an open background call (a yield not yet
-settled, by the run scan's fold) is a **lost note**: the resume's reconcile gives each open call a
-quiet lost note, at most one, where the uncut run sent the end note. The course changes from
-there, as below: the model entries the uncut run took before that end note must be taken, and the
-resume may end as the uncut run did, or `waiting` only at takes with no background call open. A cut
-whose prefix holds only owed notes (ones a hold withheld, not yet sent again) keeps the strong
-oracle: the reconcile sends them again, a held end with no time ("ended:", which the oracle reads
-so on both sides), and a release item the cut run made may go undelivered. Each call the cut left
-open or owing settles, and owes nothing more unless a hold still stands or the run ended. The
-results the resume writes of a reply the cut cut through, but a closed call's or a background
-built-in's, are the uncut run's (output, error, label). A cut that cuts off a call whose first result in the uncut run is a
+settled, by the run scan's fold) is a **restart**: the resume's reconcile re-attaches each open call
+of a resumable stub, which answers its call id again as before, and gives any other a quiet lost
+note, at most one, where the uncut run sent the end note. The course changes from there, as below:
+the model entries the uncut run took before that end note must be taken, and the resume may end as
+the uncut run did, or `waiting` only at takes with no background call open. A cut whose prefix holds
+only owed notes (ones a hold withheld, not yet sent again) keeps the strong oracle: the reconcile
+sends them again, a held end with no time ("ended:", which the oracle reads so on both sides), and
+a release item the cut run made may go undelivered. Each call the cut left open or owing settles
+or runs again, and owes nothing more unless a hold still stands or the run ended. The results the
+resume writes of a reply the cut cut through, but a closed call's or a background built-in's, are
+the uncut run's (output, error, label). A cut that cuts off a call whose first result in the uncut run is a
 yield is a **lost move**. A resumable call is sent again, moves again, and the strong oracle holds.
 Any other is closed `crashed` and never moves, so its note and the turns it started never come: as
 for a closed call the uncut run waited on, the course changes. Still, the cut agents' model entries
 the uncut run took before that note must be taken, and the resume may end `waiting` only at takes,
-with no background call open. The runner prints how many cuts it read as a lost note, with only
-owed notes, and as a lost move.
+with no background call open. The runner prints how many cuts it read as a restart, how many of
+those re-attached a call, how many had only owed notes, and how many it read as a lost move.
 
 Every run of a sweep delivers the case's `host.sends` items as the run waits. The uncut run's
 record count after each delivery says which items a cut log holds: the cut run delivers those, and
@@ -856,7 +858,7 @@ the comparison, every `traceback` value, each record's time (`at`), the seeded c
 the recorded flow's folder (`run_started`'s
 `flow.dir`) and the yian version (`yian_version`) are replaced by `"<masked>"`, since the times
 come from the virtual clock, which starts at the real time, the folder is the case's temporary one,
-and the version changes with each release. A yield's `owner`, a random id, is written `o<k>`, `k`
+and the version changes with each release. A yield's or a re-attach's `owner`, a random id, is written `o<k>`, `k`
 its order of first appearance in the log, in the golden log and the trace alike. Each line is then
 written again with the log's own
 encoder, which gives back the line as written. When the log format changes, regenerate the
