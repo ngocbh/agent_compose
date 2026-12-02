@@ -117,7 +117,7 @@ import {
 } from "./llm_clients/connection.ts";
 import { validateHeaders } from "./llm_clients/connection_settings.ts";
 import { defaultModelAccess, type ModelAccess } from "./llm_clients/factory.ts";
-import { Message, NamedTool, type Request, ToolCallPart, ToolSpec } from "./llm/messages.ts";
+import { copyJson, Message, NamedTool, type Request, ToolCallPart, ToolSpec } from "./llm/messages.ts";
 import { type Author, isMemory, type MemoryBase } from "./memory/base.ts";
 import {
   type FoldedSteps,
@@ -127,6 +127,8 @@ import {
   type NumberedStep,
   type StepExchange,
 } from "./nodes/agent/messages.ts";
+import { callEnd } from "./nodes/agent/background.ts";
+import { checkDecision, type GateRuling } from "./nodes/agent/loop.ts";
 import { staticPathOf } from "./nodes/ids.ts";
 import { type CompleteResult, type LocalToolSpec, type Node, type NodeBackground, NodeKind, type RebuildCaps } from "./nodes/base.ts";
 import { applyDefaults, BindingError, checkInputNames, coerceInputs, copyValue } from "./nodes/binding.ts";
@@ -156,7 +158,7 @@ import {
   type NoteHold,
   type NoteListener,
 } from "./runtime/background_owner.ts";
-import type { LooseCall } from "./runtime/background_reconcile.ts";
+import type { LooseCall, PickUp } from "./runtime/background_reconcile.ts";
 import { type DeliveryOp, FlowEngine, prepareDelivery, resumedAttemptEvents } from "./runtime/engine.ts";
 import { LiveChannel } from "./runtime/live.ts";
 import { type MemoryBinding, memoryBindings, type MemoryDrift, RunMemories } from "./runtime/memories.ts";
@@ -231,10 +233,19 @@ import {
   withdrawnSends,
 } from "./runtime/state.ts";
 import { Skill } from "./skills/catalog.ts";
-import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
+import { type BackgroundLabels, builtinSpecs, DEFAULT_PEOPLE, readWait, recordedBackground, toolLabelRefusal, waitSpec } from "./tools/background.ts";
 import { isAlreadyOpenError, isMcpServer, type McpServer, openTogether } from "./tools/mcp.ts";
-import { ASK, ASK_USER, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
-import { type BeforeToolCall, checkGateText, isToolSource, type ToolSource } from "./tools/gate.ts";
+import { ASK, ASK_USER, type BackgroundContext, BUILTIN_TOOL_IDS, type BuiltinToolId, SLEEP, TAKE } from "./tools/context.ts";
+import {
+  type BeforeToolCall,
+  checkGateTarget,
+  checkGateText,
+  type FlowCallScope,
+  GATE_FAILED_TEXT,
+  type GatedCall,
+  isToolSource,
+  type ToolSource,
+} from "./tools/gate.ts";
 import {
   checkVisibleNames,
   expandGrants,
@@ -260,6 +271,7 @@ import {
 } from "./tools/modules.ts";
 import {
   type AskRequest,
+  type CheckedCall,
   RESERVED_TOOL_NAMES,
   reservedShownError,
   type ToolEntry,
@@ -268,7 +280,7 @@ import {
 } from "./tools/registry.ts";
 import { toolTypes } from "./tools/types.ts";
 import { YianRangeError, YianTypeError } from "./typesys/errors.ts";
-import { type JsonObject, logJson } from "./typesys/json.ts";
+import { freezeParsed, type JsonObject, logJson } from "./typesys/json.ts";
 import { NEW_MESSAGES, VariablePool } from "./typesys/pool.ts";
 import { defaultRunId, seedSystemClock } from "./typesys/seeding.ts";
 import { newMessagesType, shownTypeLabel } from "./typesys/types.ts";
@@ -736,16 +748,95 @@ function segmentBackground(
 /**
  * Take up the background calls of the run in `state` that no live owner minds (`loose`, from
  * `owner.loose`), under the run's lock and before its engine runs, appending through `appender`
- * (`LogOwner.reconcile`).
+ * (`LogOwner.reconcile`): each open one is picked up as `pickUp` says, with the segment's `tools`
+ * and the host's stop `signal`.
  */
-function reconcileCalls(state: RunState, appender: RunLog, owner: LogOwner, loose: readonly LooseCall[]): void {
+async function reconcileCalls(
+  state: RunState,
+  appender: RunLog,
+  owner: LogOwner,
+  loose: readonly LooseCall[],
+  { tools, signal }: { tools: ToolSet; signal: AbortSignal | null },
+): Promise<void> {
   const append = (op: DeliveryOp): number | null => {
     const prepared = prepareDelivery(state, op);
     if (prepared === null || !(prepared instanceof PreparedTransition)) return prepared?.repeatOf ?? null;
     commitPrepared(appender, state, prepared);
     return prepared.expectedSequence;
   };
-  owner.reconcile(state.background, loose, { append });
+  await owner.reconcile(state.background, loose, { append, pickUp: (call) => pickUp(state, call, owner, tools, signal) });
+}
+
+/**
+ * Return how the open background call `call` of the run in `state`, which no live owner runs, is
+ * picked up with the segment's `tools`. It re-attaches when its tool, as its agent is granted it,
+ * is resumable and declares `background:`, its recorded arguments (yian's `wait` left out) pass the
+ * tool's checks, and the host's gate, asked again (`attempt` one more, no scopes), lets it run; the
+ * call then runs again under its handle with `moved` aborted, timed from its first start. A gate
+ * that refuses it, or arguments that fail, refuse it; a gate that holds it, or a tool that can't
+ * resume, leave it lost. A gate that throws or gives no decision refuses it, with a warning.
+ */
+async function pickUp(state: RunState, call: BackgroundCall, owner: LogOwner, tools: ToolSet, signal: AbortSignal | null): Promise<PickUp> {
+  const lost = { lost: true, held: false } as const;
+  const reattach = state.reattach.get(call.handle);
+  const node = staticNodes(state.flow).find(([path]) => path === staticPathOf(call.node))?.[1];
+  const granted = node === undefined ? undefined : expandGrants(node.grantedTools(), tools.scopes()).find((each) => each.visible === call.tool);
+  if (reattach === undefined || granted === undefined) return lost;
+  const ref = { group: granted.group, name: granted.tool };
+  const tool = tools.resolve([ref])[0]!;
+  const shown = recordedBackground(tool, state.runDefaults);
+  if (!tool.resumable || shown === null) return lost;
+  const read = readWait(reattach.arguments, shown);
+  const attempt = call.attempt + 1;
+  const stop = signal ?? new AbortController().signal;
+  let checked: CheckedCall;
+  try {
+    checked = await tools.validate(ref, "error" in read ? reattach.arguments : read.args, { signal: stop });
+  } catch (error) {
+    return { refused: errorMessage(error) };
+  }
+  const never = new AbortController().signal;
+  const options = { node: call.node, callId: call.handle, attempt, signal: stop, interrupted: never, steered: never };
+  const gate = tools.gate;
+  if (gate !== null) {
+    let ruling: GateRuling;
+    try {
+      const target = checkGateTarget(tools.gateTarget(checked, options), "its result");
+      const scopes: readonly FlowCallScope[] = [];
+      const arguments_ = freezeParsed(copyJson(reattach.arguments));
+      const gated: GatedCall = { callId: call.handle, node: call.node, tool: call.tool, source: tools.sourceOf(ref), arguments: arguments_, target, scopes, attempt };
+      ruling = checkDecision(await gate(Object.freeze(gated), Object.freeze({ runId: tools.runId, signal: stop })));
+    } catch (error) {
+      warn(`node ${reprText(call.node)}: beforeToolCall failed for the re-attach of tool ${reprText(call.tool)}: ${errorMessage(error)}; it is refused`);
+      ruling = { refuse: tool.refuseUngated ?? GATE_FAILED_TEXT };
+    }
+    if ("refuse" in ruling) return { refused: ruling.refuse };
+    if ("hold" in ruling) return { lost: true, held: true };
+  }
+  return {
+    run: () => {
+      const own = new AbortController();
+      const moved = new AbortController();
+      moved.abort();
+      let progress: string | null = null;
+      const context: BackgroundContext = {
+        handle: call.handle,
+        moved: moved.signal,
+        // Text a log can't hold is left out; each progress is a time to read the log.
+        progress: (text) => {
+          const given = String(text);
+          if (given.isWellFormed()) progress = given;
+          owner.look();
+        },
+        note: (text, given) => owner.note(call.handle, String(text), given?.quiet === true),
+      };
+      const ended = tools
+        .invoke(checked, { ...options, signal: own.signal, background: context, backgroundCalls: null })
+        .then((value) => callEnd(call.tool, { value }), (error: unknown) => callEnd(call.tool, { error }));
+      const { handle, inbox, tool: name, label, node: nodeId, startedAt } = call;
+      return { handle, inbox, tool: name, label, node: nodeId, startedAt, timeLimitS: shown.time_limit_s, ended, progress: () => progress, abort: (reason) => own.abort(reason) };
+    },
+  };
 }
 
 /**
@@ -2251,10 +2342,11 @@ export async function advance(options: AdvanceOptions): Promise<RunResult> {
         // The engine doesn't run yet: the owner reads no record made elsewhere meanwhile.
         const moved = background.owner.moving();
         try {
-          reconcileCalls(state, appender, background.owner, loose);
+          await reconcileCalls(state, appender, background.owner, loose, { tools: runTools, signal });
         } finally {
           moved();
         }
+        // A re-attach alone moves nothing.
         if (still()) return resultFromState(state, log, [], reopened.drift, key);
       }
       const prepared = resume ? prepareRunResumed(state, { numWorkers, gated: gate !== null }) : null;

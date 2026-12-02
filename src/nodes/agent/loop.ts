@@ -1783,7 +1783,8 @@ type GateAnswer = { readonly value: unknown } | { readonly fault: unknown };
  * A valid decision of the hook: run the call, with its note (`null` for none), refuse it with the
  * text the model reads, or hold it.
  */
-type GateRuling = { readonly note: string | null } | { readonly refuse: string } | { readonly hold: true };
+/** @internal A gate decision as `checkDecision` reads it. */
+export type GateRuling = { readonly note: string | null } | { readonly refuse: string } | { readonly hold: true };
 
 /**
  * One call the hook is asked about and what it sees of it, with why its target failed, which
@@ -1960,7 +1961,7 @@ function decide(
  *
  * @throws TypeError or RangeError for anything else.
  */
-function checkDecision(value: unknown): GateRuling {
+export function checkDecision(value: unknown): GateRuling {
   if (value === undefined) return { note: null };
   if (isPending(value)) return { hold: true };
   const shapes = "a decision must be undefined, {run: true}, {run: true, note} or {refuse}";

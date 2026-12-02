@@ -1,10 +1,11 @@
 /**
  * A restart's reconcile of a run's background calls, under the run's lock and before its segment's
- * engine runs: each open call no live owner runs settles with a quiet lost note, and the notes a
- * dead owner owed are sent again, or owed here while a hold stands. Its appends come before the
- * engine's records, and a refused note follows the owner's rule (`refusedNote`).
+ * engine runs: each open call no live owner runs is re-attached when its tool is resumable and the
+ * host's gate lets it run again, and otherwise settles with a note; the notes a dead owner owed are
+ * sent again, or owed here while a hold stands. Its appends come before the engine's records, and a
+ * refused note follows the owner's rule (`refusedNote`).
  *
- * Knows about: diagnostics, memory/base (`Author`), nodes/base (`isActionMessage`),
+ * Knows about: diagnostics, memory/base (`Author`), nodes/base (`AdoptedCall`, `isActionMessage`),
  * runtime/background, runtime/background_notes (the notes' texts), runtime/background_owed (owed
  * notes and the refusal rule), runtime/engine (`DeliveryOp`), runtime/log (the log's records),
  * runtime/state (`DeliveryRefused`), typesys.
@@ -12,13 +13,13 @@
 
 import { reprText } from "../diagnostics.ts";
 import type { Author } from "../memory/base.ts";
-import { isActionMessage } from "../nodes/base.ts";
+import { type AdoptedCall, isActionMessage } from "../nodes/base.ts";
 import { TypedValue } from "../typesys/values.ts";
 import type { BackgroundCall } from "./background.ts";
 import { endNote, type NoteLimits, runningNote } from "./background_notes.ts";
 import { type NoteCall, type OwedNotes, refusedNote, type Sent, type Told, warnsOf } from "./background_owed.ts";
 import type { DeliveryOp } from "./engine.ts";
-import { type BackgroundSettledOutcome, BackgroundSettledRecord, PoolCommitRecord, runRecordAt } from "./log.ts";
+import { type BackgroundSend, type BackgroundSettledOutcome, BackgroundSettledRecord, PoolCommitRecord, runRecordAt } from "./log.ts";
 import { DeliveryRefused } from "./state.ts";
 
 /** A call of the run a reconcile takes up: an open one to pick up, or a settled one whose owed notes it sends. */
@@ -26,6 +27,15 @@ export interface LooseCall {
   readonly kind: "pick_up" | "owed";
   readonly call: BackgroundCall;
 }
+
+/** How a reconcile picks up an open call no live owner runs. */
+export type PickUp =
+  /** Re-attach it: `run` invokes its tool again, once the re-attach is recorded, and gives the call to adopt. */
+  | { readonly run: () => AdoptedCall }
+  /** The host's gate refused its re-attach, saying why. */
+  | { readonly refused: string }
+  /** It can't go on: its tool isn't resumable or wasn't given, or (`held`) the gate held its re-attach, which can't wait. */
+  | { readonly lost: true; readonly held: boolean };
 
 /** What a reconcile reaches the run through, under its lock. */
 export interface ReconcilePorts {
@@ -35,6 +45,8 @@ export interface ReconcilePorts {
    * @throws DeliveryRefused when the run refuses it; nothing was appended.
    */
   append(op: DeliveryOp): number | null;
+  /** How the open call `call`, which no live owner runs, is picked up. */
+  pickUp(call: BackgroundCall): Promise<PickUp>;
 }
 
 /** What a reconcile reaches this process's owner of the run's calls through. */
@@ -43,6 +55,10 @@ export interface ReconcileOwner {
   readonly key: string;
   /** Take the lease of the dead owner `owner`, whose notes this process is to owe; `false` when another holder has it. */
   borrow(owner: string): boolean;
+  /** This process's owner id in the run, taking its lease. */
+  owner(): string;
+  /** Take on `call`, re-attached, its notes numbered on from `notes`. */
+  adopt(call: AdoptedCall, notes: number): void;
   /** Who a call's notes are from. */
   by(call: NoteCall): Author;
   /** Tell the host's `onNote` of what became of a call's note. */
@@ -61,29 +77,60 @@ function lostNote(call: BackgroundCall, limits: NoteLimits): object {
 }
 
 /**
- * Take up the run's calls `loose` (`LogOwner.loose`), in yield order: each open one gets a quiet
- * lost note, and each owed note of the settled ones is sent again. Each tells the host.
+ * Take up the run's calls `loose` (`LogOwner.loose`), in yield order: pick up each open one, as
+ * `ports.pickUp` says, and send each owed note of the settled ones again. Each tells the host.
+ *
+ * A call re-attached is recorded first (`background_attached`, attempt + 1), then invoked and
+ * adopted here, its notes numbered on from the ones it sent. A refused re-attach settles the call
+ * `failed` with a loud end note quoting the refusal; a lost call, or one whose re-attach the gate
+ * held, gets a quiet lost note. A refusal or a hold is told with `reattach: true`.
  */
-export function reconcile(loose: readonly LooseCall[], ports: ReconcilePorts, owner: ReconcileOwner): void {
+export async function reconcile(loose: readonly LooseCall[], ports: ReconcilePorts, owner: ReconcileOwner): Promise<void> {
   for (const { kind, call } of loose) {
-    if (kind === "owed") sendOwed(call, ports, owner);
-    else settleLost(call, ports, owner);
+    if (kind === "owed") {
+      sendOwed(call, ports, owner);
+      continue;
+    }
+    const how = await ports.pickUp(call);
+    if ("run" in how) {
+      ports.append({ kind: "background_attached", handle: call.handle, owner: owner.owner(), attempt: call.attempt + 1 });
+      owner.adopt(how.run(), call.notes);
+    } else if ("refused" in how) {
+      const text = `The host refused to resume it after a restart: ${how.refused}`;
+      const note = endNote(call, { outcome: "failed", text, result: text }, { ...owner.limits(), now: null });
+      const background = { handle: call.handle, outcome: "failed", result: note.result } as const;
+      settleWith(call, { outcome: "failed", result: note.result }, [note.message, "end", background], "refused", ports, owner);
+    } else {
+      const background = { handle: call.handle, lost: true } as const;
+      settleWith(call, { outcome: "lost", result: null }, [lostNote(call, owner.limits()), "lost", background], how.held ? "held" : null, ports, owner);
+    }
   }
 }
 
 /**
- * Settle the open `call` `lost` with its quiet lost note, keyed `background:<handle>:lost`. While a
- * hold stands it settles `held` instead and the note is owed here, under the dead owner's lease; a
- * note the run can never take (`refusedNote`) settles it `refused`.
+ * Settle the open `call`, which ended as `end`, with its note `[event, suffix, background]`, keyed
+ * `background:<handle>:<suffix>`, and tell the host: as `gate` says when the gate refused or held
+ * its re-attach, else as the note's end. While a hold stands it settles `held` instead and the note
+ * is owed here, under the dead owner's lease; a note the run can never take (`refusedNote`) settles
+ * it `refused`.
  */
-function settleLost(call: BackgroundCall, ports: ReconcilePorts, owner: ReconcileOwner): void {
-  const event = lostNote(call, owner.limits());
-  const sent: Sent = { call, event, kind: "end", quiet: true, outcome: "lost" };
-  const settled = (delivered: "held" | "refused") => ports.append({ kind: "background_settled", handle: call.handle, outcome: "lost", delivered, result: null })!;
+function settleWith(
+  call: BackgroundCall,
+  end: { readonly outcome: BackgroundSettledOutcome; readonly result: string | null },
+  [event, suffix, background]: readonly [object, string, BackgroundSend],
+  gate: "refused" | "held" | null,
+  ports: ReconcilePorts,
+  owner: ReconcileOwner,
+): void {
+  const quiet = end.outcome === "lost";
+  const told = (kind: Told["kind"], seq: number, loud = false) =>
+    owner.tell(call, { kind: gate ?? kind, quiet: quiet && !loud, seq, outcome: end.outcome, ...(gate === null ? {} : { reattach: true as const }) });
+  const sent: Sent = { call, event, kind: "end", quiet, outcome: end.outcome };
+  const settled = (delivered: "held" | "refused") => ports.append({ kind: "background_settled", handle: call.handle, delivered, ...end })!;
   const refused = (error: unknown) => {
     if (refusedNote(error, true) !== "refuse") throw error;
-    if (warnsOf(error)) owner.warn(`background call ${call.label} (handle ${reprText(call.handle)})'s lost note was refused`, error);
-    owner.tell(call, { kind: "refused", quiet: false, seq: settled("refused"), outcome: "lost" });
+    if (warnsOf(error)) owner.warn(`background call ${call.label} (handle ${reprText(call.handle)})'s note was refused`, error);
+    told("refused", settled("refused"), true);
   };
   if (owner.held()) {
     // Another process that holds the dead owner's lease minds the call.
@@ -95,17 +142,16 @@ function settleLost(call: BackgroundCall, ports: ReconcilePorts, owner: Reconcil
       return refused(error);
     }
     owner.notes.owe(seq, { ...sent, first: seq });
-    return owner.tell(call, { kind: "held", quiet: true, seq, outcome: "lost" });
+    return told("held", seq);
   }
   let seq: number;
   try {
-    const background = { handle: call.handle, lost: true } as const;
-    seq = ports.append({ kind: "send", inbox: call.inbox, event, key: `background:${call.handle}:lost`, by: owner.by(call), background })!;
+    seq = ports.append({ kind: "send", inbox: call.inbox, event, key: `background:${call.handle}:${suffix}`, by: owner.by(call), background })!;
   } catch (error) {
     return refused(error);
   }
   owner.notes.keep(seq, sent);
-  owner.tell(call, { kind: "end", quiet: true, seq, outcome: "lost" });
+  told("end", seq);
 }
 
 /**

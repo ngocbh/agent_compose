@@ -73,7 +73,9 @@ const DETACHED = "the call was detached";
 /**
  * What became of a call's note, as the host hears of it (`onNote`): its end note landed (`end`), a
  * note it sent while it ran landed (`note`), it ended while notes were held (`held`), the run
- * refused its end note (`refused`), or a host's withdraw took one of its notes (`taken`).
+ * refused its end note (`refused`), or a host's withdraw took one of its notes (`taken`). After a
+ * restart, a call whose re-attach the host's gate refused (`refused`, its end note says why) or held
+ * (`held`, a lost note) is told with `reattach: true`.
  */
 export interface NoteEvent {
   /** The run's log, as the host named it. */
@@ -86,6 +88,8 @@ export interface NoteEvent {
   readonly seq: number;
   /** How the call ended; `null` for a `note`. */
   readonly outcome: CallEnd["outcome"] | "lost" | null;
+  /** Present on a re-attach the host's gate refused or held. */
+  readonly reattach?: true;
 }
 
 /** What a host is called with once each note lands; a promise it returns that rejects is warned of. */
@@ -378,12 +382,14 @@ export class LogOwner {
    * process detached from the run, as a segment still running here moves a call, the call is
    * detached at once: aborted with `BackgroundDetached`, its handle left open.
    *
+   * A call re-attached after a restart numbers its notes on from `notes`, those it sent before.
+   *
    * @throws RangeError when this owner still has a call with its handle.
    */
-  adopt(call: AdoptedCall): void {
+  adopt(call: AdoptedCall, notes = 0): void {
     if (this.#detached.signal.aborted) return call.abort(new BackgroundDetached());
     if (this.#live.has(call.handle)) throw new YianRangeError(`background call ${reprText(call.handle)} is already adopted`);
-    const live: LiveCall = { call, notes: 0, over: false, claim: null, claimed: [], stopped: Promise.withResolvers(), timer: new AbortController() };
+    const live: LiveCall = { call, notes, over: false, claim: null, claimed: [], stopped: Promise.withResolvers(), timer: new AbortController() };
     this.#live.set(call.handle, live);
     const { timeLimitS: limit, startedAt } = call;
     // What is left of its limit by the run's clock, slept on the owner's own timers.
@@ -530,10 +536,12 @@ export class LogOwner {
    * says; then remove the lease files beside the log no process holds and no open call of
    * `background`, the run's calls, names.
    */
-  reconcile(background: BackgroundState, loose: readonly LooseCall[], ports: ReconcilePorts): void {
-    reconcile(loose, ports, {
+  async reconcile(background: BackgroundState, loose: readonly LooseCall[], ports: ReconcilePorts): Promise<void> {
+    await reconcile(loose, ports, {
       key: this.key,
       borrow: (owner) => this.#borrow(owner),
+      owner: () => this.owner(),
+      adopt: (call, notes) => this.adopt(call, notes),
       by: (call) => this.#by(call),
       tell: (call, told) => this.#tell(call, told),
       notes: this.#notes,
