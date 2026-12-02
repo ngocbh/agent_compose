@@ -1400,6 +1400,23 @@ describe("the run scan, shared by inspectRun and the index", () => {
     }
   });
 
+  test("an index of the version before, whose row of a host-filled run lists no memories and the host layer as its flow, is rebuilt from the flow template", async () => {
+    const runs = freshRuns();
+    const dir = filledFlows();
+    await filledRun(runs, "host", await loadAt(dir, "memo.yaml", { word: "hi", name: "Ada" }));
+    updateRunIndex(runs);
+    // The row that version stored: it read the memories and the flow from the root, the host layer.
+    const db = openSqlite(join(runs, "index.sqlite"));
+    db.prepare("UPDATE runs SET memories = '[]', flow = ?").run(join(dir, "<fill>"));
+    db.exec(`PRAGMA user_version = ${(INDEX_VERSION - 1) * 1000 + SCHEMA_VERSION}`);
+    db.close();
+    expect(readRunIndex(runs)).toEqual([]);
+    updateRunIndex(runs);
+    expect(readRunIndex(runs).map((row) => [row.flow, row.memories])).toEqual([
+      [join(dir, "memo.yaml"), [{ input: "lessons", identity: "t/lessons", type: "FileMemory" }]],
+    ]);
+  });
+
   test("a yield the reducer would refuse, with an empty label, is left out of the scan, and the index still lists the run", async () => {
     const { log } = await ranToEnd(BRANCH);
     yieldIntoLog(log, CALL, { inbox: "m", label: "" });

@@ -1041,10 +1041,11 @@ function runFile(source: FlowSource): string {
 
 /**
  * Return the key of the base flow template `source`'s root fills, following each filling's
- * `template:` ref to a file that has none; the root itself for a flow that isn't filled.
+ * `template:` ref to a file that has none; the root itself for a flow that isn't filled. In a
+ * forged log whose refs loop, the walk stops at the last file before a repeat, which may still
+ * hold a ref.
  */
 function baseFile(source: FlowSource): string {
-  // A forged log's refs may loop; the walk stops before a file it has passed.
   const seen = new Set([source.root]);
   let key = source.root;
   for (let next = templateOf(source, key); next !== null && !seen.has(next); next = templateOf(source, key)) {
