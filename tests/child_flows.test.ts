@@ -3940,17 +3940,19 @@ describe("background calls", () => {
 
   /**
    * The driver with `text` (`BUILDS`) started as `r1` by the chat, or by an owner reporting to the
-   * run at `log`, its `build` moving each call at once; once the owner's model said "go", the
+   * run at `log` (with `more`), its `build` moving each call at once; once the owner's model said "go", the
    * child's agent moved a call of `build` per call of the model's first reply (`builds`), said
    * "started" and waits at its take. The model then answers with `replies`.
    */
-  async function movedCall(options: { text?: string; builds?: number; log?: string | null; replies?: Response[] } = {}) {
-    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")] } = options;
+  async function movedCall(
+    options: { text?: string; builds?: number; log?: string | null; replies?: Response[]; more?: Partial<ChildFlowOwnerOptions> } = {},
+  ) {
+    const { text = BUILDS, builds = 1, log = null, replies = [textReply("got it")], more = {} } = options;
     const build = slowTool({ wait: 0 });
     const calls = Array.from({ length: builds }, (_, at): [string, JsonObject, string] => ["build", {}, `c${at + 1}`]);
     const model = new ScriptedModel([callReply(...calls), textReply("started"), ...replies], XAI);
     const children = childRuns({ env: KEYED, llmConfig: XAI, models: serving(model, KEYED) });
-    const owner = log === null ? chat(children) : reporting(children, log);
+    const owner = log === null ? chat(children) : reporting(children, log, more);
     const started = await owner.start(await flow(text), {}, { tools: { build: build.tool } });
     const first = await settled(children, "r1");
     await owner.message("r1", "m", "go");
@@ -4001,6 +4003,31 @@ describe("background calls", () => {
       await settled(children, "r1", status.seq);
       await until(() => reports(log).length > 1);
       expect(reports(log).map((each) => each.text)).toEqual([
+        'run r1 waits for a message on inbox "m"; said "started"',
+        'run r1 waits for a message on inbox "m"; said "got it"',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an owner's hold holds its children's reports, not their background notes",
+    async () => {
+      const log = await boss();
+      const told: ChildReport[] = [];
+      const { children, owner, build, model, status } = await movedCall({ log, more: { onReport: (report) => void told.push(report) } });
+      await until(() => reports(log).length > 0);
+      const hold = await owner.hold();
+      expect(hold.taken.map((each) => each.text)).toEqual(['run r1 waits for a message on inbox "m"; said "started"']);
+      build.finish("done");
+      // The note still moves the child, and the report of the reply it leads to is held.
+      expect(await settled(children, "r1", status.seq)).toMatchObject({ status: "waiting", replies: ["got it"] });
+      expect(model.requests).toHaveLength(3);
+      await until(() => told.some((report) => report.outcome === "held"));
+      expect(reports(log)).toHaveLength(1);
+      await hold.release();
+      await until(() => reports(log).length > 2);
+      expect(reports(log).slice(1).map((each) => each.text)).toEqual([
         'run r1 waits for a message on inbox "m"; said "started"',
         'run r1 waits for a message on inbox "m"; said "got it"',
       ]);

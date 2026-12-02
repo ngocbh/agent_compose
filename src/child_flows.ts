@@ -2469,7 +2469,9 @@ export class ChildFlowOwner {
    * lets the held ones go. One the owner's run refuses, as it has ended or closed its inbox, is told
    * as refused, and its news is unread again; one that fails otherwise stays with the driver, with a
    * warning, and goes before its child's next report. A report taken back and never sent again
-   * stays read. An owner with no inbox holds nothing.
+   * stays read. An owner with no inbox holds nothing. It holds reports only: the notes of the
+   * children's background calls still reach them and move them (`holdNotes` on a child's log holds
+   * those).
    *
    * @throws What taking a report back throws, other than a refusal (the run has ended, say).
    */
