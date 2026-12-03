@@ -130,8 +130,9 @@ export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
 export type FlowSourceFile = {
   readonly text: string;
   /**
-   * Each `uses:` ref (its path, with `@<version>` when pinned) and each `!include` path (as
-   * `include:<path>`), mapped to the key of its file.
+   * Each `uses:` ref (its path, with `@<version>` when pinned), each `!include` path (as
+   * `include:<path>`) and a filling's `template:` ref (as `template:<ref>`), mapped to the key of
+   * its file.
    */
   readonly refs: Readonly<Record<string, string>>;
 };
@@ -147,7 +148,8 @@ export type FlowSourceFile = {
 export interface FlowSource {
   /**
    * The root file's key in `files`: the file name of the label it was loaded under, or `<flow>`
-   * when that label has none (`""`, `.`, `..`, `/`).
+   * when that label has none (`""`, `.`, `..`, `/`). When a host filled the flow, the root is the
+   * host layer, `<fill>`, whose `template:` ref names the file the host gave.
    */
   readonly root: string;
   /** The real path of the folder the root was loaded from. */

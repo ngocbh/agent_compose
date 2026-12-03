@@ -11,15 +11,18 @@
  * layout or run-log schema is rebuilt, and so is a damaged one, as deleting it would.
  *
  * Knows about: compile (the START and END ids), compose's source parser (a run's declared memory
- * inputs), diagnostics, platform, runtime/background (the background fold), runtime/log,
- * runtime/state (`addCrashedAttempts`), runtime/waits (the waits fold), typesys.
+ * inputs), compose's flow templates (a filled run's `template:` refs and host layer), diagnostics,
+ * platform, runtime/background (the background fold), runtime/log, runtime/state
+ * (`addCrashedAttempts`), runtime/waits (the waits fold), typesys.
  */
 
 import fs from "node:fs";
 import { join } from "node:path";
 
 import { END_ID, START_ID } from "../compile/model.ts";
+import { FILL_LAYER } from "../compose/host_layer.ts";
 import { SourceDocument } from "../compose/source/document.ts";
+import { TEMPLATE_REF } from "../compose/template.ts";
 import { compareCodeUnits, reprText } from "../diagnostics.ts";
 import { openSqlite, type Sqlite, type SqliteRow, sqliteErrorCode, warn } from "../platform.ts";
 import { YianRangeError } from "../typesys/errors.ts";
@@ -60,8 +63,8 @@ import { applyWaitsRecord, nodeCalls, type WaitInfo, WaitsState, wakeableNodes, 
 /** The index file's name in the runs folder. */
 const INDEX_FILE = "index.sqlite";
 
-/** The index layout's version. */
-const INDEX_VERSION = 23;
+/** @internal The index layout's version. */
+export const INDEX_VERSION = 24;
 
 /**
  * What `PRAGMA user_version` holds: the layout version and the run-log schema the stored scans
@@ -923,7 +926,7 @@ function readRun(log: string, runId: string, saved: StoredRow | null, stat: fs.S
         const mismatch = folderMismatch(entry.runId, runId);
         if (mismatch !== null) throw new YianRangeError(mismatch);
         row = emptyRow(runId);
-        row.flow = record.flow === null ? null : join(record.flow.dir, record.flow.root);
+        row.flow = record.flow === null ? null : join(record.flow.dir, runFile(record.flow));
         declared = declaredMemories(record.flow);
         row.startedAt = entry.at;
       }
@@ -994,12 +997,13 @@ function startMemories(inputs: unknown, declared: ReadonlySet<string> | null): R
 
 /**
  * Return the names of the memory inputs the flow `source` declares, read from the tags of its root
- * file's `input:` without loading the flow: a memory type, alone or in `Optional(...)`, or a name
- * that is none of the file's typedefs, which only a host's memory type can be. `null` for a flow
- * built in code, which has no recorded source, or a root file that doesn't parse.
+ * file's `input:` without loading the flow, or, for a filled flow, its base flow template's: a
+ * memory type, alone or in `Optional(...)`, or a name that is none of the file's typedefs, which
+ * only a host's memory type can be. `null` for a flow built in code, which has no recorded source,
+ * or a file that doesn't parse.
  */
 function declaredMemories(source: FlowSource | null): ReadonlySet<string> | null {
-  const text = source?.files[source.root]?.text;
+  const text = source === null ? undefined : source.files[baseFile(source)]?.text;
   if (text === undefined) return null;
   let document: SourceDocument;
   try {
@@ -1025,6 +1029,36 @@ function declaredMemories(source: FlowSource | null): ReadonlySet<string> | null
     if (typ.kind === "memory" || (typ.kind === "ref" && !typedefs.has(typ.name))) names.add(name);
   }
   return names;
+}
+
+/**
+ * Return the key of the file the run of `source` was started on: its root, or the file its root
+ * fills when the root is the host layer.
+ */
+function runFile(source: FlowSource): string {
+  return source.root === FILL_LAYER ? (templateOf(source, source.root) ?? source.root) : source.root;
+}
+
+/**
+ * Return the key of the base flow template `source`'s root fills, following each filling's
+ * `template:` ref to a file that has none; the root itself for a flow that isn't filled. In a
+ * forged log whose refs loop, the walk stops at the last file before a repeat, which may still
+ * hold a ref.
+ */
+function baseFile(source: FlowSource): string {
+  const seen = new Set([source.root]);
+  let key = source.root;
+  for (let next = templateOf(source, key); next !== null && !seen.has(next); next = templateOf(source, key)) {
+    seen.add(next);
+    key = next;
+  }
+  return key;
+}
+
+/** Return the key of the file `source`'s file `key` names with its `template:` ref, or `null` when it has none. */
+function templateOf(source: FlowSource, key: string): string | null {
+  const ref = Object.entries(source.files[key]!.refs).find(([name]) => name.startsWith(TEMPLATE_REF));
+  return ref === undefined ? null : ref[1];
 }
 
 /**
