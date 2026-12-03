@@ -20,7 +20,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 
 import { END_ID, START_ID } from "../compile/model.ts";
-import { FILL_LAYER } from "../compose/host_layer.ts";
+import { filledRoot } from "../compose/host_layer.ts";
 import { SourceDocument } from "../compose/source/document.ts";
 import { TEMPLATE_REF } from "../compose/template.ts";
 import { compareCodeUnits, reprText } from "../diagnostics.ts";
@@ -926,7 +926,7 @@ function readRun(log: string, runId: string, saved: StoredRow | null, stat: fs.S
         const mismatch = folderMismatch(entry.runId, runId);
         if (mismatch !== null) throw new YianRangeError(mismatch);
         row = emptyRow(runId);
-        row.flow = record.flow === null ? null : join(record.flow.dir, runFile(record.flow));
+        row.flow = record.flow === null ? null : join(record.flow.dir, filledRoot(record.flow));
         declared = declaredMemories(record.flow);
         row.startedAt = entry.at;
       }
@@ -1029,14 +1029,6 @@ function declaredMemories(source: FlowSource | null): ReadonlySet<string> | null
     if (typ.kind === "memory" || (typ.kind === "ref" && !typedefs.has(typ.name))) names.add(name);
   }
   return names;
-}
-
-/**
- * Return the key of the file the run of `source` was started on: its root, or the file its root
- * fills when the root is the host layer.
- */
-function runFile(source: FlowSource): string {
-  return source.root === FILL_LAYER ? (templateOf(source, source.root) ?? source.root) : source.root;
 }
 
 /**
