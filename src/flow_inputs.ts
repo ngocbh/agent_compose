@@ -340,7 +340,7 @@ async function checkAsserts(flow: ComposedFlow, record: ValueRecord, errors: Inp
 export interface MemoryUse {
   /** The memory tools a node can call on it, by their own names (`read`, `append`), sorted, each once. */
   readonly tools: readonly string[];
-  /** Whether one of them writes: its memory type's spec marks it `write`. */
+  /** Whether one of them writes: a contract an input of its type can be bound to marks it `write`. */
   readonly writes: boolean;
 }
 
@@ -406,7 +406,8 @@ interface MemoryReach {
 
 /**
  * Return each memory input of `flow` and of each child flow it holds, by flow and then input: the
- * tools the flow's own nodes call on it, and each child flow's memory input a node wires it to.
+ * tools the flow's own nodes call on it, whether one grants it, and each child flow's memory input
+ * a node wires it to.
  */
 function memoryReach(flow: ComposedFlow): Map<Flow, Map<string, MemoryReach>> {
   const hostTools = memoryTypeTools(flow.memoryTypes);
