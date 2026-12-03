@@ -15,12 +15,17 @@ import {
   requireProvenType,
 } from "../../src/compose/build/inline_inputs.ts";
 import { LoadDiagnostics, type LoadError } from "../../src/compose/helpers/errors.ts";
+import { loadFlow } from "../../src/compose/loader.ts";
+import type { Flow } from "../../src/compile/model.ts";
+import type { CallNode } from "../../src/nodes/call/node.ts";
 import { type DiagnosticFrame, SourceRange } from "../../src/diagnostics.ts";
 import { Binding, PartialRecordContract, ValueContract, ValueTemplate } from "../../src/nodes/contracts.ts";
 import { typeFor } from "../../src/typesys/types.ts";
 import {
   buildValueAs,
   canonicalTypeLabel,
+  dictType,
+  isDictType,
   isListKind,
   listElementKind,
   Type,
@@ -680,6 +685,43 @@ output: \${wrap.output}
     expect(loadError(() => infer("${input.payload.value}", { parentInputTypes })).message).toBe(
       message("each.input.value", "reference ${input.payload.value} has no statically proven exact type"),
     );
+  });
+
+  test("a dict is proven through its value type", () => {
+    const dict = typeFor("dict(str, list(int))", new Map());
+    expect(requireProvenType(dict, { bindingLabel: "call.input.d" })).toBe(dict);
+    expect(loadError(() => requireProvenType(dictType(Type.scalar(ValueKind.LIST_ANY)), { bindingLabel: "call.input.d" })).message).toBe(
+      message("call.input.d", "list type 'list(Optional(Any))' has no proven element type"),
+    );
+  });
+
+  test("an inline body parameter keeps its dict type", async () => {
+    const flow = (await loadFlow(`id: f
+name: f
+input:
+  d: !dict(str;int)
+nodes:
+  c:
+    kind: call
+    input:
+      payload: \${input.d}
+    nodes:
+      echo:
+        kind: code
+        input:
+          x: \${input.payload}
+        code: |
+          return inputs["x"]
+    output: \${echo.output}
+output: \${c.output}
+`)).compiled;
+    const child = (flow.nodes.get("c") as CallNode).child as Flow;
+    const payload = child.nodes.get(child.startId)!.params!.find((param) => param.name === "payload")!.contract!.type;
+    expect(isDictType(payload)).toBe(true);
+    expect(canonicalTypeLabel(payload)).toBe("dict(str,int)");
+    const copied = canonicalizeInlineType(payload);
+    expect(copied).toEqual(payload);
+    expect(copied.element).not.toBe(payload.element);
   });
 
   test("a record rejects required names absent from its fields", () => {

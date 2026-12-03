@@ -66,7 +66,7 @@ test("a bracket typedef shows the parenthesized spelling", async () => {
 test.each([
   ["Optional[str]", "Optional(str)"],
   ["int[1, 12]", "int(1..12)"],
-  ["dict[str, int]", "object"],
+  ["dict[str, int]", "dict(str;int)"],
 ])("a bracket node output %p shows the tag in the parenthesized spelling", async (declared, spelled) => {
   const text =
     NODE_HEADER +

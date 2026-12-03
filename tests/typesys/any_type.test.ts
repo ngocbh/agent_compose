@@ -73,7 +73,7 @@ describe("Any type shape", () => {
     [
       "element",
       { element: Type.scalar(ValueKind.STRING) },
-      /only list types may declare an element type/,
+      /only list and dict types may declare an element type/,
     ],
   ] as const)("rejects %s", (_name, refinement, message) => {
     const typ = new Type({ kind: ValueKind.ANY, ...refinement });

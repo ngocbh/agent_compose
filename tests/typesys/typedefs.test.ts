@@ -182,18 +182,30 @@ describe("rejected definitions", () => {
     );
   });
 
-  test("dict(K, V) may name a typedef, Message, or the record that holds it", () => {
-    // Only the names inside a dict are checked: it stays a lenient object, so a record may
-    // hold itself through one and its members need not form a valid union.
-    const reg = readTypedefs({
-      Price: { amount: "float" },
-      Prices: "dict(str, Price)",
-      Chat: "dict(str, Message)",
-      Tree: { kids: "dict(str, Tree)" },
-      Mixed: "dict(str, Union(int, str))",
-    });
-    for (const name of ["Prices", "Chat", "Mixed"]) expect(typeFor(name, reg).kind).toBe(ValueKind.OBJECT);
-    expect(typeFor("Tree", reg).fields!.get("kids")!.kind).toBe(ValueKind.OBJECT);
+  test("dict(str, V) may name a typedef or Message as V", () => {
+    const reg = readTypedefs({ Price: { amount: "float" }, Prices: "dict(str, Price)", Chat: "dict(str, Message)" });
+    expect(typeFor("Prices", reg).element).toEqual(typeFor("Price", reg));
+    expect(typeFor("Chat", reg).element).toEqual(typeFor("Message", reg));
+  });
+
+  test("a record can't hold itself through a dict", () => {
+    expectRejected(
+      { Tree: { kids: "dict(str, Tree)" } },
+      "typedef 'Tree' field 'kids': recursive type reference: 'Tree'",
+      ["Tree", "kids"],
+    );
+  });
+
+  test("an alias cycle through a dict is rejected", () => {
+    expectRejected({ A: "dict(str, B)", B: "list(A)" }, "alias cycle through 'A' in typedefs", ["A"]);
+  });
+
+  test("a dict's value type resolves as a type of its own", () => {
+    expectRejected(
+      { Mixed: "dict(str, Union(int, str))" },
+      "typedef 'Mixed': Union(int, str): member 'int' is not a record",
+      ["Mixed"],
+    );
   });
 
   test("the error names the broken typedef, not its user", () => {

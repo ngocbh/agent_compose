@@ -5,6 +5,7 @@ import { formatTypeExpr, parseType, readTypedefs, typeFor } from "../../src/type
 import {
   canonicalTypeLabel,
   inboxType,
+  isDictType,
   isInboxType,
   Type,
   typesOverlap,
@@ -103,6 +104,6 @@ test("a dict can't hold an inbox, directly or through an alias", () => {
   }
   expect(() => typeFor("dict(str, Inbox(str))", NONE)).toThrow("in 'dict(str, Inbox(str))'");
   expect(() => readTypedefs({ R: { m: "dict(str, Inbox(str))" } })).toThrow("can't be a dict key or value");
-  expect(typeFor("dict(str, int)", NONE).kind).toBe(ValueKind.OBJECT);
+  expect(isDictType(typeFor("dict(str, int)", NONE))).toBe(true);
   expect(() => typeFor("dict(str, Unknown)", NONE)).toThrow("unknown type 'Unknown'");
 });

@@ -246,7 +246,8 @@ The flow comes from the log too. When you resume, yian compiles the flow files s
 `run_started`. It never reads them from disk, so editing `greet.yaml` doesn't change a run that
 already started; start a new run to use your edits. If the saved files don't compile to the
 recorded fingerprint, the resume is refused. A host that built its flow in code passes it again,
-and its fingerprint must match.
+and its fingerprint must match. A yian upgrade that changes how a flow compiles changes its
+fingerprint too, so such a run can be cancelled but not resumed.
 
 ## Crash recovery
 

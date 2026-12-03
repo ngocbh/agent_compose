@@ -44,6 +44,7 @@ import {
 import {
   buildValueAs,
   canonicalTypeLabel,
+  isDictType,
   isInboxType,
   isMemoryType,
   isList,
@@ -172,11 +173,7 @@ export function readTagType(
   return resolved;
 }
 
-/**
- * Spell bracket-style type text in the parenthesized spelling, if it resolves.
- *
- * A `dict[K, V]` becomes `object`, the lenient mapping it resolves to.
- */
+/** Spell bracket-style type text in the parenthesized spelling, if it resolves. */
 function respelled(text: string, registry: TypeRegistry): string | null {
   try {
     const spelled = legacyRespelling(text);
@@ -490,8 +487,8 @@ function tagTextOf(typ: Type, registry: TypeRegistry): string | null {
 }
 
 /**
- * Spell `typ` by its structure; only a list element may fall back to a typedef name. An inbox or
- * a memory has no spelling here.
+ * Spell `typ` by its structure; only a list element or a dict value may fall back to a typedef
+ * name. An inbox or a memory has no spelling here.
  */
 function directTagText(typ: Type, registry: TypeRegistry): string | null {
   // An inbox or a memory is only ever a flow input's type, so no other slot is told to tag one.
@@ -503,6 +500,10 @@ function directTagText(typ: Type, registry: TypeRegistry): string | null {
     const element = tagTextOf(typ.element, registry);
     if (element === null) return null;
     text = `list(${element})`;
+  } else if (isDictType(typ)) {
+    const value = tagTextOf(typ.element, registry);
+    if (value === null) return null;
+    text = `dict(str;${value})`;
   } else {
     // A flat list, bounded number, or plain scalar has no part a tag can't spell except its
     // own characters, checked below.
@@ -518,18 +519,22 @@ function directTagText(typ: Type, registry: TypeRegistry): string | null {
  * @param typ The type to label.
  * @param registry The flow's typedefs.
  * @returns The typedef's name for a record or union one resolves to exactly (also under
- *   `Optional` or as a list element, as in `list(Buy)`), else `canonicalTypeLabel`.
+ *   `Optional`, as a list element or as a dict's values, as in `list(Buy)`), else
+ *   `canonicalTypeLabel`.
  */
 export function namedTypeLabel(typ: Type, registry: TypeRegistry): string {
   return namedRecord(typ, registry) ?? canonicalTypeLabel(typ);
 }
 
-/** Spell a record or union type (or a list of one) by its typedef, else `null`. */
+/** Spell a record or union type (or a list or dict of one) by its typedef, else `null`. */
 function namedRecord(typ: Type, registry: TypeRegistry): string | null {
   let text: string | null;
   if (isListKind(typ.kind) && typ.element !== undefined) {
     const inner = namedRecord(typ.element, registry);
     text = inner === null ? null : `list(${inner})`;
+  } else if (isDictType(typ)) {
+    const inner = namedRecord(typ.element, registry);
+    text = inner === null ? null : `dict(str,${inner})`;
   } else if (typ.fields !== undefined || typ.members !== undefined) {
     text = typedefName(typ.replace({ nullable: false }), registry);
   } else {

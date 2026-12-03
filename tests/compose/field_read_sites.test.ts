@@ -1325,3 +1325,9 @@ test("a render reading a field through an Optional field of event is a load erro
 test.each(["${event.o?.x :- ''}", "${event.o != null and event.o.x == 'a'}"])("a guarded render loads: %s", (render) => {
   load(steerRender(render));
 });
+
+test("a steer inbox naming a dict input is refused, and its render isn't read through the dict's values", () => {
+  const message = loadMessage(steerRender("${event.x}").replace("notes: !Inbox(Ev)", "notes: !dict(str;str)"));
+  expect(message).toContain("`${input.notes}` isn't an inbox; `steer_inbox:` names an Inbox input");
+  expect(message).not.toContain("event.x");
+});

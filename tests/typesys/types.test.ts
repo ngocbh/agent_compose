@@ -179,7 +179,7 @@ describe("runtime type shape", () => {
       { kind: ValueKind.OBJECT, fields: new Map(), required: new Set(["missing"]) },
     ],
     [/only string types/, { kind: ValueKind.OBJECT, tags: new Set(["yes"]) }],
-    [/only list types/, { kind: ValueKind.STRING, element: STR }],
+    [/only list and dict types/, { kind: ValueKind.STRING, element: STR }],
     [
       /structural refinement|only string types/,
       { kind: ValueKind.OBJECT, fields: new Map(), tags: new Set(["yes"]) },
@@ -433,8 +433,8 @@ const list = (element: TypeExpr): TypeExpr => ({ kind: "list", element });
 const optional = (inner: TypeExpr): TypeExpr => ({ kind: "optional", inner });
 const literal = (...tags: string[]): TypeExpr => ({ kind: "enum", tags });
 const union = (...members: TypeExpr[]): TypeExpr => ({ kind: "union", members });
-/** A parsed `dict(K, V)`, which keeps `K` and `V` only to refuse an inbox inside. */
-const dict = (key: TypeExpr, value: TypeExpr): TypeExpr => ({ kind: "dict", args: [key, value] });
+/** A parsed `dict(K, V)`. */
+const dict = (key: TypeExpr, value: TypeExpr): TypeExpr => ({ kind: "dict", key, value });
 
 const UNBALANCED =
   "unbalanced parentheses — if this type sits inside a `{...}` mapping, its comma split it; " +
@@ -865,9 +865,6 @@ describe("formatTypeExpr", () => {
     expect(formatTypeExpr(parseType(text))).toBe(text);
   });
 
-  test("prints a dict with no key and value types as object", () => {
-    expect(formatTypeExpr({ kind: "dict" })).toBe("object");
-  });
 });
 
 describe("bracket spelling", () => {
@@ -879,11 +876,11 @@ describe("bracket spelling", () => {
     ["Optional[list[Buy]]", "Optional(list(Buy))"],
     ["int[1, 12]", "int(1..12)"],
     ["Optional[Union[Buy, Sell]]", "Optional(Union(Buy, Sell))"],
-    ["dict[str, int]", "object"],
+    ["dict[str, int]", "dict(str, int)"],
     ['Literal["a b", c]', 'Literal("a b", c)'],
     ["int[-1, +2]", "int(-1..2)"],
     ["Optional[None]", "Optional(None)"],
-    ["list[dict[str, Buy]]", "list(object)"],
+    ["list[dict[str, Buy]]", "list(dict(str, Buy))"],
     // A trailing comma makes a one-member tuple.
     ["Union[A,]", "Union(A)"],
     ["float[1., .5e1]", "float(1.0..5.0)"],
@@ -974,6 +971,8 @@ describe("bracket spelling", () => {
     ["A[1][2]", malformed("A[1][2]")],
     ["A[1], B", malformed("A[1], B")],
     ["int[1, 2, 3]", malformed("int[1, 2, 3]", RANGE_NEEDS_DOTS)],
+    ["dict[str]", malformed("dict[str]", "dict(...) takes 2 types")],
+    ["dict[str, int, float]", malformed("dict[str, int, float]", "dict(...) takes 2 types")],
     // test_bracket_single_endpoint_hint_uses_the_range_spelling
     ["int[1]", malformed("int[1]", RANGE_NEEDS_DOTS)],
     ["int[1,]", malformed("int[1,]", RANGE_NEEDS_DOTS)],
@@ -1129,8 +1128,9 @@ describe("typeFor", () => {
     );
   });
 
-  test("dict is a lenient object placeholder", () => {
-    expect(typeFor("dict(str, int)", REG).kind).toBe(ValueKind.OBJECT);
+  test("a dict resolves its value type", () => {
+    const typ = typeFor("dict(str, int)", REG);
+    expect([typ.kind, typ.element?.kind]).toEqual([ValueKind.OBJECT, ValueKind.INTEGER]);
   });
 
   test("a dict's key and value types must name known types", () => {

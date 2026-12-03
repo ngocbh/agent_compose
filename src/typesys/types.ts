@@ -16,6 +16,7 @@ import {
   boundText,
   canonicalTypeLabel,
   canonicalUnionOrder,
+  dictType,
   IDENTIFIER_PATTERN,
   inboxType,
   isMemoryType,
@@ -81,13 +82,11 @@ export interface EnumExpr {
   readonly tags: readonly string[];
 }
 
-/**
- * `dict(K, V)`: resolves to a lenient object. Its key and value types, when read, are kept only to
- * check the names they use and to refuse an inbox inside it.
- */
+/** `dict(K, V)`: a JSON object whose values are `V`s. `K` must resolve to `str`. */
 export interface DictExpr {
   readonly kind: "dict";
-  readonly args?: readonly TypeExpr[];
+  readonly key: TypeExpr;
+  readonly value: TypeExpr;
 }
 
 /** The authored `Union(...)` members, in authored order. */
@@ -241,32 +240,12 @@ function bracketError(src: string): TypeCheckError {
 /**
  * Spell bracket-style type text in the parenthesized spelling, for error messages.
  *
- * A `dict[K, V]` becomes `object`, the lenient mapping it stood for.
- *
  * Example: `legacyRespelling("Optional[str]")` gives `"Optional(str)"`.
  *
  * @throws TypeCheckError when `text` is not a type in the bracket spelling either.
  */
 export function legacyRespelling(text: string): string {
-  return formatTypeExpr(dictAsObject(parseLegacyType(text)));
-}
-
-/** Replace every `dict(K, V)` in a parsed type with `object`. */
-function dictAsObject(t: TypeExpr): TypeExpr {
-  switch (t.kind) {
-    case "dict":
-      return { kind: "scalar", name: "object" };
-    case "list":
-      return { kind: "list", element: dictAsObject(t.element) };
-    case "inbox":
-      return { kind: "inbox", element: dictAsObject(t.element) };
-    case "optional":
-      return { kind: "optional", inner: dictAsObject(t.inner) };
-    case "union":
-      return { kind: "union", members: t.members.map(dictAsObject) };
-    default:
-      return t;
-  }
+  return formatTypeExpr(parseLegacyType(text));
 }
 
 /** Whether `src` holds a `[` outside quoted strings, i.e. is in the bracket spelling. */
@@ -458,8 +437,10 @@ class TypeParser {
       case "Literal":
         return { kind: "enum", tags: this.literalTags() };
       case "dict":
-      case "Dict":
-        return { kind: "dict", args: this.args(name, 2) };
+      case "Dict": {
+        const [key, value] = this.args(name, 2);
+        return { kind: "dict", key: key!, value: value! };
+      }
       case "Union": {
         const members = this.args(name, null);
         if (members.some((m) => m.kind === "scalar" && m.name === "None")) {
@@ -866,8 +847,10 @@ function typeFromLegacy(node: LegacyNode, src: string): TypeExpr {
       case "Literal":
         return { kind: "enum", tags: literalTags(elts, src) };
       case "dict":
-      case "Dict":
-        return { kind: "dict" };
+      case "Dict": {
+        if (elts.length !== 2) throw malformedError(src, `${ctor}(...) takes 2 types`);
+        return { kind: "dict", key: typeFromLegacy(elts[0]!, src), value: typeFromLegacy(elts[1]!, src) };
+      }
       case "Union": {
         const members = elts.map((e) => typeFromLegacy(e, src));
         if (members.some((m) => m.kind === "scalar" && m.name === "None")) {
@@ -1061,11 +1044,11 @@ export function newMessagesType(): Type {
  * reference cycles via `seen`. A `Union(...)` flattens nested unions and aliases, drops
  * duplicate members, and requires every member to be a non-nullable record. Its members
  * must be told apart by a tag field or by shapes that can't overlap. A union with one
- * distinct member is that member. The result is a scalar, a typed list, a closed record,
+ * distinct member is that member. The result is a scalar, a typed list, a closed record, a dict,
  * a tag-constrained variant, a union of records with members in canonical order, an inbox or a
- * memory. An inbox is a whole input: never optional, never a list item, record field or union
- * member, and never holding an inbox. A memory is a whole input too, but may be optional; a
- * `VectorDBMemory(X)`'s item `X` must be a record.
+ * memory. A dict's keys must be `str`. An inbox is a whole input: never optional, never a list
+ * item, dict value, record field or union member, and never holding an inbox. A memory is a whole
+ * input too, but may be optional; a `VectorDBMemory(X)`'s item `X` must be a record.
  *
  * `seen` holds the registry names already being resolved on the current path, the cycle
  * guard; callers pass nothing.
@@ -1077,7 +1060,8 @@ export function newMessagesType(): Type {
  *
  * @throws TypeCheckError when a `RefExpr` names an unknown type, a record or alias
  *   reference is recursive, a union member is not a record or is nullable, two union
- *   members can match the same value, or an inbox or a memory sits where it can't.
+ *   members can match the same value, a dict's key isn't `str`, or an inbox or a memory sits
+ *   where it can't.
  */
 export function resolveType(
   t: TypeExpr,
@@ -1103,19 +1087,21 @@ export function resolveType(
     case "enum":
       return new Type({ kind: ValueKind.STRING, tags: new Set(t.tags) });
     case "dict": {
-      const wholes = (t.args ?? []).map((arg) => namesWhole(arg, registry, seen));
-      if (wholes.includes("inbox")) {
+      const key = resolveType(t.key, registry, seen);
+      const value = resolveType(t.value, registry, seen);
+      const shown = reprText(formatTypeExpr(t));
+      for (const part of [key, value]) {
+        if (part.kind === ValueKind.INBOX) {
+          throw new TypeCheckError(`an inbox is a whole input; it can't be a dict key or value in ${shown}`);
+        }
+        if (isMemoryType(part)) throw new TypeCheckError(`a memory is never a dict key or value in ${shown}`);
+      }
+      if (key.kind !== ValueKind.STRING || key.tags !== undefined || key.nullable) {
         throw new TypeCheckError(
-          `an inbox is a whole input; it can't be a dict key or value in ${reprText(formatTypeExpr(t))}`,
+          `a dict's keys are text: write ${reprText(`dict(str, ${formatTypeExpr(t.value)})`)}, not ${shown}`,
         );
       }
-      if (wholes.includes("memory")) {
-        throw new TypeCheckError(`a memory is never a dict key or value in ${reprText(formatTypeExpr(t))}`);
-      }
-      // Only names are checked: the dict stays a lenient object, so a record may hold itself
-      // through one and its members need not resolve as a type of their own.
-      for (const arg of t.args ?? []) checkLocal(arg, registry);
-      return Type.scalar(ValueKind.OBJECT); // lenient (no key/value typing yet)
+      return dictType(value);
     }
     case "union":
       return resolveUnion(t, registry, seen);
@@ -1331,8 +1317,7 @@ function unionParts(t: TypeExpr, registry: TypeRegistry, seen: ReadonlySet<strin
  * Render a parsed type in the parenthesized spelling `parseType` reads back.
  *
  * A float range end prints in its shortest form with a fraction digit or exponent (`1.0`,
- * `1e-05`) and an int end as its digits, as labels spell them. A dict read without its key
- * and value types (from the bracket spelling) renders as `object`, the lenient object it reads as.
+ * `1e-05`) and an int end as its digits, as labels spell them.
  *
  * Example: `formatTypeExpr(parseType("Optional(Union(Buy,Sell))"))` gives
  * `"Optional(Union(Buy, Sell))"`.
@@ -1357,8 +1342,7 @@ export function formatTypeExpr(t: TypeExpr): string {
     case "union":
       return "Union(" + t.members.map(formatTypeExpr).join(", ") + ")";
     case "dict":
-      if (t.args === undefined) return "object";
-      return "dict(" + t.args.map(formatTypeExpr).join(", ") + ")";
+      return `dict(${formatTypeExpr(t.key)}, ${formatTypeExpr(t.value)})`;
   }
 }
 
@@ -1433,49 +1417,10 @@ function refsInType(t: TypeExpr): Set<string> {
       return refsInType(t.inner);
     case "union":
       return new Set(t.members.flatMap((member) => [...refsInType(member)]));
-    default:
-      return new Set(); // scalars, enums and the dict placeholder reference nothing
-  }
-}
-
-/**
- * Return `"inbox"` or `"memory"` when type expression `t` is or holds an inbox or a memory (the
- * first found), following alias names in `registry`, else `null`. A name that is unknown, a
- * record, or already on the `seen` path holds neither here.
- */
-function namesWhole(
-  t: TypeExpr,
-  registry: TypeRegistry,
-  seen: ReadonlySet<string>,
-): "inbox" | "memory" | null {
-  const first = (parts: readonly TypeExpr[]) => {
-    for (const part of parts) {
-      const whole = namesWhole(part, registry, seen);
-      if (whole !== null) return whole;
-    }
-    return null;
-  };
-  switch (t.kind) {
-    case "inbox":
-      return "inbox";
-    case "memory":
-      return "memory";
-    case "list":
-      return namesWhole(t.element, registry, seen);
-    case "optional":
-      return namesWhole(t.inner, registry, seen);
-    case "union":
-      return first(t.members);
     case "dict":
-      return first(t.args ?? []);
-    case "ref": {
-      const defn = registry.get(t.name);
-      if (defn?.kind === "memory") return "memory";
-      if (defn?.kind !== "alias" || seen.has(t.name)) return null;
-      return namesWhole(defn.target, registry, new Set([...seen, t.name]));
-    }
+      return new Set([...refsInType(t.key), ...refsInType(t.value)]);
     default:
-      return null;
+      return new Set(); // scalars and enums reference nothing
   }
 }
 
@@ -1531,7 +1476,8 @@ function checkLocal(t: TypeExpr, registry: TypeRegistry): void {
       for (const member of t.members) checkLocal(member, registry);
       break;
     case "dict":
-      for (const arg of t.args ?? []) checkLocal(arg, registry);
+      checkLocal(t.key, registry);
+      checkLocal(t.value, registry);
       break;
     default:
       break; // enums have nothing to check locally
@@ -1541,19 +1487,21 @@ function checkLocal(t: TypeExpr, registry: TypeRegistry): void {
 /**
  * Return how many record and list levels a parsed type nests.
  *
- * Each `list(...)` is a level, `Optional(...)` adds none, a union counts as its deepest
- * member, and a name counts as `levels.get(name)` (0 when not yet measured, which happens
- * only on a reference cycle). Other scalars, `Literal(...)` and `dict(...)` are 0.
+ * Each `list(...)` and `dict(...)` is a level, `Optional(...)` adds none, a union counts as its
+ * deepest member, and a name counts as `levels.get(name)` (0 when not yet measured, which happens
+ * only on a reference cycle). Other scalars and `Literal(...)` are 0.
  */
 function exprLevels(t: TypeExpr, levels: ReadonlyMap<string, number>): number {
-  // Levels are the most lists on any path to a leaf plus that leaf's levels, so an
-  // explicit stack of [expression, lists above it] needs no recursion.
+  // Levels are the most lists and dicts on any path to a leaf plus that leaf's levels, so an
+  // explicit stack of [expression, lists and dicts above it] needs no recursion.
   let deepest = 0;
   const stack: [TypeExpr, number][] = [[t, 0]];
   while (stack.length > 0) {
     const [expr, above] = stack.pop()!;
     if (expr.kind === "list") {
       stack.push([expr.element, above + 1]);
+    } else if (expr.kind === "dict") {
+      stack.push([expr.value, above + 1]);
     } else if (expr.kind === "optional" || expr.kind === "inbox") {
       stack.push([expr.kind === "inbox" ? expr.element : expr.inner, above]);
     } else if (expr.kind === "memory" && expr.item !== null) {

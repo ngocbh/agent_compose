@@ -1450,6 +1450,7 @@ export interface TypeInit {
  *   - record:  kind=OBJECT, fields={name: Type}, required={names}
  *   - variant: kind=STRING, tags={labels} (a `Literal(...)` of strings)
  *   - list:    kind=LIST_*, element=<element Type>
+ *   - dict:    kind=OBJECT, element=<value Type> (a `dict(str, V)`; its keys are always text)
  *   - number:  kind=INTEGER/NUMBER, bounds=[inclusive minimum, maximum]; `null` for an
  *              open end
  *   - union:   kind=OBJECT, members=[record member, ...] (a `Union(...)` of records)
@@ -1541,10 +1542,20 @@ export function isMemoryType(typ: Type | null | undefined): typ is Type & { read
   return typ != null && typ.kind === ValueKind.MEMORY;
 }
 
+/** Return the type `dict(str, value)`: kind `object`, with `value` as its element. */
+export function dictType(value: Type): Type {
+  return new Type({ kind: ValueKind.OBJECT, element: value });
+}
+
+/** Whether `typ` is a `dict(str, V)` type, whose element is `V`. */
+export function isDictType(typ: Type | null | undefined): typ is Type & { readonly element: Type } {
+  return typ != null && typ.kind === ValueKind.OBJECT && typ.element !== undefined;
+}
+
 /**
  * Return how many record and list levels a type nests.
  *
- * Each record (a type with `fields`) and each list kind is one level, on top of the
+ * Each record (a type with `fields`), dict and list kind is one level, on top of the
  * deepest type inside it; a union counts as its deepest member and a scalar as 0. The
  * walk uses an explicit stack, so a deep type needs no recursion, and measures a `Type`
  * shared by several fields once. `typ`'s graph must be acyclic.
@@ -1567,7 +1578,7 @@ export function typeLevels(typ: Type): number {
       for (const child of children) if (!levels.has(child)) stack.push([child, false]);
       continue;
     }
-    const own = node.fields !== undefined || isListKind(node.kind) ? 1 : 0;
+    const own = node.fields !== undefined || isListKind(node.kind) || isDictType(node) ? 1 : 0;
     let deepest = 0;
     for (const child of children) deepest = Math.max(deepest, levels.get(child)!);
     levels.set(node, own + deepest);
@@ -1647,9 +1658,14 @@ function validateTypeShape(typ: unknown, active: Set<Type>, validated: Set<Type>
       if (typ.nullable) throw new YianRangeError("an inbox is never optional");
       validateTypeShape(element, active, validated);
       if (element.kind === ValueKind.INBOX) throw new YianRangeError("an inbox holds values, not inboxes");
+    } else if (element !== undefined && typ.kind === ValueKind.OBJECT) {
+      validateTypeShape(element, active, validated);
+      if (element.kind === ValueKind.INBOX || element.kind === ValueKind.MEMORY) {
+        throw new YianRangeError("a dict's values are never inboxes or memories");
+      }
     } else if (element !== undefined) {
       if (!isListKind(typ.kind)) {
-        throw new YianRangeError("only list types may declare an element type");
+        throw new YianRangeError("only list and dict types may declare an element type");
       }
       validateTypeShape(element, active, validated);
       const expectedKind = listKindForElement(element);
@@ -1837,8 +1853,8 @@ function boundEquals(a: Bound, b: Bound): boolean {
  * Render one deterministic, unambiguous label for a structural type.
  *
  * Record keys use compact JSON quoting; variant tags print bare when they read back as
- * names, else JSON-quoted (`Literal(go, "no go")`). Structurally refined lists render
- * from their element; a valid flat-list type renders from its storage kind
+ * names, else JSON-quoted (`Literal(go, "no go")`). Structurally refined lists and dicts
+ * render from their element (`dict(str,int)`); a valid flat-list type renders from its storage kind
  * (`list(str)`), and a `LIST_ANY` with no element as `list(Optional(Any))`. A union
  * lists its members in canonical order.
  *
@@ -1900,6 +1916,11 @@ function canonicalNonnullableLabel(typ: Type): [string, string] {
     if (typ.element === undefined) return [typ.memory!, typ.memory!];
     const [label, key] = labels(typ.element);
     return [`${typ.memory}(${label})`, `${typ.memory}[${key}]`];
+  }
+
+  if (isDictType(typ)) {
+    const [label, key] = labels(typ.element);
+    return [`dict(str,${label})`, `dict[str,${key}]`];
   }
 
   if (isListKind(typ.kind)) {
@@ -2313,9 +2334,14 @@ export function requiresFile(typ: Type): boolean {
   return false;
 }
 
-/** Whether `typ` is `object` with no record or union refinement. */
-function isPlainObject(typ: Type): boolean {
-  return typ.kind === ValueKind.OBJECT && typ.fields === undefined && typ.members === undefined;
+/** Whether `typ` is plain `object`: no record, union or dict refinement. */
+export function isPlainObject(typ: Type): boolean {
+  return (
+    typ.kind === ValueKind.OBJECT &&
+    typ.fields === undefined &&
+    typ.members === undefined &&
+    typ.element === undefined
+  );
 }
 
 /** Whether two closed records can match the same value. */
@@ -2371,9 +2397,9 @@ const FILE_FORM = new Type({
  * but never the reverse. It decides whether an untagged union's members can be told
  * apart from the data alone. `Any` overlaps every type except `None`, `Inbox(T)` and a memory;
  * an inbox overlaps only another inbox, and a memory only a memory of its type (or null, when
- * both admit it). Since a `file` slot reads a file's JSON form
- * `{uri, mime, name}`, `file` overlaps plain `object`, `Any`, and every record that admits
- * that mapping.
+ * both admit it). A dict overlaps every dict, record and plain `object`, as any two lists
+ * overlap. Since a `file` slot reads a file's JSON form `{uri, mime, name}`, `file` overlaps
+ * plain `object`, `Any`, every dict, and every record that admits that mapping.
  *
  * Example: `{action: Literal(buy), qty: int}` and `{action: Literal(sell), price: float}`
  * do not overlap; `{conviction: float}` overlaps itself.
@@ -2390,8 +2416,9 @@ export function typesOverlap(a: Type, b: Type): boolean {
   if (b.members !== undefined) return b.members.some((member) => typesOverlap(a, member));
   if (a.fields !== undefined && b.fields !== undefined) return recordsOverlap(a, b);
   if (a.kind === ValueKind.OBJECT && b.kind === ValueKind.OBJECT) {
-    // Only plain `object` remains on at least one side, and it accepts any record.
-    return isPlainObject(a) || isPlainObject(b);
+    // Plain `object` or a dict remains on at least one side. Plain `object` accepts any record,
+    // and a dict is taken to overlap every object type, as a list does every list type.
+    return isPlainObject(a) || isPlainObject(b) || isDictType(a) || isDictType(b);
   }
   if (isListKind(a.kind) && isListKind(b.kind)) return true;
   if (a.tags !== undefined && b.tags !== undefined) {
@@ -2411,7 +2438,8 @@ export function typesOverlap(a: Type, b: Type): boolean {
   }
   if ((a.kind === ValueKind.FILE || b.kind === ValueKind.FILE) && a.kind !== b.kind) {
     const other = a.kind === ValueKind.FILE ? b : a;
-    if (isPlainObject(other)) return true;
+    // `dict(str, Optional(str))` holds a file's JSON form, and every dict is taken to.
+    if (isPlainObject(other) || isDictType(other)) return true;
     return other.fields !== undefined && recordsOverlap(other, FILE_FORM);
   }
   return a.kind === b.kind;
@@ -3110,10 +3138,10 @@ export function normalizeTypedFiles(typ: Type | null, typed: TypedValue): TypedV
 const READS_FILES = new WeakMap<Type, boolean>();
 
 /**
- * Whether `typ` has a `file`, `Inbox(T)`, memory or unrefined `object` position at any depth, so
- * reading a value through it may change how a file, inbox handle or memory value is held. Unlike `hasFile`,
- * it also counts plain `object` and flat `list(object)`, whose nested `FileRef`s are read as
- * mappings.
+ * Whether `typ` has a `file`, `Inbox(T)`, memory, unrefined `object` or dict position at any depth,
+ * so reading a value through it may change how a file, inbox handle or memory value is held. Unlike
+ * `hasFile`, it also counts plain `object`, a dict and flat `list(object)`, whose nested `FileRef`s
+ * are read as mappings.
  */
 function readsFiles(typ: Type): boolean {
   // `normalizeFiles` asks this of the same types for every item, so the answer is kept per type.
@@ -3128,7 +3156,8 @@ function readsFiles(typ: Type): boolean {
 /** `readsFiles` without the cache for `typ` itself. */
 function computeReadsFiles(typ: Type): boolean {
   if (typ.kind === ValueKind.FILE || typ.kind === ValueKind.INBOX || typ.kind === ValueKind.MEMORY) return true;
-  if (isPlainObject(typ)) return true;
+  // A dict's values are read as plain `object`'s are: nested files as their mappings.
+  if (isPlainObject(typ) || isDictType(typ)) return true;
   if (typ.kind === ValueKind.LIST_OBJECT && typ.element === undefined) return true;
   if (typ.element !== undefined && readsFiles(typ.element)) return true;
   if (typ.fields !== undefined && [...typ.fields.values()].some(readsFiles)) return true;

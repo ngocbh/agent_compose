@@ -2728,3 +2728,23 @@ test.each([
   // Pinned before `max:` became optional: a loop that sets `max:` keeps its identity.
   expect(flowFingerprint(await loaded(loopIdentity(predicate)))).toBe(digest);
 });
+
+test("a dict's value type is identity, and a dict differs from object", async () => {
+  const withInput = (tag: string) => `id: f
+name: f
+input:
+  d: !${tag}
+nodes:
+  echo:
+    kind: code
+    input:
+      x: \${input.d}
+    code: |
+      return 1
+    output: !int
+output: \${echo.output}
+`;
+  const tags = ["dict(str;int)", "dict(str;str)", "object"];
+  const fingerprints = await Promise.all(tags.map(async (tag) => flowFingerprint((await loadFlow(withInput(tag))).compiled)));
+  expect(new Set(fingerprints).size).toBe(3);
+});

@@ -320,6 +320,16 @@ describe("levels and chains", () => {
     expect(error.path).toEqual(["T"]);
   });
 
+  test("a dict is a level", () => {
+    setTypeNesting(5);
+    readTypedefs({ ...records(3), R: { m: "dict(str, T2)" } });
+    expectRejected(
+      { ...records(4), R: { m: "dict(str, T3)" } },
+      levelsMessage("R", "m", "dict(str, T3)", 5, 5),
+      ["R", "m"],
+    );
+  });
+
   test("a record field holding a long alias chain fails on the chain", () => {
     expectRejected(
       { ...aliases(100), R: { x: "int", a: "A99" } },
