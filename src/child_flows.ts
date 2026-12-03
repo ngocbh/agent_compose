@@ -1332,8 +1332,7 @@ export class ChildFlows {
     const project = options.project ?? null;
     const label = options.label ?? null;
     const given = { name, tools, skills, project, label };
-    const begin = () => this.#begin(owner, reportTo, flow, inputs, given, signal).finally(() => (this.#begun = null));
-    const turn = this.#starting.then(begin);
+    const turn = this.#starting.then(() => this.#begin(owner, reportTo, flow, inputs, given, signal));
     this.#starting = turn.catch(() => {});
     return turn;
   }
@@ -1367,82 +1366,86 @@ export class ChildFlows {
       // It signs that inbox from here on: a call's label claimed there now avoids it (`#signers`).
       if (reportTo !== null) this.#begun = { runId: reportTo.owner.runId, label: given.label };
     }
-    const { logDir, skillsFor, memories } = this.#options;
     try {
-      await this.#options.preflight(flow, this.#llmConfig, inputs);
-    } catch (error) {
-      throw memories.scrub(error, {});
-    }
-    check();
-    // A memory the start creates is said with the pass.
-    const fresh: Said[] = [];
-    let memory: BoundMemories;
-    try {
-      memory = memories.bind(flow, project, (text) => void fresh.push({ kind: "memory", text }));
-    } catch (error) {
-      throw memories.scrub(error, {});
-    }
-    // Making the run's folder takes its id. A run an earlier process started keeps its folder,
-    // though this driver knows nothing of it, so its id is passed over.
-    let number = this.#started;
-    let log: string | null = null;
-    while (log === null) {
-      number += 1;
+      const { logDir, skillsFor, memories } = this.#options;
       try {
-        log = runLogPath(logDir, `${owner.runId}-r${number}`);
+        await this.#options.preflight(flow, this.#llmConfig, inputs);
       } catch (error) {
-        if (!isSystemError(error) || error.code !== "EEXIST") throw error;
+        throw memories.scrub(error, {});
       }
+      check();
+      // A memory the start creates is said with the pass.
+      const fresh: Said[] = [];
+      let memory: BoundMemories;
+      try {
+        memory = memories.bind(flow, project, (text) => void fresh.push({ kind: "memory", text }));
+      } catch (error) {
+        throw memories.scrub(error, {});
+      }
+      // Making the run's folder takes its id. A run an earlier process started keeps its folder,
+      // though this driver knows nothing of it, so its id is passed over.
+      let number = this.#started;
+      let log: string | null = null;
+      while (log === null) {
+        number += 1;
+        try {
+          log = runLogPath(logDir, `${owner.runId}-r${number}`);
+        } catch (error) {
+          if (!isSystemError(error) || error.code !== "EEXIST") throw error;
+        }
+      }
+      const id = `r${number}`;
+      const runId = `${owner.runId}-${id}`;
+      const label = given.label ?? childLabel(flow.compiled.flowId ?? name, id);
+      // Before its tools are built, as they may make the child an owner.
+      const heard = Object.freeze([owner.label, ...owner.people, ...owner.heard]);
+      this.#owners.set(runId, Object.freeze({ label, people: owner.people, heard, log, reportTo }));
+      const tools = typeof given.tools === "function" ? given.tools(runId) : given.tools;
+      const seq = ++this.#seq;
+      const child: Child = {
+        id,
+        runId,
+        label,
+        owner,
+        reportTo,
+        read: { end: 0, seq: -1 },
+        sends: new Map(),
+        heard: [],
+        told: { seq: 0, calls: new Set(), ended: false },
+        again: [],
+        flow,
+        name,
+        since: this.#options.scheduler.now(),
+        log,
+        // One handler serves `ask` and `ask_user` (passing both is refused).
+        tools: { ...registeredTools(), ...tools, ask: () => pending() },
+        skills: skills ?? skillsFor(flow),
+        memory,
+        status: { run: id, status: "running", log, seq },
+        waiters: new Set(),
+        dirty: false,
+        rest: null,
+        fresh,
+        unread: [],
+        started: false,
+        halt: new AbortController(),
+        done: Promise.resolve(),
+      };
+      this.#children.set(id, child);
+      const started = Promise.withResolvers<void>();
+      child.done = this.#drive(child, inputs, started);
+      try {
+        await started.promise;
+      } catch (error) {
+        this.#children.delete(id);
+        this.#owners.delete(runId);
+        throw error;
+      }
+      this.#started = number;
+      return { id, log, seq };
+    } finally {
+      this.#begun = null;
     }
-    const id = `r${number}`;
-    const runId = `${owner.runId}-${id}`;
-    const label = given.label ?? childLabel(flow.compiled.flowId ?? name, id);
-    // Before its tools are built, as they may make the child an owner.
-    const heard = Object.freeze([owner.label, ...owner.people, ...owner.heard]);
-    this.#owners.set(runId, Object.freeze({ label, people: owner.people, heard, log, reportTo }));
-    const tools = typeof given.tools === "function" ? given.tools(runId) : given.tools;
-    const seq = ++this.#seq;
-    const child: Child = {
-      id,
-      runId,
-      label,
-      owner,
-      reportTo,
-      read: { end: 0, seq: -1 },
-      sends: new Map(),
-      heard: [],
-      told: { seq: 0, calls: new Set(), ended: false },
-      again: [],
-      flow,
-      name,
-      since: this.#options.scheduler.now(),
-      log,
-      // One handler serves `ask` and `ask_user` (passing both is refused).
-      tools: { ...registeredTools(), ...tools, ask: () => pending() },
-      skills: skills ?? skillsFor(flow),
-      memory,
-      status: { run: id, status: "running", log, seq },
-      waiters: new Set(),
-      dirty: false,
-      rest: null,
-      fresh,
-      unread: [],
-      started: false,
-      halt: new AbortController(),
-      done: Promise.resolve(),
-    };
-    this.#children.set(id, child);
-    const started = Promise.withResolvers<void>();
-    child.done = this.#drive(child, inputs, started);
-    try {
-      await started.promise;
-    } catch (error) {
-      this.#children.delete(id);
-      this.#owners.delete(runId);
-      throw error;
-    }
-    this.#started = number;
-    return { id, log, seq };
   }
 
   /**
@@ -1792,7 +1795,7 @@ export class ChildFlows {
 
   /**
    * The labels that sign run `runId`'s inbox now: those of the children that report to it and still
-   * run, and of a start there under way (`#begun`).
+   * run, and of a start there under way with the host's label (`#begun`).
    */
   #signers(runId: string): string[] {
     const live = [...this.#children.values()].filter((child) => child.reportTo?.owner.runId === runId && this.#driving(child));
@@ -2584,8 +2587,8 @@ export class ChildFlowOwner {
 
   /**
    * The labels that sign its run's inbox now: those of the runs that report there and still run, and
-   * of a start there whose label passed its checks. Pass it to its run as `background.signers`, so
-   * the labels of the run's background calls avoid theirs.
+   * of a start there under way whose label, the host's, passed its checks. Pass it to its run as
+   * `background.signers`, so the labels of the run's background calls avoid theirs.
    */
   signers(): readonly string[] {
     return this.#core.signers();

@@ -848,7 +848,7 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
     started has that run's label.
   - The other way round, give an owner's run `background: {signers: () => owner.signers()}`:
     `signers()` lists the labels of the runs that report to its inbox and still run, and of a
-    start there under way, so its background calls' labels avoid theirs.
+    start there under way with a label you gave, so its background calls' labels avoid theirs.
 
   Check names before a run, such as a person you add, with the checks the driver makes:
   `labelRefusal(label)` gives why yian refuses a label alone (`{code, reason}`), or `null`;
