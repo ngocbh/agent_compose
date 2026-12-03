@@ -12,7 +12,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: 'node ''a'': this AGENT''s `output:` nests 17 levels, deeper than 16, the limit for a model''s structured reply (each record and list is a level); flatten it, or build the deeper value in a CODE node'
+      message: 'node ''a'': this AGENT''s `output:` nests 17 levels, deeper than 16, the limit for a model''s structured reply (each record, dict and list is a level); flatten it, or build the deeper value in a CODE node'
       frames:
       - label: flow.yaml
         range: [7, 13, 7, 102]

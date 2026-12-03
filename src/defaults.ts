@@ -90,7 +90,7 @@ export const ENTRIES = Object.freeze([
   // Measured maximum under a 1 MiB stack (Node) / a Bun Worker: 1387 / at least 3200; 893 under a 1 MiB Bun stack.
   entry("MAX_TYPE_NESTING", {
     default: 100,
-    description: "Deepest nesting a type may have, counting record levels",
+    description: "Deepest nesting a type may have (each record, dict and list is a level)",
     group: "limit",
     minimum: 1,
     maximum: 125,
@@ -101,7 +101,7 @@ export const ENTRIES = Object.freeze([
   // and reading a reply, not a run).
   entry("MAX_AGENT_OUTPUT_NESTING", {
     default: 16,
-    description: "Deepest nesting an AGENT `output:` type may have (each record and list is a level)",
+    description: "Deepest nesting an AGENT `output:` type may have (each record, dict and list is a level)",
     group: "limit",
     minimum: 1,
     maximum: 16,

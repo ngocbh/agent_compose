@@ -1553,7 +1553,7 @@ export function isDictType(typ: Type | null | undefined): typ is Type & { readon
 }
 
 /**
- * Return how many record and list levels a type nests.
+ * Return how many record, dict and list levels a type nests.
  *
  * Each record (a type with `fields`), dict and list kind is one level, on top of the
  * deepest type inside it; a union counts as its deepest member and a scalar as 0. The

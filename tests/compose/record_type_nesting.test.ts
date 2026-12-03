@@ -134,7 +134,7 @@ test("one record past the limit is a load error", async () => {
 test("a field type counts its lists", async () => {
   const message = await limitError(code(...records(99, "list(list(int))")));
 
-  expect(message).toEndWith("(each record and list is a level); its type 'list(list(int))' adds 2");
+  expect(message).toEndWith("(each record, dict and list is a level); its type 'list(list(int))' adds 2");
 });
 
 test("records and a deep list field are counted together", async () => {

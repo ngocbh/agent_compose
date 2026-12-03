@@ -1381,7 +1381,7 @@ export function tagSpelling(text: string): string {
  * Parse type text and resolve it against the registry in one step.
  *
  * @throws TypeCheckError when `text` does not parse or resolve, or the resolved type nests
- *   more record and list levels than the type nesting limit: text within the limit can
+ *   more record, dict and list levels than the type nesting limit: text within the limit can
  *   still name a typedef that brings it past.
  */
 export function typeFor(text: string, registry: TypeRegistry): Type {
@@ -1390,7 +1390,7 @@ export function typeFor(text: string, registry: TypeRegistry): Type {
   if (typeLevels(typ) > limit) {
     throw new TypeCheckError(
       `type nests deeper than ${limit} levels once its typedef names are expanded, ` +
-        "the limit for a type (each record and list is a level)",
+        "the limit for a type (each record, dict and list is a level)",
     );
   }
   return typ;
@@ -1485,7 +1485,7 @@ function checkLocal(t: TypeExpr, registry: TypeRegistry): void {
 }
 
 /**
- * Return how many record and list levels a parsed type nests.
+ * Return how many record, dict and list levels a parsed type nests.
  *
  * Each `list(...)` and `dict(...)` is a level, `Optional(...)` adds none, a union counts as its
  * deepest member, and a name counts as `levels.get(name)` (0 when not yet measured, which happens
@@ -1560,7 +1560,7 @@ function measureTypedef(
  * memos of `measureTypedef`, and reject it when its levels or chain exceed the type nesting
  * limit.
  *
- * @throws TypeCheckError when the typedef nests more record and list levels than the limit,
+ * @throws TypeCheckError when the typedef nests more record, dict and list levels than the limit,
  *   or ends a longer chain of typedefs each naming the next. `path` is `[typedef, field]`
  *   for the record field reported, else `[typedef]`.
  */
@@ -1581,7 +1581,7 @@ function checkMeasure(
   );
   if (depth > limit) {
     let message =
-      `type nests deeper than ${limit} levels, the limit for a type (each record and ` +
+      `type nests deeper than ${limit} levels, the limit for a type (each record, dict and ` +
       "list is a level)";
     if (defn.kind === "record") {
       message += `; its type ${reprText(defn.fields.get(levelsField!)!)} adds ${depth - 1}`;
@@ -1824,7 +1824,7 @@ function checkCutFields(name: string, fields: Readonly<Record<string, unknown>>)
  * @throws TypeCheckError when a name is not PascalCase or shadows a builtin (a built-in memory
  *   type included), a field name is
  *   empty or holds a Unicode surrogate, a field type is not a string, a value is a union
- *   array or of another type, a typedef nests more record and list levels than the type
+ *   array or of another type, a typedef nests more record, dict and list levels than the type
  *   nesting limit or ends a longer chain of typedefs each naming the next, or a typedef
  *   does not resolve (an unknown constructor or name, bad bounds, a recursive record, an
  *   alias cycle, or a bad `Union(...)`). The message names the typedef and field, and

@@ -107,7 +107,7 @@ function levelsMessage(
 ): string {
   return (
     `typedef '${name}' field '${field}': type nests deeper than ${limit} levels, the limit for a ` +
-    `type (each record and list is a level); its type '${text}' adds ${adds}`
+    `type (each record, dict and list is a level); its type '${text}' adds ${adds}`
   );
 }
 
@@ -308,8 +308,8 @@ describe("levels and chains", () => {
     const raw = aliases(101, "L", { a: "int" }, (t) => `list(${t})`);
     expectRejected(
       raw,
-      "typedef 'L100': type nests deeper than 100 levels, the limit for a type (each record " +
-        "and list is a level)",
+      "typedef 'L100': type nests deeper than 100 levels, the limit for a type (each record, " +
+        "dict and list is a level)",
       ["L100"],
     );
   });
@@ -401,7 +401,7 @@ function wrapped(name: string, lists = 100): string {
 
 const EXPANDED =
   "type nests deeper than 100 levels once its typedef names are expanded, the limit for a " +
-  "type (each record and list is a level)";
+  "type (each record, dict and list is a level)";
 
 /** Return the 1-based line of the first `needle` in `text`. */
 function lineOf(text: string, needle: string): number {

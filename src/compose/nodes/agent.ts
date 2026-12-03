@@ -1038,7 +1038,7 @@ export class AgentDescriptor extends NodeDescriptor {
       if (override === null && levels > limit) {
         throw ctx.diagnostics.error(
           `node ${id}: this AGENT's \`output:\` nests ${levels} levels, deeper than ${limit}, the limit ` +
-            "for a model's structured reply (each record and list is a level); flatten it, or build the " +
+            "for a model's structured reply (each record, dict and list is a level); flatten it, or build the " +
             "deeper value in a CODE node",
           { range: outputsRange },
         );

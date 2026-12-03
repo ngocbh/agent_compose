@@ -74,7 +74,7 @@ function tooDeep(path: ValuePath, limit: number): string {
   const location = path.length > 0 ? `type at ${renderValuePath(path)}` : "type";
   return (
     `${location} nests deeper than ${limit} levels, ` +
-    "the limit for a type (each record and list is a level)"
+    "the limit for a type (each record, dict and list is a level)"
   );
 }
 
