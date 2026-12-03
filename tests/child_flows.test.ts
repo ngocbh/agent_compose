@@ -2390,11 +2390,13 @@ describe("start", () => {
   test(
     "a start signs a user message only where its input's type allows an author, and checks the inputs once signed",
     async () => {
-      // `Note` has no author, `Counted`'s can't be a label, and `Signed` needs one, which only signing gives.
+      // `Note` has no author, `Counted`'s can't be a label, and `Signed` needs one, which only signing
+      // gives. A union signs when any member takes the message signed, whatever the members' order.
       const KINDS = `id: kinds
 name: kinds
 typedefs:
   Note: {role: str, parts: list(object)}
+  Note2: {role: str, parts: list(object), aaa: Optional(int)}
   Counted: {role: str, parts: list(object), author: Optional(int)}
   Signed: {role: str, parts: list(object), author: str}
   Tag: {tag: str}
@@ -2406,6 +2408,8 @@ input:
   signed: !Optional(Signed)
   said: !Optional(Message)
   either: !Optional(Union(Message;Tag))
+  ns: !Optional(Union(Note;Signed))
+  n2s: !Optional(Union(Note2;Signed))
   wrap: !Optional(Wrap)
   data: !Optional(object)
   more: !Optional(Any)
@@ -2425,12 +2429,12 @@ output: \${c.output}
       const said = { role: "user", parts: [{ type: "text", text: "hi" }] };
       const signed = { ...said, author: "yian-chat" };
       const inputs = {
-        note: said, notes: [said], counted: said, signed: said, said, either: said,
+        note: said, notes: [said], counted: said, signed: said, said, either: said, ns: said, n2s: said,
         wrap: { said, note: said }, data: said, more: { note: said },
       };
       expect(await call(tools, "start", { flow: "kinds", inputs })).toMatchObject({ run: "r1" });
       expect(approved!).toEqual({
-        note: said, notes: [said], counted: said, signed, said: signed, either: signed,
+        note: said, notes: [said], counted: said, signed, said: signed, either: signed, ns: signed, n2s: signed,
         wrap: { said: signed, note: said }, data: signed, more: { note: signed },
       });
       expect(await settled(children, "r1")).toMatchObject({ status: "succeeded", output: 1n });

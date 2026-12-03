@@ -137,6 +137,7 @@ import {
   TypedValue,
   type Value,
   ValueKind,
+  type ValueRecord,
   writeAsJson,
   writeAsText,
 } from "./typesys/values.ts";
@@ -2915,59 +2916,71 @@ function signedMessageAt(
 
 /**
  * `value` with each user message in it that has no author signed by `label`: every object, at any
- * depth, that reads as a user `Message` (`checkMessage`) with no `author`. What the owner's model
+ * depth, that reads as a user `Message` with no `author` (`unsignedMessage`). What the owner's model
  * passes speaks as the owner, never as the child's own user. A message with an author is
- * `signedMessageAt`'s to refuse. Only `levels` levels below `value` are read, as there.
+ * `signedMessageAt`'s to refuse. Only `levels` levels below `value` are read, as there. A value
+ * with nothing to sign comes back as it is, itself.
  */
 function signedBy(value: unknown, label: string, levels: number): unknown {
   // Only JSON's arrays and objects: a host's value, such as a `FileRef`, stays as it is.
   if (!Array.isArray(value) && !isRecord(value)) return value;
-  const { role, author } = value as { role?: unknown; author?: unknown };
-  const unsigned = role === "user" && (author === undefined || author === null);
-  if (unsigned && isMessage(value)) return { ...value, author: label };
+  if (unsignedMessage(value)) return { ...value, author: label };
   if (levels <= 0) return value;
-  if (Array.isArray(value)) return value.map((item) => signedBy(item, label, levels - 1));
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, signedBy(item, label, levels - 1)]));
+  return eachSigned(value, (item) => signedBy(item, label, levels - 1));
 }
 
 /**
  * `value`, of the declared type `type`, with each user message in it that has no author signed by
  * `label` where the type allows an author. A record type whose `author` field takes the label, such
- * as `Message`, signs a value that reads as a user `Message` with none. A type that says nothing of
- * its value's shape (`Any`, `object`, a `dict`, a list of no item type, or no type: `null`) signs
- * any, as `signedBy` does. A list, a record or a union is read through its items, its fields or the
- * member the signed value fits. Anything else is left as given, a closed record with no `author`
- * field among them: the run reads it as data, as it reads text. Only `levels` levels below `value`
- * are read, as `signedBy` reads them.
+ * as `Message`, signs a value that reads as a user `Message` with none (`unsignedMessage`). A type
+ * that says nothing of its value's shape (`Any`, `object`, a `dict`, a list of no item type, or no
+ * type: `null`) signs any, as `signedBy` does. A list, a record or a union is read through its items,
+ * its fields or its members, at any depth: a union signs when any member takes the value signed,
+ * which the run then reads as that member. Anything else is left as given, a closed record with no
+ * `author` field among them: the run reads it as data, as it reads text. Only `levels` levels below
+ * `value` are read, as `signedBy` reads them. A value with nothing to sign comes back as it is, itself.
  */
 function signedAs(type: Type | null, value: unknown, label: string, levels: number): unknown {
   if (!Array.isArray(value) && !isRecord(value)) return value;
   if (type === null || shapeless(type)) return signedBy(value, label, levels);
   if (type.members !== undefined) {
-    // The run reads a union's value as the member it fits, so it is signed as that member.
     for (const member of type.members) {
       const signed = signedAs(member, value, label, levels);
-      if (fits(member, signed)) return signed;
+      if (signed !== value && fits(member, signed)) return signed;
     }
     return value;
   }
   if (type.fields !== undefined && isRecord(value)) {
     const author = type.fields.get("author");
-    const unsigned = value["role"] === "user" && (value["author"] === undefined || value["author"] === null);
-    if (author !== undefined && unsigned && fits(author, label) && isMessage(value)) return { ...value, author: label };
+    if (author !== undefined && unsignedMessage(value) && fits(author, label)) return { ...value, author: label };
     if (levels <= 0) return value;
     // A field the type doesn't have is the check's to refuse.
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => {
-        const field = type.fields!.get(key);
-        return [key, field === undefined ? item : signedAs(field, item, label, levels - 1)];
-      }),
-    );
+    return eachSigned(value, (item, key) => {
+      const field = type.fields!.get(key as string);
+      return field === undefined ? item : signedAs(field, item, label, levels - 1);
+    });
   }
   if (isListKind(type.kind) && type.element !== undefined && Array.isArray(value) && levels > 0) {
-    return value.map((item) => signedAs(type.element!, item, label, levels - 1));
+    return eachSigned(value, (item) => signedAs(type.element!, item, label, levels - 1));
   }
   return value;
+}
+
+/** Whether `value` reads as a user `Message` with no author, which the owner's label signs. */
+function unsignedMessage(value: unknown): value is ValueRecord {
+  if (!isRecord(value) || value["role"] !== "user") return false;
+  return (value["author"] === undefined || value["author"] === null) && isMessage(value);
+}
+
+/** `value` with `sign` applied to each of its items or fields, by index or key; `value` itself when none changed. */
+function eachSigned(value: unknown[] | ValueRecord, sign: (item: unknown, at: number | string) => unknown): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map(sign);
+    return items.every((item, index) => item === value[index]) ? value : items;
+  }
+  const entries = Object.entries(value);
+  const signed = entries.map(([key, item]) => [key, sign(item, key)] as const);
+  return signed.every(([, item], index) => item === entries[index]![1]) ? value : Object.fromEntries(signed);
 }
 
 /** Whether `type` says nothing of its value's shape: `Any`, or an `object`, a `dict` or a list with no item type. */

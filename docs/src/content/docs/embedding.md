@@ -960,8 +960,10 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   3. No memory input may be given, as the host binds it (`memories.bind`), and no message may
      carry an `author` or an action part. A user message is signed with the owner's label where
      the input's type allows an author: a `Message`, a record whose `author` field takes text, or
-     a type that doesn't say its shape (`Any`, `object`, a `dict` or no type). Anywhere else, as
-     in a record with no `author` field, it is given as it is: the run reads it as data. Then
+     a type that doesn't say its shape (`Any`, `object`, a `dict` or no type). Lists, record
+     fields and union members are read through at any depth, and a union signs when any member
+     takes the message signed. Anywhere else, as in a record with no `author` field, it is given
+     as it is: the run reads it as data. Then
      [`checkInputs`](#check-inputs-before-a-run) checks the signed inputs as the run will, with the
      driver's `env` and `memoriesBoundLater`. An approved start can't fail at START on the inputs
      given, except on an `llm_config` value that reads an input.
