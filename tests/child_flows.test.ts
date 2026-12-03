@@ -1469,16 +1469,17 @@ nodes:
 output: \${go.output}
 `;
       const said = { role: "user", parts: [{ type: "text", text: "hi" }] };
-      const answered = async (text: string) => {
+      const answered = async (text: string, given: unknown = said) => {
         const { id } = await chat(children).start(await flow(text), {});
         const waiting = await settled(children, id);
-        const answer = await call(tools, "answer", { run: id, call: asked(waiting), answer: said });
+        const answer = await call(tools, "answer", { run: id, call: asked(waiting), answer: given });
         expect(answer).toMatchObject({ status: "running" });
         return (await settled(children, id, waiting.seq)).output;
       };
       expect(await answered(asking("Note"))).toEqual(said);
       expect(await answered(NESTED)).toEqual(said);
       expect(await answered(asking("Message"))).toEqual({ ...said, author: "yian-chat" });
+      expect(await answered(asking("dict(str;Message)"), { a: said })).toEqual({ a: { ...said, author: "yian-chat" } });
     },
     TIMEOUT,
   );
@@ -2465,6 +2466,9 @@ input:
   wrap: !Optional(Wrap)
   data: !Optional(object)
   more: !Optional(Any)
+  dd: !Optional(dict(str;int))
+  dm: !Optional(dict(str;Message))
+  dobj: !Optional(dict(str;object))
 nodes:
   c: !int 1
 output: \${c.output}
@@ -2483,11 +2487,14 @@ output: \${c.output}
       const inputs = {
         note: said, notes: [said], counted: said, signed: said, said, either: said, ns: said, n2s: said,
         wrap: { said, note: said }, data: said, more: { note: said },
+        dd: { a: said }, dm: { a: said }, dobj: { a: said },
       };
       expect(await call(tools, "start", { flow: "kinds", inputs })).toMatchObject({ run: "r1" });
       expect(approved!).toEqual({
         note: said, notes: [said], counted: said, signed, said: signed, either: signed, ns: signed, n2s: signed,
         wrap: { said: signed, note: said }, data: signed, more: { note: signed },
+        // A dict says no more of its values' shape here than `object` does.
+        dd: { a: signed }, dm: { a: signed }, dobj: { a: signed },
       });
       expect(await settled(children, "r1")).toMatchObject({ status: "succeeded", output: 1n });
     },
