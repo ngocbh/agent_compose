@@ -167,9 +167,9 @@ describe("hostFills", () => {
   });
 
   test.each([
-    ["a tag", "a: !include x.md\n", "fillText takes plain YAML; `!include` reads a file only in a filling file"],
-    ["a document marker", "---\na: 1\n", "fillText is one YAML document, with no `%` directive and no `---` or `...` marker"],
-    ["a list", "- a\n", "fillText is a YAML mapping of hole names to values"],
+    ["a tag", "a: !include x.md\n", "acme.yaml is plain YAML; `!include` reads a file only in a filling file"],
+    ["a document marker", "---\na: 1\n", "acme.yaml is one YAML document, with no `%` directive and no `---` or `...` marker"],
+    ["a list", "- a\n", "acme.yaml is a YAML mapping of hole names to values"],
     ["a hole", "a: {{b}}\n", "'{{b}}' in a filling: a filling holds no hole"],
     ["a hole given twice", "who: A\nwho: B\n", "duplicate key 'who' (first at line 1); a YAML mapping's keys must be unique, so remove or rename one"],
   ])("fillText with %s is refused", (_, text, message) => {
@@ -232,7 +232,7 @@ describe("reading the host layer", () => {
   test("the host layer can't name one hole in both maps", () => {
     const both = 'template: ./t\nverbatim:\n  x: "a"\nfill:\n  x: b\n';
     expect(() => readFilling(parseLayer(both, "<fill>", undefined, { host: true }), { host: true })).toThrow(
-      "{{x}} is given both in fill and in fillText; give it once",
+      "{{x}} is given both in the host layer's fill: and from code or --fill; give it once",
     );
   });
 });

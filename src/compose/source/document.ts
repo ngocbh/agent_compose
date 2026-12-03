@@ -185,6 +185,32 @@ export interface Fill {
   readonly at: SourceRange | null;
   /** A host's value: every string in it is marked `verbatim`. */
   readonly verbatim: boolean;
+  /** Where frames show it when not in its layer: fill text the host layer took on a live load. */
+  readonly shown: FillShown | null;
+}
+
+/** Fill text the host layer holds `columns` columns in, from the line after its line `lines`, as frames show it. */
+export interface FillShown {
+  readonly label: string;
+  /** The text as the layer holds it: its BOM dropped, its line breaks LF. */
+  readonly text: string;
+  readonly lines: number;
+  readonly columns: number;
+}
+
+/**
+ * Return where fill `fill` was given, at `own` (a range in its layer; its name's by default): its
+ * layer's label, text and range, or, for fill text the host layer took (`shown`), the text's own.
+ */
+export function fillSite(fill: Fill, own: SourceRange | null = null): Omit<FillPart, "name"> {
+  const range = own ?? fill.at ?? new SourceRange(1, 1, 1, 1);
+  const shown = fill.shown;
+  if (shown === null) return { label: fill.layer.label, text: fill.layer.text, range };
+  const line = (at: number) => at - shown.lines;
+  const column = (at: number) => Math.max(1, at - shown.columns);
+  const { startLine, startCol, endLine, endCol } = range;
+  const moved = new SourceRange(line(startLine), column(startCol), line(endLine), column(endCol));
+  return { label: shown.label, text: shown.text, range: moved };
 }
 
 /** Return `T` of a local tag `include(T)` (without its `!`), or null for any other tag. */
@@ -528,10 +554,10 @@ export class SourceDocument {
 
   /**
    * Return each entry of the top-level mapping `key` (a filling's `fill:`) as a `Fill` of this
-   * document, by name in written order; `verbatim` marks every string in them as a host's. Empty
-   * when the document has no such mapping.
+   * document, by name in written order; `verbatim` marks every string in them as a host's, and
+   * `shown` says where frames show them. Empty when the document has no such mapping.
    */
-  fills(key: string, options: { verbatim?: boolean } = {}): Map<string, Fill> {
+  fills(key: string, options: { verbatim?: boolean; shown?: FillShown | null } = {}): Map<string, Fill> {
     const found = new Map<string, Fill>();
     const top = this._value;
     if (!isRecord(top) || !Object.hasOwn(top, key) || !isRecord(top[key])) return found;
@@ -539,7 +565,8 @@ export class SourceDocument {
     for (const name of Object.keys(top[key])) {
       const definition = section.child(name)._definition!;
       const at = section.keyRangeOf(name);
-      found.set(name, Object.freeze({ layer: this, definition, at, verbatim: options.verbatim ?? false }));
+      const { verbatim = false, shown = null } = options;
+      found.set(name, Object.freeze({ layer: this, definition, at, verbatim, shown }));
     }
     return found;
   }
@@ -1526,10 +1553,8 @@ function build(
     return offset + value._rootDefinition;
   };
   /** Return where fill `fill` of hole `name` came from, at `own`, its range in the layer. */
-  const fillPart = (name: string, fill: Fill, own: SourceRange | null): FillPart => {
-    const range = own ?? fill.at ?? new SourceRange(1, 1, 1, 1);
-    return Object.freeze({ name, label: fill.layer.label, text: fill.layer.text, range });
-  };
+  const fillPart = (name: string, fill: Fill, own: SourceRange | null): FillPart =>
+    Object.freeze({ name, ...fillSite(fill, own) });
   /**
    * Copy fill `fill`'s value (the subtree its definition roots in its layer, never the layer's
    * other keys) as the value of the whole-value hole `node` named `name`, and return its root's

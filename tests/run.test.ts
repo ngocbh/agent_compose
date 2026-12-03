@@ -628,6 +628,15 @@ test("runFlow refuses a library before anything runs, naming its file", async ()
   expect((await runStartError(built)).message).toBe(message.replace("billing.yaml", "flow 'billing'"));
 });
 
+test("runFlow names a library a host filled by the file it fills, never the host layer", async () => {
+  const text = 'id: billing\nname: billing\ndescription: "{{who}} billing"\ndefs:\n  quote: {kind: code, code: return 1, output: !int}\n';
+  const library = await loadFlow(text, { sourceLabel: "billing.yaml", fill: { who: "Acme" } });
+  expect(library.source!.root).toBe("<fill>");
+  expect((await runStartError(library)).message).toBe(
+    "billing.yaml is a library (defs: and no nodes:); import it with uses: and call a def",
+  );
+});
+
 test("an unknown tool id with a close match fails at run start", async () => {
   const flow = await load(toolFlow("      qty: 5\n      sym: X", "place_ordr"));
   const error = await runStartError(flow, { tools: { place_order: placeOrder } });

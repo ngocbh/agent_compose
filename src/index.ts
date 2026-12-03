@@ -4,7 +4,9 @@
  *
  * - loading: `loadFlow` (`compose/loader`), `LoadError` (`compose/helpers/errors`),
  *   `ComposedFlow` (`compose/build/pipeline`) and `FLOW_TEMPLATE` (`compose/template`), the code
- *   of a load refused because the flow is a flow template;
+ *   of a load refused because the flow is a flow template; `inspectTemplate`, with its `Place`,
+ *   `TemplateHole` and `TemplateReport` (`compose/loader`), which lists a flow template's holes and
+ *   who filled each;
  * - running: `runFlow` and `advance` (`run`), and the types of their `beforeToolCall` hook,
  *   `BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource` and `FlowCallScope`
  *   (`tools/gate`);
@@ -53,7 +55,7 @@ export { CompiledFlow } from "./compile/model.ts";
 export { FlowValidationError } from "./compile/validation.ts";
 export { ComposedFlow } from "./compose/build/pipeline.ts";
 export { LoadError } from "./compose/helpers/errors.ts";
-export { loadFlow } from "./compose/loader.ts";
+export { inspectTemplate, loadFlow, type Place, type TemplateHole, type TemplateReport } from "./compose/loader.ts";
 export { FLOW_TEMPLATE } from "./compose/template.ts";
 export { Diagnostic, Failure } from "./diagnostics.ts";
 export { registerTemplateFn } from "./expr/builtins.ts";

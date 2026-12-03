@@ -10,7 +10,7 @@ import { CompiledFlow, GrowthRejected } from "../../src/compile/model.ts";
 import { FlowValidationError } from "../../src/compile/validation.ts";
 import { ComposedFlow } from "../../src/compose/build/pipeline.ts";
 import { LoadError } from "../../src/compose/helpers/errors.ts";
-import { loadFlow } from "../../src/compose/loader.ts";
+import { inspectTemplate, loadFlow } from "../../src/compose/loader.ts";
 import { FLOW_TEMPLATE } from "../../src/compose/template.ts";
 import { Diagnostic, Failure } from "../../src/diagnostics.ts";
 import * as events from "../../src/events.ts";
@@ -162,6 +162,7 @@ test("the package root exports exactly its documented root list plus ToolAttempt
   const expected: Record<string, unknown> = {
     loadFlow,
     FLOW_TEMPLATE,
+    inspectTemplate,
     runFlow: run.runFlow,
     inputSchema,
     checkInputs,

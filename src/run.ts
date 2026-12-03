@@ -79,6 +79,7 @@ import {
 import { typeRelation } from "./compile/validation.ts";
 import { ComposedFlow } from "./compose/build/pipeline.ts";
 import { LoadError } from "./compose/helpers/errors.ts";
+import { filledRoot } from "./compose/host_layer.ts";
 import { CLOSE_MATCH_CUTOFF } from "./compose/helpers/tags.ts";
 import { memoryGrantTools, memoryTypeTools } from "./compose/helpers/memory.ts";
 import { loadFlowSource } from "./compose/loader.ts";
@@ -1274,12 +1275,12 @@ export async function runFlow(
 }
 
 /**
- * @internal Return why the library `flow` can't run, naming its root file, or its id when it has
- * no source.
+ * @internal Return why the library `flow` can't run, naming its root file (the file a host layer
+ * fills, never the layer), or its id when it has no source.
  */
 export function libraryRunMessage(flow: ComposedFlow): string {
   const id = flow.compiled.flowId;
-  const name = flow.source?.root ?? (id === null ? "this flow" : `flow ${reprText(id)}`);
+  const name = flow.source === null ? (id === null ? "this flow" : `flow ${reprText(id)}`) : filledRoot(flow.source);
   return `${name} is a library (defs: and no nodes:); import it with uses: and call a def`;
 }
 

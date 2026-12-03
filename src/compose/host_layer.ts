@@ -1,12 +1,14 @@
 /**
  * The host layer: the fills a host passes `loadFlow` in code (`fill`, `fillText`, `id`), checked,
  * and written once as the text of one more filling, the outermost, which a run records as its
- * source's root (`<fill>`) and a resume reads back.
+ * source's root (`<fill>`) and a resume reads back; and the file such a root fills (`filledRoot`).
  *
- * Knows about: compose's flow templates, helpers and source layer, defaults, typesys.
+ * Knows about: compose's flow templates, helpers and source layer, defaults, typesys, and the
+ * `FlowSource` type of `runtime/log`.
  */
 
 import { current } from "../defaults.ts";
+import type { FlowSource } from "../runtime/log.ts";
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import {
   FileRef,
@@ -20,7 +22,7 @@ import {
 } from "../typesys/values.ts";
 import { LoadDiagnostics } from "./helpers/errors.ts";
 import { parseYamlLiteral } from "./source/index.ts";
-import { isPlainId, parseLayer, PLAIN_ID_RULE } from "./template.ts";
+import { isPlainId, parseLayer, PLAIN_ID_RULE, TEMPLATE_REF } from "./template.ts";
 
 /** A byte order mark at the start of a text. */
 const BOM = /^\uFEFF/;
@@ -28,9 +30,20 @@ const BOM = /^\uFEFF/;
 /** The host layer's name: its key in a run's recorded source, and how messages name it. */
 export const FILL_LAYER = "<fill>";
 
+/**
+ * Return the key of the file `source`'s root fills when the root is a host layer, the file a host
+ * or a person named; else the root's own key.
+ */
+export function filledRoot(source: FlowSource): string {
+  if (source.root !== FILL_LAYER) return source.root;
+  const refs = Object.entries(source.files[FILL_LAYER]?.refs ?? {});
+  return refs.find(([ref]) => ref.startsWith(TEMPLATE_REF))?.[1] ?? source.root;
+}
+
 /** What a host fills a flow with: `loadFlow`'s `fill` as yian values, its `fillText`, and its `id`. */
 export interface HostFills {
   readonly fill: ReadonlyMap<string, Value>;
+  /** `fillText`, its BOM dropped and its line breaks LF, as the host layer holds it. */
   readonly fillText: { readonly text: string; readonly label: string } | null;
   readonly id: string | null;
 }
@@ -66,6 +79,7 @@ export function hostFills(options: {
     if (typeof text !== "string" || typeof label !== "string") {
       throw new YianTypeError("fillText must be {text, label}, each of them text");
     }
+    fillText = { text: text.replace(BOM, "").replace(/\r\n?/g, "\n"), label };
     if (Object.keys(checkFillText(fillText)).length === 0) fillText = null;
   }
   const id = options.id ?? null;
@@ -114,19 +128,21 @@ function refuseRefs(value: Value, where: string): void {
  * @throws LoadError located in the text.
  */
 function checkFillText(fillText: { readonly text: string; readonly label: string }): ValueRecord {
-  const diagnostics = new LoadDiagnostics(fillText.label, fillText.text);
-  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(fillText.text.replace(BOM, ""))) {
-    throw diagnostics.error("fillText is one YAML document, with no `%` directive and no `---` or `...` marker");
+  const { label, text } = fillText;
+  const diagnostics = new LoadDiagnostics(label, text);
+  // Named by its label, `--fill-file`'s path on the command line.
+  if (/^(%|---(\s|$)|\.\.\.(\s|$))/m.test(text)) {
+    throw diagnostics.error(`${label} is one YAML document, with no \`%\` directive and no \`---\` or \`...\` marker`);
   }
   // A key given twice is an error here, never last-wins: `fillText` is `--fill-file`'s text.
-  const document = parseLayer(fillText.text, fillText.label, undefined, { fills: true });
+  const document = parseLayer(text, label, undefined, { fills: true });
   if (document.includes.length > 0) {
-    const message = "fillText takes plain YAML; `!include` reads a file only in a filling file";
+    const message = `${label} is plain YAML; \`!include\` reads a file only in a filling file`;
     throw diagnostics.error(message, { range: document.includes[0]!.range });
   }
   const value = document.root._valueView();
   if (value !== null && !isRecord(value)) {
-    throw diagnostics.error("fillText is a YAML mapping of hole names to values", { range: document.root.range });
+    throw diagnostics.error(`${label} is a YAML mapping of hole names to values`, { range: document.root.range });
   }
   return value ?? {};
 }
