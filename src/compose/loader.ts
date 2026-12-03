@@ -1170,7 +1170,7 @@ async function readReport(top: Layer, reader: ChainReader): Promise<TemplateRepo
     const filledBy = fill === undefined ? null : fillPlace(fill);
     holes.push(Object.freeze({ name, at, filledBy, verbatim: fill?.verbatim ?? false }));
   }
-  const value = document._value;
+  const value = document.root._valueView();
   const declared = isRecord(value) && isRecord(value["input"]) ? Object.keys(value["input"]) : [];
   const inputs = declared.map((name) => Object.freeze({ name, tag: document.root.child("input").child(name).tag }));
   const ownId = isRecord(value) && typeof value["id"] === "string" ? value["id"] : null;
