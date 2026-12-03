@@ -13,7 +13,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: "'scores': `!dict(int;float)` is not a type (a dict's keys are text: write 'dict(str, float)', not 'dict(int, float)')"
+      message: "'scores': `!dict(int;float)` is not a type (a dict's keys are text: write 'dict(str;float)', not 'dict(int;float)')"
       frames:
       - label: flow.yaml
         range: [4, 11, 4, 27]

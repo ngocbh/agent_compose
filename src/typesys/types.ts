@@ -1097,9 +1097,7 @@ export function resolveType(
         if (isMemoryType(part)) throw new TypeCheckError(`a memory is never a dict key or value in ${shown}`);
       }
       if (key.kind !== ValueKind.STRING || key.tags !== undefined || key.nullable) {
-        throw new TypeCheckError(
-          `a dict's keys are text: write ${reprText(`dict(str, ${formatTypeExpr(t.value)})`)}, not ${shown}`,
-        );
+        throw new DictKeyError(formatTypeExpr(t), `dict(str, ${formatTypeExpr(t.value)})`);
       }
       return dictType(value);
     }
@@ -1163,6 +1161,23 @@ export function resolveType(
   }
   resolved.set(name, typ);
   return typ;
+}
+
+/** A dict whose key type isn't `str`: the dict as `written`, and as `fixed` to text keys. */
+export class DictKeyError extends TypeCheckError {
+  readonly written: string;
+  readonly fixed: string;
+
+  constructor(written: string, fixed: string) {
+    super(dictKeyReason(written, fixed));
+    this.written = written;
+    this.fixed = fixed;
+  }
+}
+
+/** Why the dict `written` is refused, naming `fixed`, the same dict with text keys. */
+export function dictKeyReason(written: string, fixed: string): string {
+  return `a dict's keys are text: write ${reprText(fixed)}, not ${reprText(written)}`;
 }
 
 /**
@@ -1267,7 +1282,7 @@ function holdsFile(t: Type): boolean {
  */
 function overlapError(label: string, aName: string, bName: string, files = false): TypeCheckError {
   const why = files
-    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, `Any` " +
+    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, a dict, `Any` " +
       "and a record of that shape)"
     : "";
   return new TypeCheckError(

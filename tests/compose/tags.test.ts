@@ -110,6 +110,15 @@ describe("readTagType", () => {
     expect(rejected(tag).message).toContain(`'${tag}' takes two types: write ${tag}(str, V)`);
   });
 
+  test("a dict key's hint in a tag is spelled as a tag holds it", () => {
+    expect(rejected("dict(int;float)").message).toBe(
+      "'x': `!dict(int;float)` is not a type (a dict's keys are text: write 'dict(str;float)', not 'dict(int;float)')",
+    );
+    expect(rejected("list(dict(Literal(a;b);Buy))").message).toContain(
+      "write 'dict(str;Buy)', not 'dict(Literal(a;b);Buy)'",
+    );
+  });
+
   test("an unknown inner name gets no misleading head hint", () => {
     expect(rejected("list(Strr)").message).not.toContain("Did you mean");
   });

@@ -864,7 +864,6 @@ describe("formatTypeExpr", () => {
   test.each(["dict(str, int)", "dict(str, list(Buy))"])("round-trips the dict %p", (text) => {
     expect(formatTypeExpr(parseType(text))).toBe(text);
   });
-
 });
 
 describe("bracket spelling", () => {

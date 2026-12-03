@@ -2415,11 +2415,9 @@ export function typesOverlap(a: Type, b: Type): boolean {
   if (a.members !== undefined) return a.members.some((member) => typesOverlap(member, b));
   if (b.members !== undefined) return b.members.some((member) => typesOverlap(a, member));
   if (a.fields !== undefined && b.fields !== undefined) return recordsOverlap(a, b);
-  if (a.kind === ValueKind.OBJECT && b.kind === ValueKind.OBJECT) {
-    // Plain `object` or a dict remains on at least one side. Plain `object` accepts any record,
-    // and a dict is taken to overlap every object type, as a list does every list type.
-    return isPlainObject(a) || isPlainObject(b) || isDictType(a) || isDictType(b);
-  }
+  // Plain `object` or a dict is left on at least one side. Plain `object` accepts any record,
+  // and a dict is taken to overlap every object type, as a list does every list type.
+  if (a.kind === ValueKind.OBJECT && b.kind === ValueKind.OBJECT) return true;
   if (isListKind(a.kind) && isListKind(b.kind)) return true;
   if (a.tags !== undefined && b.tags !== undefined) {
     return [...a.tags].some((tag) => b.tags!.has(tag));

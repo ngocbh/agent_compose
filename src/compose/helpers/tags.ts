@@ -34,6 +34,8 @@ import {
 import { YianTypeError } from "../../typesys/errors.ts";
 import {
   BUILTIN_TYPE_NAMES,
+  DictKeyError,
+  dictKeyReason,
   formatTypeExpr,
   legacyRespelling,
   parseType,
@@ -165,7 +167,12 @@ export function readTagType(
     throw diagnostics.error(`${reprText(label)}: ${shown}: a tag can't contain \`,\`; ${fix}`, { range });
   }
   if (resolved instanceof TypeCheckError) {
-    let message = `${reprText(label)}: ${shown} is not a type (${resolved.message})`;
+    // A tag spells a type's arguments with `;`, so the dict it should be is spelled so too.
+    const reason =
+      resolved instanceof DictKeyError
+        ? dictKeyReason(tagSpelling(resolved.written), tagSpelling(resolved.fixed))
+        : resolved.message;
+    let message = `${reprText(label)}: ${shown} is not a type (${reason})`;
     const match = closeTypeName(tag, registry);
     if (match !== null) message += `. Did you mean \`${match}\`?`;
     throw diagnostics.error(message, { range });
