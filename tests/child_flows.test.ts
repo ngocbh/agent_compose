@@ -1432,6 +1432,58 @@ describe("answer", () => {
   );
 
   test(
+    "an answer is signed where its question's type allows an author, in a def's question too, and else given as it is",
+    async () => {
+      const children = childRuns();
+      const tools = childFlows(chat(children));
+      const asking = (output: string) => `id: q
+name: q
+typedefs:
+  Note: {role: str, parts: list(object)}
+nodes:
+  heard:
+    kind: call
+    call: ask
+    input:
+      prompt: "What?"
+    output: !${output}
+output: \${heard.output}
+`;
+      // The question is a def's, so its call's node is \`go/heard\`.
+      const NESTED = `id: nested
+name: nested
+typedefs:
+  Note: {role: str, parts: list(object)}
+defs:
+  hear:
+    nodes:
+      heard:
+        kind: call
+        call: ask
+        input:
+          prompt: "What?"
+        output: !Note
+    output: \${heard.output}
+nodes:
+  go: {kind: call, call: hear}
+output: \${go.output}
+`;
+      const said = { role: "user", parts: [{ type: "text", text: "hi" }] };
+      const answered = async (text: string) => {
+        const { id } = await chat(children).start(await flow(text), {});
+        const waiting = await settled(children, id);
+        const answer = await call(tools, "answer", { run: id, call: asked(waiting), answer: said });
+        expect(answer).toMatchObject({ status: "running" });
+        return (await settled(children, id, waiting.seq)).output;
+      };
+      expect(await answered(asking("Note"))).toEqual(said);
+      expect(await answered(NESTED)).toEqual(said);
+      expect(await answered(asking("Message"))).toEqual({ ...said, author: "yian-chat" });
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a union that holds Message, or a list of one, is no way around it",
     async () => {
       const children = childRuns();

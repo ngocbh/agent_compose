@@ -63,7 +63,9 @@ import { checkInputs, type InputCheck, type InputError } from "./flow_inputs.ts"
 import { labelClashes, labelRefusal, labelsAlike } from "./labels.ts";
 import type { ModelAccess } from "./llm_clients/factory.ts";
 import type { Author, MemoryBase } from "./memory/base.ts";
+import { NodeKind } from "./nodes/base.ts";
 import { checkInputNames } from "./nodes/binding.ts";
+import { outputContractType } from "./nodes/contracts.ts";
 import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
@@ -98,6 +100,8 @@ import {
   runLogPath,
   send,
   type SendOptions,
+  staticNodes,
+  staticPathOf,
   withdraw,
   type WithdrawnEvent,
 } from "./run.ts";
@@ -1549,8 +1553,9 @@ export class ChildFlows {
    * With `options.resent`, the call may have been made before, as a resumed agent's call is: a
    * refusal saying it landed or the run moved past it (`ended`, `unknown_call`, `call_settled`)
    * returns the status with no note. The child's log records `options.from`'s `by` as who made
-   * the call, and each user message in `value` with no author is signed with its label
-   * (`signedBy`); without it (the default), the host itself, recorded as no one, signs nothing.
+   * the call, and each user message in `value` with no author is signed with its label where the
+   * question's declared type allows an author (`signedAs`, as a start's inputs are); without it
+   * (the default), the host itself, recorded as no one, signs nothing.
    *
    * @throws {RangeError} When no child has the id.
    * @throws {TypeError} When `value` is `undefined`.
@@ -1561,15 +1566,18 @@ export class ChildFlows {
     const child = this.#child(id);
     // A run refuses a value nested deeper, which `complete` reports, so the walks read no further.
     const levels = () => withEnv(this.#options.env, () => current().maxValueNesting);
+    // The call as the child's log lists it, read by the refusal, which goes first, for the answer.
+    let open: PendingCall | null = null;
     const refusal = () => {
       const signed = signedMessageAt(value, levels());
       if (signed !== null) return { reason: "signed_message" as const, note: signedNote(signed) };
-      if (this.#held(child, call) === null) return null;
+      open = this.#openCall(child, call);
+      if (open?.held !== true) return null;
       return { reason: "held_call" as const, note: `call '${call}' is a held tool call, not a question` };
     };
     const from = options.from ?? null;
     const answer = (log: string, delivery: DeliveryOptions) => {
-      const output = from === null ? value : signedBy(value, from.label, levels());
+      const output = from === null ? value : signedAs(answerType(child.flow, open), value, from.label, levels());
       return complete(log, call, { output }, delivery);
     };
     return this.#deliver(child, answer, { ...options, refusal });
@@ -1795,8 +1803,14 @@ export class ChildFlows {
 
   /** `child`'s call `call` as its log lists it now, when a host's check holds it; else `null`. */
   #held(child: Child, call: string): PendingCall | null {
+    const open = this.#openCall(child, call);
+    return open?.held === true ? open : null;
+  }
+
+  /** `child`'s open call `call` as its log lists it now; `null` for none. */
+  #openCall(child: Child, call: string): PendingCall | null {
     if (!child.started) return null;
-    return pendingCalls(child.log).find((each) => each.callId === call && each.held) ?? null;
+    return pendingCalls(child.log).find((each) => each.callId === call) ?? null;
   }
 
   /** `OwnerCore.held`. @throws {RangeError} When no child has the id. */
@@ -2964,6 +2978,18 @@ function signedAs(type: Type | null, value: unknown, label: string, levels: numb
     return eachSigned(value, (item) => signedAs(type.element!, item, label, levels - 1));
   }
   return value;
+}
+
+/**
+ * The type `complete` checks an answer to `call` against: the declared output of the TOOL node of
+ * `flow` that asks it. `null` for no call, an untyped question, or an agent's call, whose answer
+ * its model reads as text.
+ */
+function answerType(flow: ComposedFlow, call: PendingCall | null): Type | null {
+  if (call === null) return null;
+  const path = staticPathOf(call.node);
+  const node = staticNodes(flow).find(([each]) => each === path)?.[1];
+  return node?.kind === NodeKind.TOOL ? outputContractType(node.outputContract) : null;
 }
 
 /** Whether `value` reads as a user `Message` with no author, which the owner's label signs. */

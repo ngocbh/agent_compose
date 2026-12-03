@@ -925,9 +925,9 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
 - **Who sent it.** Every delivery the group makes records `by: {kind: "agent", name: <label>, run:
   <owner's run id>}`, never the calling node, so each turn of a loop is the same sender. A
   `message` to an `Inbox(Message)` is a user message authored by the owner's label, and so is
-  each user message with no author that the model passes in an answer, or in a start's inputs
-  where the input's type allows an author (see Start). To an `Inbox(str)` the text goes as is,
-  and the status's `note` says the run can't tell who wrote it.
+  each user message with no author that the model passes in an answer or a start's inputs, where
+  the question's or the input's declared type allows an author, as Start says. To an
+  `Inbox(str)` the text goes as is, and the status's `note` says the run can't tell who wrote it.
   The driver's own `answer`, `message`, `interrupt`, `closeInbox`, `stop` and `approve` sign
   nothing and record no one.
 - **Reach.** An owner acts on the runs it started, and every run they start, at any depth. Any
