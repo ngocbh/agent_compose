@@ -68,12 +68,19 @@ import {
   valueConfigSubjects,
 } from "./compile/llm_cascade.ts";
 import { flowFingerprint } from "./compile/manifest.ts";
-import { type CompiledFlow, copyGraph, type Flow, nodeChildren, type StaticChild } from "./compile/model.ts";
+import {
+  childPath,
+  type CompiledFlow,
+  copyGraph,
+  type Flow,
+  nodeChildren,
+  nodesWithFlowInputs,
+} from "./compile/model.ts";
 import { typeRelation } from "./compile/validation.ts";
 import { ComposedFlow } from "./compose/build/pipeline.ts";
 import { LoadError } from "./compose/helpers/errors.ts";
 import { CLOSE_MATCH_CUTOFF } from "./compose/helpers/tags.ts";
-import { memoryToolNames, memoryTypeTools } from "./compose/helpers/memory.ts";
+import { memoryGrantTools, memoryTypeTools } from "./compose/helpers/memory.ts";
 import { loadFlowSource } from "./compose/loader.ts";
 import { childSignature } from "./compose/nodes/resolver.ts";
 import {
@@ -4917,13 +4924,13 @@ function checkMemoryGrantNames(
     const shown = new Map(
       granted.map((tool) => [tool.visible, tool.scope < own.scopes.length ? "another tool" : "a host tool"]),
     );
-    for (const { input, tools: listed } of grants) {
+    for (const each of grants) {
+      const { input, tools: listed } = each;
       const host = scope.group(input) !== null ? "a tool group" : scope.hasTool(input) ? "a tool" : null;
       if (host !== null) {
         throw new YianRangeError(`${where}: \`${input}\` is both a memory input and ${host} of this run; rename one`);
       }
-      const typ = inputs.get(input);
-      const names = listed ?? (isMemoryType(typ) ? memoryToolNames(typ, table) : null) ?? [];
+      const names = memoryGrantTools(each, inputs, table);
       const grant = listed === null ? input : `{${input}: [${listed.join(", ")}]}`;
       for (const name of names) {
         const visible = visibleToolName(input, name);
@@ -4964,22 +4971,6 @@ function checkFlowGrantNames(flow: CompiledFlow, tools: ToolSet): void {
       );
     }
   }
-}
-
-/** Return each static node of `flow` by its path, with the input types of the flow it is declared in. */
-function nodesWithFlowInputs(flow: Flow): [string, Node, ReadonlyMap<string, Type | undefined>][] {
-  const found: [string, Node, ReadonlyMap<string, Type | undefined>][] = [];
-  const collect = (graph: Flow, path: readonly string[]): void => {
-    const start = graph.nodes.get(graph.startId);
-    const inputs = new Map((start?.params ?? []).map((param) => [param.name, param.contract?.type]));
-    for (const [nodeId, node] of graph.nodes) {
-      const nodePath = [...path, nodeId];
-      found.push([nodePath.join("/"), node, inputs]);
-      for (const child of nodeChildren(node)) collect(child.flow, childPath(nodePath, child));
-    }
-  };
-  collect(flow, []);
-  return found;
 }
 
 /** Whether a TOOL node's `toolId` is `take` or `sleep`, which the engine runs, not a tool. */
@@ -5329,11 +5320,6 @@ function collectStaticNodes(graph: Flow, path: readonly string[], found: [string
     found.push([nodePath.join("/"), node]);
     for (const child of nodeChildren(node)) collectStaticNodes(child.flow, childPath(nodePath, child), found);
   }
-}
-
-/** The static path of `child`'s nodes, under the node at `nodePath`: its segment after the node's, if any. */
-function childPath(nodePath: readonly string[], child: StaticChild): readonly string[] {
-  return child.segment === null ? nodePath : [...nodePath, child.segment];
 }
 
 /**

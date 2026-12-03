@@ -34,7 +34,7 @@ flowchart LR
 | `index.ts` | The package root: what a host needs to load, run and extend a flow |
 | `run.ts` | The run boundary: `runFlow`, `advance`, `inspectRun`, and the host calls on a log (`send`, `complete`, `close`, `withdraw`, `interrupt`, `cancel`) |
 | `run_entry.ts` | The `yian/run` entry: every name `run.ts`, the input checks, the child-flow toolkit and the label checks export, re-exported by name |
-| `flow_inputs.ts` | A flow's inputs before a run: their JSON Schema (`inputSchema`), and `runFlow`'s check of them with no log and no run (`checkInputs`), which takes them as the run does and binds them with START's binder |
+| `flow_inputs.ts` | A flow's inputs before a run: their JSON Schema (`inputSchema`), `runFlow`'s check of them with no log and no run (`checkInputs`), which takes them as the run does and binds them with START's binder, and the memory tools the flow and its child flows can call on each memory input (`memoryUses`) |
 | `child_flows.ts` | The child flows runs start and own: their driver (`ChildFlows`), which takes what its host decides through hooks; an owner's hold on its children (`ChildFlowOwner`); the tool group its model drives them with (`childFlows`), whose `start` asks its host which flow a call names and whether it may start; and a child's status as that model reads it (`shownStatus`, `childEvent`) |
 | `compose/` | The YAML loader: source reading (`source/`, `parse/`), desugaring, per-kind node builders (`nodes/`), edges and validation |
 | `compile/` | The compiled flow, its validation, growth (`expand.ts`), origins and the fingerprint |

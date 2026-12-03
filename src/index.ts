@@ -9,7 +9,7 @@
  *   `BeforeToolCall`, `GatedCall`, `GateContext`, `GateDecision`, `ToolSource` and `FlowCallScope`
  *   (`tools/gate`);
  * - a flow's inputs before a run: `inputSchema` and `checkInputs`, with `CheckInputsOptions`,
- *   `InputCheck` and `InputError` (`flow_inputs`);
+ *   `InputCheck` and `InputError`, and `memoryUses`, with `MemoryUse` (`flow_inputs`);
  * - `Failure` and `Diagnostic` (`diagnostics`), `CompiledFlow` (`compile/model`),
  *   `FlowValidationError` (`compile/validation`) and `VariablePool` (`typesys/pool`);
  * - `evaluateWhen` and `ExpressionError` (`expr/expressions`), and `registerTemplateFn`
@@ -64,6 +64,8 @@ export {
   type InputCheck,
   type InputError,
   inputSchema,
+  type MemoryUse,
+  memoryUses,
 } from "./flow_inputs.ts";
 export { authoredText, escapeAuthorTags } from "./llm/body.ts";
 export {

@@ -1,21 +1,27 @@
 /**
- * A flow's inputs as a host sees them before it starts a run: their JSON Schema (`inputSchema`), and
+ * A flow's inputs as a host sees them before it starts a run: their JSON Schema (`inputSchema`),
  * `runFlow`'s check of a run's inputs made with no log and no run (`checkInputs`), so a host can
- * refuse a bad start before it makes anything of its own.
+ * refuse a bad start before it makes anything of its own, and the memory tools the flow can call on
+ * each memory input (`memoryUses`), so a host can hold a flow to its own policy on a memory.
  *
  * `checkInputs` takes the inputs as `runFlow` takes them (`boundaryInputs`), checks the memory
  * instances as a run does before it opens them (`checkBindings`), and binds the inputs with START's
  * binder as a run's START binds them, so the two can't disagree. A flow input is always typed, so
  * its `contract` is never null.
  *
- * Knows about: compile, compose, defaults, diagnostics, nodes, run, runtime and typesys.
+ * Knows about: compile, compose, defaults, diagnostics, memory, nodes, run, runtime and typesys.
  */
 
 import { localTypes, poolDeclaredTypes } from "./compile/declared_types.ts";
+import { type Flow, nodeChildren, nodesWithFlowInputs } from "./compile/model.ts";
+import { directReferencePathParts } from "./compile/output_contracts.ts";
 import { ComposedFlow } from "./compose/build/pipeline.ts";
-import { memoryTypeTools } from "./compose/helpers/memory.ts";
+import { memoryGrantTools, memoryTypeTools } from "./compose/helpers/memory.ts";
 import { type Env, processEnv, withEnv } from "./defaults.ts";
 import { compareCodeUnits, reprText } from "./diagnostics.ts";
+import type { MemoryToolSpec } from "./memory/base.ts";
+import { FileMemory } from "./memory/file.ts";
+import { VectorDBMemory } from "./memory/vectordb.ts";
 import { argumentsSchema } from "./nodes/agent/structured.ts";
 import { failureMessage, NodeAssertFailed } from "./nodes/base.ts";
 import { BindingError, bindParams, copyValue } from "./nodes/binding.ts";
@@ -328,4 +334,105 @@ async function checkAsserts(flow: ComposedFlow, record: ValueRecord, errors: Inp
     if (!(error instanceof NodeAssertFailed)) throw error;
     errors.push({ input: null, message: failureMessage(error) });
   }
+}
+
+/** What a flow can do with one of its memory inputs. */
+export interface MemoryUse {
+  /** The memory tools a node can call on it, by their own names (`read`, `append`), sorted, each once. */
+  readonly tools: readonly string[];
+  /** Whether one of them writes: its memory type's spec marks it `write`. */
+  readonly writes: boolean;
+}
+
+/**
+ * Return what `flow` can do with each of its memory inputs, in declaration order, with nothing run
+ * and nothing opened: the memory tools an AGENT or TOOL node can call on it, in the flow or in any
+ * child flow a `call`, `loop` or `map` wires it into, under the child's own name for it, and
+ * whether one of them writes. A library's def counts once a flow calls it; a flow granted as a tool
+ * takes no memory, so it adds none. An input no node calls a tool on lists none.
+ *
+ * @throws TypeError when `flow` isn't a `ComposedFlow`.
+ * @throws RangeError when `flow` is a library, or a memory input's type is one the flow wasn't
+ *   loaded with, as a recorded flow's host type is.
+ */
+export function memoryUses(flow: ComposedFlow): Record<string, MemoryUse> {
+  checkFlow(flow, "memoryUses");
+  const reach = memoryReach(flow);
+  const uses: [string, MemoryUse][] = [];
+  for (const param of flow.input) {
+    const type = param.contract!.type;
+    if (!isMemoryType(type)) continue;
+    const specs = memorySpecs(flow, type.memory, param.name);
+    // Each child input this one reaches, once: a graph built in code may hold a cycle.
+    const tools = new Set<string>();
+    const seen = new Map<Flow, Set<string>>();
+    const stack: [Flow, string][] = [[flow.compiled, param.name]];
+    while (stack.length > 0) {
+      const [graph, input] = stack.pop()!;
+      let done = seen.get(graph);
+      if (done === undefined) seen.set(graph, (done = new Set()));
+      if (done.has(input)) continue;
+      done.add(input);
+      const found = reach.get(graph)?.get(input);
+      if (found === undefined) continue;
+      for (const tool of found.tools) tools.add(tool);
+      stack.push(...found.into);
+    }
+    const writes = specs.some((spec) => spec.write && tools.has(spec.name));
+    uses.push([param.name, { tools: [...tools].sort(compareCodeUnits), writes }]);
+  }
+  return Object.fromEntries(uses);
+}
+
+/** One memory input of one flow: the tools its own nodes call on it, and the child inputs it is wired to. */
+interface MemoryReach {
+  readonly tools: Set<string>;
+  readonly into: [Flow, string][];
+}
+
+/**
+ * Return each memory input of `flow` and of each child flow it holds, by flow and then input: the
+ * tools the flow's own nodes call on it, and each child flow's memory input a node wires it to.
+ */
+function memoryReach(flow: ComposedFlow): Map<Flow, Map<string, MemoryReach>> {
+  const table = { tools: memoryTypeTools(flow.memoryTypes), opaque: false, clashes: new Set<string>() };
+  const reach = new Map<Flow, Map<string, MemoryReach>>();
+  const at = (graph: Flow, input: string): MemoryReach => {
+    let inputs = reach.get(graph);
+    if (inputs === undefined) reach.set(graph, (inputs = new Map()));
+    let found = inputs.get(input);
+    if (found === undefined) inputs.set(input, (found = { tools: new Set(), into: [] }));
+    return found;
+  };
+  for (const [, node, inputs, graph] of nodesWithFlowInputs(flow.compiled)) {
+    for (const grant of node.memoryGrants()) {
+      for (const tool of memoryGrantTools(grant, inputs, table)) at(graph, grant.input).tools.add(tool);
+    }
+    const wiring = graph.wiring.get(node.id);
+    for (const child of nodeChildren(node)) {
+      for (const param of child.flow.nodes.get(child.flow.startId)?.params ?? []) {
+        if (!isMemoryType(param.contract?.type)) continue;
+        // A memory passes to a child only whole, as the lone `${input.<name>}` of a memory input.
+        const parts = directReferencePathParts(wiring?.get(param.name));
+        if (parts?.length !== 2 || parts[0] !== "input" || !isMemoryType(inputs.get(parts[1]!))) continue;
+        at(graph, parts[1]!).into.push([child.flow, param.name]);
+      }
+    }
+  }
+  return reach;
+}
+
+/**
+ * Return the tool specs of memory type `type`, which input `input` is: a built-in's, or those of
+ * the class `flow` was loaded with.
+ *
+ * @throws RangeError when `flow` wasn't loaded with a class of that type.
+ */
+function memorySpecs(flow: ComposedFlow, type: string, input: string): readonly MemoryToolSpec[] {
+  const contracts = [FileMemory.contract, VectorDBMemory.contract, ...flow.memoryTypes.map((cls) => cls.contract)];
+  const contract = contracts.find((each) => each.type === type);
+  if (contract !== undefined) return contract.tools;
+  throw new YianRangeError(
+    `memory input ${reprText(input)} is a ${type}, a type this flow wasn't loaded with; pass its class in memoryTypes`,
+  );
 }

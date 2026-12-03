@@ -3,7 +3,14 @@
 import { reprText } from "../../diagnostics.ts";
 import { BUILTIN_MEMORY_TOOLS, type MemoryBase } from "../../memory/base.ts";
 import { sameNames } from "../../runtime/memories.ts";
-import { checkVisibleNames, expandGrants, GrantError, type GrantScope, type ToolGrant } from "../../tools/grants.ts";
+import {
+  checkVisibleNames,
+  expandGrants,
+  GrantError,
+  type GrantScope,
+  type MemoryGrant,
+  type ToolGrant,
+} from "../../tools/grants.ts";
 import { RESERVED_TOOL_NAMES } from "../../tools/registry.ts";
 import { YianTypeError } from "../../typesys/errors.ts";
 import { parseType, type TypeExpr, type TypeRegistry, withMemoryTypes } from "../../typesys/types.ts";
@@ -142,6 +149,20 @@ export function memoryToolNames(
     return BUILTIN_MEMORY_TOOLS[typ.memory as keyof typeof BUILTIN_MEMORY_TOOLS];
   }
   return table.tools.get(typ.memory) ?? null;
+}
+
+/**
+ * Return the tool names memory grant `grant` gives: the tools it lists, else every tool of its
+ * input's type, in spec order, by the input types `inputs` of the grant's flow; none for an input
+ * that isn't a memory of a type `table` knows.
+ */
+export function memoryGrantTools(
+  grant: MemoryGrant,
+  inputs: ReadonlyMap<string, Type | undefined>,
+  table: MemoryTypeTable,
+): readonly string[] {
+  const typ = inputs.get(grant.input);
+  return grant.tools ?? (isMemoryType(typ) ? memoryToolNames(typ, table) : null) ?? [];
 }
 
 /**
