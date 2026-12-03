@@ -68,10 +68,13 @@ import type {
   MemoryInfo,
   MemorySession,
   MemoryToolSpec,
+  Place,
   Recall,
   RecordedMemoryTool,
   ReleaseOptions,
   Message as RootMessage,
+  TemplateHole,
+  TemplateReport,
   ToolSource,
   VectorDBMemoryOptions,
   YieldInfo,
@@ -130,6 +133,7 @@ const NAMES: Record<string, string[]> = {
   ".": [
     "loadFlow",
     "FLOW_TEMPLATE",
+    "inspectTemplate",
     "runFlow",
     "inputSchema",
     "checkInputs",
@@ -496,6 +500,9 @@ describe("entry points", () => {
       BackgroundCallInfo?,
       NoteEvent?,
       NoteHold?,
+      Place?,
+      TemplateHole?,
+      TemplateReport?,
     ];
     expect(names).toEqual([]);
   });

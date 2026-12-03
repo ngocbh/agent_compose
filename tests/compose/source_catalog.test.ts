@@ -13,6 +13,7 @@ import { SourceCursor } from "../../src/compose/source/cursor.ts";
 import { SourceDocument } from "../../src/compose/source/document.ts";
 import * as sourcePackage from "../../src/compose/source/index.ts";
 import type {
+  FillShown,
   NonTextKey,
   OccurrencePath,
   RepeatedKey,
@@ -536,6 +537,7 @@ describe("the package index", () => {
       "SourceCursor",
       "SourceDocument",
       "SourceSyntaxError",
+      "fillSite",
       "includeExample",
       "includeTag",
       "parseYamlLiteral",
@@ -545,7 +547,15 @@ describe("the package index", () => {
 
   test("exports the public types", () => {
     // Compile-time only: the type check fails if a type isn't exported.
-    const types: [ScalarSource?, TaggedNode?, OccurrencePath?, NonTextKey?, RepeatedKey?, TypedInclude?] = [];
+    const types: [
+      ScalarSource?,
+      TaggedNode?,
+      OccurrencePath?,
+      NonTextKey?,
+      RepeatedKey?,
+      TypedInclude?,
+      FillShown?,
+    ] = [];
     expect(types).toEqual([]);
   });
 });

@@ -24,7 +24,8 @@
  * marked as never templates. A flow file's `{{name}}` holes are listed (`SourceDocument.holes`),
  * and a hole where none may stand, or a `{{` that is neither a hole nor the escape `{{"{{"}}`, is
  * refused with a `HoleError`. A filling parses as a data file whose own `!include` and
- * `!include(str)` read, and its `{{` only as the escape (`SourceDocument.parseFilling`).
+ * `!include(str)` read, and its `{{` only as the escape (`SourceDocument.parseFilling`); `fillSite`
+ * says where a fill was given, in its layer or in the host's fill text.
  *
  * Knows about: yaml, defaults, diagnostics, typesys.
  */
