@@ -106,6 +106,10 @@ describe("readTagType", () => {
     expect(message).toContain("separate a type's arguments with `;`, with no space, as in `!Union(Buy;Sell)`");
   });
 
+  test.each(["dict", "Dict"])("a bare %p tag names a dict's key type", (tag) => {
+    expect(rejected(tag).message).toContain(`'${tag}' takes two types: write ${tag}(str, V)`);
+  });
+
   test("an unknown inner name gets no misleading head hint", () => {
     expect(rejected("list(Strr)").message).not.toContain("Did you mean");
   });

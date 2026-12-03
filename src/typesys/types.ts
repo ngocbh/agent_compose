@@ -184,7 +184,7 @@ function isShadow(name: string): boolean {
  * The vocabulary is `str`/`int`/`float`/`bool`/`Any`/`date`/`datetime`/`object`/`file`/
  * `None`, where `Any` is any JSON value except null and `object` is a JSON object,
  * inclusive ranges `int(1..12)`/`float(0.0..1.0)` (either end may be open), and the
- * constructors `list(X)`/`Optional(X)`/`dict(K, V)`/`Literal(a, "b c")`/
+ * constructors `list(X)`/`Optional(X)`/`dict(str, V)`/`Literal(a, "b c")`/
  * `Union(A, B, ...)`/`Inbox(X)`, and the memory types `FileMemory` and `VectorDBMemory`/
  * `VectorDBMemory(X)`. A bare name that is neither a scalar, a constructor nor a memory type is
  * a registry reference. `;` separates arguments as `,` does (`Literal(a;b)`), since a YAML tag
@@ -594,8 +594,8 @@ const CONSTRUCTOR_ARGS: ReadonlyMap<string, readonly [takes: string, example: st
   ["List", ["a type", "X"]],
   ["Optional", ["a type", "X"]],
   ["Inbox", ["a type", "X"]],
-  ["dict", ["two types", "K, V"]],
-  ["Dict", ["two types", "K, V"]],
+  ["dict", ["two types", "str, V"]],
+  ["Dict", ["two types", "str, V"]],
   ["Union", ["records", "A, B"]],
   ["Literal", ["members", "a, b"]],
 ]);
