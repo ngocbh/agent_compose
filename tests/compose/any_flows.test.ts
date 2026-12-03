@@ -160,6 +160,23 @@ test("an optional str output into a child Any input is a load error", () => {
   expect(error.message).toBe("call node 'c': binding 'x' — child expects 'Any', source is 'Optional(str)'");
 });
 
+/** A flow whose CODE node returns `output`, wired untagged into a child's `x: !Any`. */
+const intoAny = (output: string) =>
+  flow(output, call("${mk.output}"), { out: "${c.output}", head: `defs:\n${childDef("child", "Any")}` });
+
+test.each(["list(file)", "dict(str, file)", "dict(str, Optional(file))", "dict(str, Message)"])(
+  "a %s output into a child Any input is a load error, since its values may hold a file",
+  (output) => {
+    const error = loadError(() => assembleText(intoAny(output)));
+
+    expect(error.message).toStartWith("call node 'c': binding 'x' — child expects 'Any', source is ");
+  },
+);
+
+test("a dict(str, int) output into a child Any input loads", () => {
+  assembleText(intoAny("dict(str, int)"));
+});
+
 // ---------- narrowing with isinstance ----------
 
 /** A flow routing on `isinstance(mk.output, str)` with `bindingNode` as `go`. */
