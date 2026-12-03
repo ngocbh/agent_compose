@@ -539,3 +539,43 @@ export function nodeChildren(node: Node, fail: GraphWalkError = plainWalkError):
 export function setNodeChildren(node: Node, children: readonly Flow[]): void {
   node.setOriginChildren(children);
 }
+
+/** The static path of `child`'s nodes, under the node at `nodePath`: its segment after the node's, if any. */
+export function childPath(nodePath: readonly string[], child: StaticChild): readonly string[] {
+  return child.segment === null ? nodePath : [...nodePath, child.segment];
+}
+
+/** One static node `nodesWithFlowInputs` reaches. */
+export interface NodeInFlow {
+  /** Its static path: node ids joined with `/`, as `staticNodes` keys it. */
+  readonly path: string;
+  readonly node: Node;
+  /** The input types of the flow it is declared in, by input name. */
+  readonly inputs: ReadonlyMap<string, Type | undefined>;
+  /** The flow it is declared in. */
+  readonly flow: Flow;
+}
+
+/**
+ * Return each static node of `flow` and its child flows, with the flow it is declared in and that
+ * flow's input types, each node followed by its child flows'. A child flow reached again, as one
+ * shared by two nodes or through a cycle, isn't walked again.
+ */
+export function nodesWithFlowInputs(flow: Flow): NodeInFlow[] {
+  const found: NodeInFlow[] = [];
+  // Keyed by identity: two equal-looking flows are still two bodies.
+  const seen = new Set<Flow>();
+  const collect = (graph: Flow, path: readonly string[]): void => {
+    if (seen.has(graph)) return;
+    seen.add(graph);
+    const start = graph.nodes.get(graph.startId);
+    const inputs = new Map((start?.params ?? []).map((param) => [param.name, param.contract?.type]));
+    for (const [nodeId, node] of graph.nodes) {
+      const nodePath = [...path, nodeId];
+      found.push({ path: nodePath.join("/"), node, inputs, flow: graph });
+      for (const child of nodeChildren(node)) collect(child.flow, childPath(nodePath, child));
+    }
+  };
+  collect(flow, []);
+  return found;
+}

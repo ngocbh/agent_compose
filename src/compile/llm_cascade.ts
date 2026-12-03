@@ -53,7 +53,7 @@ import { Binding, type Parameter, type ValuePath, ValueTemplate } from "../nodes
 import { YianRangeError, YianTypeError } from "../typesys/errors.ts";
 import { isRecord, type Type, TypeCheckError, type Value, type ValueRecord, VariablePool } from "../typesys/index.ts";
 import { setField, writeAsText } from "../typesys/values.ts";
-import { copyGraph, nodeChildren, setNodeChildren, type StaticChild } from "./model.ts";
+import { childPath, copyGraph, nodeChildren, setNodeChildren, type StaticChild } from "./model.ts";
 
 /**
  * A flow as the cascade reads it: its nodes, wiring and START id and, for a composed flow, its own
@@ -928,11 +928,6 @@ function setChildren(node: Node): StaticChild[] {
   const copies = children.map(({ segment, flow }) => ({ segment, flow: copyGraph(flow) }));
   setNodeChildren(node, copies.map((child) => child.flow));
   return copies;
-}
-
-/** The static path of `child`'s nodes, under the node at `nodePath`: its segment after the node's, if any. */
-function childPath(nodePath: readonly string[], child: StaticChild): readonly string[] {
-  return child.segment === null ? nodePath : [...nodePath, child.segment];
 }
 
 /** Where `node` calls `child`: the node itself (a CALL, MAP or LOOP), or a flow tool by its grant. */

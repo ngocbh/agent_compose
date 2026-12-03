@@ -43,6 +43,8 @@ export {
   type InputCheck,
   type InputError,
   inputSchema,
+  type MemoryUse,
+  memoryUses,
 } from "./flow_inputs.ts";
 
 export {
