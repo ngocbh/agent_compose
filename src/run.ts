@@ -4910,8 +4910,7 @@ function checkMemoryGrantNames(
   hostTypes: ReadonlyMap<string, readonly string[]>,
 ): void {
   const scope = tools.scope();
-  const table = { tools: hostTypes, opaque: false, clashes: new Set<string>() };
-  for (const [nodeId, node, inputs] of nodesWithFlowInputs(flow)) {
+  for (const { path: nodeId, node, inputs } of nodesWithFlowInputs(flow)) {
     // A TOOL node calls its memory's tool before any run tool, so a host tool or group of that name
     // is shadowed there, not ambiguous.
     if (node.kind === NodeKind.TOOL) continue;
@@ -4930,7 +4929,7 @@ function checkMemoryGrantNames(
       if (host !== null) {
         throw new YianRangeError(`${where}: \`${input}\` is both a memory input and ${host} of this run; rename one`);
       }
-      const names = memoryGrantTools(each, inputs, table);
+      const names = memoryGrantTools(each, inputs, hostTypes);
       const grant = listed === null ? input : `{${input}: [${listed.join(", ")}]}`;
       for (const name of names) {
         const visible = visibleToolName(input, name);

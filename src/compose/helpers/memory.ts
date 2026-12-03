@@ -139,30 +139,31 @@ function wholeName(tag: string): string | null {
 
 /**
  * Return the tool names of memory type `typ`, in spec order: a built-in contract's, or a host
- * type's from `table`; `null` for a type this load doesn't know, a recorded flow's opaque one.
+ * type's from `hostTools` (a `MemoryTypeTable`'s `tools`); `null` for a type the load doesn't
+ * know, a recorded flow's opaque one.
  */
 export function memoryToolNames(
   typ: Type & { readonly memory: string },
-  table: MemoryTypeTable,
+  hostTools: ReadonlyMap<string, readonly string[]>,
 ): readonly string[] | null {
   if (Object.hasOwn(BUILTIN_MEMORY_TOOLS, typ.memory)) {
     return BUILTIN_MEMORY_TOOLS[typ.memory as keyof typeof BUILTIN_MEMORY_TOOLS];
   }
-  return table.tools.get(typ.memory) ?? null;
+  return hostTools.get(typ.memory) ?? null;
 }
 
 /**
  * Return the tool names memory grant `grant` gives: the tools it lists, else every tool of its
- * input's type, in spec order, by the input types `inputs` of the grant's flow; none for an input
- * that isn't a memory of a type `table` knows.
+ * input's type, in spec order, by the input types `inputs` of the grant's flow and the host types'
+ * tools `hostTools`; none for an input that isn't a memory of a type they know.
  */
 export function memoryGrantTools(
   grant: MemoryGrant,
   inputs: ReadonlyMap<string, Type | undefined>,
-  table: MemoryTypeTable,
+  hostTools: ReadonlyMap<string, readonly string[]>,
 ): readonly string[] {
   const typ = inputs.get(grant.input);
-  return grant.tools ?? (isMemoryType(typ) ? memoryToolNames(typ, table) : null) ?? [];
+  return grant.tools ?? (isMemoryType(typ) ? memoryToolNames(typ, hostTools) : null) ?? [];
 }
 
 /**
@@ -180,7 +181,7 @@ export function checkMemoryGrants(
 ): void {
   const names = (input: string): readonly string[] | null => {
     const typ = flowInputs.get(input);
-    return isMemoryType(typ) ? memoryToolNames(typ, table) : null;
+    return isMemoryType(typ) ? memoryToolNames(typ, table.tools) : null;
   };
   const known = grants.filter((grant) => names(grant.kind === "name" ? grant.name : grant.group) !== null);
   const scope: GrantScope = {

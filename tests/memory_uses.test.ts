@@ -14,6 +14,8 @@ import type { ComposedFlow } from "../src/compose/build/pipeline.ts";
 import { loadFlow, loadFlowSource } from "../src/compose/loader.ts";
 import { memoryUses } from "../src/flow_inputs.ts";
 import { MemoryBase, type MemoryContract, type MemorySession } from "../src/memory/base.ts";
+import { FileMemory } from "../src/memory/file.ts";
+import { FakeMemory } from "./helpers/memory_fakes.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "yian-memory-uses-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -21,20 +23,25 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 /** Every FileMemory tool, sorted. */
 const FILE_TOOLS = ["append", "create", "delete", "edit", "list", "read", "rewrite", "search"];
 
-/** A host's own memory type: one write tool and one read tool. */
-class Journal extends MemoryBase {
-  static override readonly contract: MemoryContract = {
-    type: "Journal",
-    tools: [
-      { name: "record", write: true, description: "Record a trade.", parameters: { type: "object" } },
-      { name: "recall", write: false, description: "Read the trades.", parameters: { type: "object" } },
-    ],
+/** A class of the host's own memory type `Journal`, whose `record` writes when `records` says so. */
+function journal(records: boolean): typeof MemoryBase {
+  return class extends MemoryBase {
+    static override readonly contract: MemoryContract = {
+      type: "Journal",
+      tools: [
+        { name: "record", write: records, description: "Record a trade.", parameters: { type: "object" } },
+        { name: "recall", write: false, description: "Read the trades.", parameters: { type: "object" } },
+      ],
+    };
+    override open(): Promise<MemorySession> {
+      throw new Error("never opened");
+    }
+    override async reset(): Promise<void> {}
   };
-  override open(): Promise<MemorySession> {
-    throw new Error("never opened");
-  }
-  override async reset(): Promise<void> {}
 }
+
+/** The host's memory type `Journal`: `record` writes, `recall` reads. */
+const Journal = journal(true);
 
 test("memoryUses lists, by memory input in order, the tools its agents and TOOL nodes call, sorted, and whether one writes", async () => {
   const flow = await loadFlow(`id: direct
@@ -146,11 +153,12 @@ output: \${first.output}
   });
 });
 
-test("memoryUses lists a tool once when a memory reaches one child twice: at two call sites, or as two of its inputs", async () => {
+test("memoryUses lists a tool once when a memory reaches one child twice, and keeps apart the memories two call sites give it", async () => {
   const flow = await loadFlow(`id: twice
 name: twice
 input:
   notes: !FileMemory
+  other: !FileMemory
 defs:
   keep:
     input:
@@ -179,11 +187,61 @@ nodes:
     kind: call
     call: keep
     input:
-      m: \${input.notes}
+      m: \${input.other}
       n: \${input.notes}
 output: \${again.output}
 `);
-  expect(memoryUses(flow)).toEqual({ notes: { tools: ["append", "read"], writes: true } });
+  // `notes` is `keep`'s `m` and `n` at `first`, and its `n` at `again`; `other` is its `m` at `again`.
+  expect(memoryUses(flow)).toEqual({
+    notes: { tools: ["append", "read"], writes: true },
+    other: { tools: ["read"], writes: false },
+  });
+});
+
+test("memoryUses counts the memory tools a binding's and a case branch's call(...) call", async () => {
+  const flow = await loadFlow(`id: inline
+name: inline
+input:
+  notes: !FileMemory
+  other: !FileMemory
+defs:
+  kid:
+    input:
+      m: !FileMemory
+      go: !bool
+    nodes:
+      wrote:
+        kind: code
+        input:
+          said: call(m.append, path=b.md, text=x)
+        output: !str
+        code: return "x"
+      routed:
+        kind: case
+        cases:
+          - when: input.go
+            then: call(m.delete, path=c.md)
+        else: call(m.read, path=a.md)
+    output: \${wrote.output}
+nodes:
+  k:
+    kind: call
+    call: kid
+    input:
+      m: \${input.notes}
+      go: true
+  shown:
+    kind: code
+    input:
+      text: call(other.list)
+    output: !str
+    code: return "x"
+output: \${k.output}
+`);
+  expect(memoryUses(flow)).toEqual({
+    notes: { tools: ["append", "delete", "read"], writes: true },
+    other: { tools: ["list"], writes: false },
+  });
 });
 
 test("memoryUses counts a library's defs as a flow reaches them, and only those", async () => {
@@ -274,6 +332,7 @@ name: trades
 input:
   j: !Journal
   k: !Journal
+  idle: !Journal
 nodes:
   trade:
     kind: agent
@@ -286,13 +345,80 @@ output: \${trade.output}
   expect(memoryUses(flow)).toEqual({
     j: { tools: ["recall", "record"], writes: true },
     k: { tools: ["recall"], writes: false },
+    idle: { tools: [], writes: false },
   });
-  // A recorded flow is compiled again without its host's classes, so their tools are unknown.
-  const recorded = await loadFlowSource(flow.source!);
-  expect(() => memoryUses(recorded)).toThrow(RangeError);
-  expect(() => memoryUses(recorded)).toThrow(
-    "memory input 'j' is a Journal, a type this flow wasn't loaded with; pass its class in memoryTypes",
+});
+
+test("memoryUses counts a tool as a write when any class of its type marks it one, in either order", async () => {
+  const text = `id: trades
+name: trades
+input:
+  j: !Journal
+  k: !Journal
+  f: !FileMemory
+nodes:
+  trade:
+    kind: agent
+    tools: [{j: [record]}, {k: [recall]}, {f: [read]}]
+    prompt: Trade.
+    output: !str
+output: \${trade.output}
+`;
+  const reads = journal(false);
+  for (const memoryTypes of [[Journal, reads], [reads, Journal]]) {
+    expect(memoryUses(await loadFlow(text, { memoryTypes }))).toEqual({
+      j: { tools: ["record"], writes: true },
+      k: { tools: ["recall"], writes: false },
+      f: { tools: ["read"], writes: false },
+    });
+  }
+  // A host class may declare FileMemory's contract, and a `!FileMemory` input may then be bound to it.
+  class Files extends FakeMemory {
+    static override readonly contract: MemoryContract = {
+      type: "FileMemory",
+      tools: FileMemory.contract.tools.map((spec) => ({ ...spec, write: true })),
+    };
+  }
+  const files = await loadFlow(text, { memoryTypes: [Journal, Files] });
+  expect(memoryUses(files).f).toEqual({ tools: ["read"], writes: true });
+});
+
+test("memoryUses refuses a recorded flow's host memory type it has a tool call to count, naming the fix", async () => {
+  /** `text` loaded with `Journal`, then compiled again from its source, as a run's record is. */
+  const recorded = async (text: string) => loadFlowSource((await loadFlow(text, { memoryTypes: [Journal] })).source!);
+  const used = await recorded(`id: trades
+name: trades
+input:
+  idle: !Journal
+  j: !Journal
+nodes:
+  trade:
+    kind: agent
+    tools: [j]
+    prompt: Trade.
+    output: !str
+output: \${trade.output}
+`);
+  expect(() => memoryUses(used)).toThrow(RangeError);
+  expect(() => memoryUses(used)).toThrow(
+    "memory input 'j' is a Journal, a type this flow wasn't loaded with; load the flow with loadFlow and pass " +
+      "its class in memoryTypes",
   );
+  // Nothing calls a tool on `idle`, so its unknown tools don't matter.
+  const unused = await recorded(`id: notes
+name: notes
+input:
+  idle: !Journal
+  f: !FileMemory
+nodes:
+  note:
+    kind: agent
+    tools: [f]
+    prompt: Note.
+    output: !str
+output: \${note.output}
+`);
+  expect(memoryUses(unused)).toEqual({ idle: { tools: [], writes: false }, f: { tools: FILE_TOOLS, writes: true } });
 });
 
 test("memoryUses ends on a cycle of child flows, which only a graph built in code can hold: a load refuses recursion", async () => {

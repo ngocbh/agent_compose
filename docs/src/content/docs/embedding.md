@@ -234,9 +234,12 @@ still run.
 `memoryUses(flow)` says, without a run, what the flow can do with each memory input, such as
 `{notes: {tools: ["append", "read"], writes: true}}`: the [memory tools](/memory/#memory-tools) an
 agent or TOOL node can call on it, in the flow or in any child flow a `call`, `loop` or `map`
-passes it to, sorted, and whether one of them writes. Every memory input is listed, with
-`tools: []` when nothing can call one. Use it to hold a flow to your own rules, such as never
-writing a memory a person keeps.
+passes it to, sorted, and whether one of them writes: a tool writes when the type's spec, or any
+class of that type you pass in `memoryTypes`, marks it `write`. Every memory input is listed, with
+`tools: []` when nothing can call one. A tool call on a memory type the flow wasn't loaded with,
+such as your own type in a recorded flow, throws a `RangeError`: load the flow with `loadFlow` and
+pass the class in `memoryTypes`. Use it to hold a flow to your own rules, such as never writing a
+memory a person keeps.
 
 ## Keep runs on disk
 

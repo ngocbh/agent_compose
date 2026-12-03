@@ -665,7 +665,7 @@ export class ToolDescriptor extends NodeDescriptor {
       );
     }
     // A type this load doesn't know, a recorded flow's, was checked when its run started.
-    const tools = memoryToolNames(memory, ctx.memoryTypes);
+    const tools = memoryToolNames(memory, ctx.memoryTypes.tools);
     if (tools !== null && !tools.includes(name)) {
       const has = tools.length === 0 ? "no tools" : tools.join(", ");
       throw ctx.diagnostics.error(
