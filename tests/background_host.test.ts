@@ -167,6 +167,9 @@ test("background options are checked", async () => {
   await expect(runFlow(flow, {}, { ...options, background: { onNote: "later" } as never })).rejects.toThrow(
     "background.onNote must be a function or null",
   );
+  await expect(runFlow(flow, {}, { ...options, background: { signers: ["build 1"] } as never })).rejects.toThrow(
+    "background.signers must be a function or null",
+  );
 });
 
 test("labels: a stem, and the default people", () => {
@@ -204,6 +207,32 @@ test("a run's moved call is adopted by this process, and its end note reaches th
     background: { handle, outcome: "done", result: "exit 0" },
   });
   expect(build.calls[0]!.ctx.signal.aborted).toBe(false); // its own end aborts nothing
+});
+
+test("signers that throw, or give no list, are a host's bug: the claim warns, avoids none, and the run goes on", async () => {
+  const broken = [
+    [() => { throw new Error("host bug"); }, "a host's background.signers threw (host bug)"],
+    [() => new Set(["build 1"]), "a host's background.signers must give a list of labels, got Set"],
+  ] as const;
+  for (const [signers, why] of broken) {
+    const build = slowTool({ wait: 0 });
+    const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started"), textReply("heard")], CONFIG);
+    const warned: string[] = [];
+    const options = { tools: { build: build.tool }, models: serving(model), background: { signers: signers as () => string[] } };
+    const { log, drive, result } = await withWarnings(
+      (message) => void warned.push(message),
+      () => chat(chatLoop({ times: 3 }), options, "go"),
+    );
+    expect(result.status).toBe("waiting");
+    const handle = yieldOf(stepsOf(log, "loop#0/chat"), "c1")!["handle"] as string;
+    expect(yieldOf(stepsOf(log, "loop#0/chat"), "c1")).toMatchObject({ label: "build 1" });
+    expect(warned).toEqual([`${why}, so the call's label avoids no signer's`]);
+    // The run resumes: the end note's turn runs.
+    build.finish("exit 0");
+    await until(() => settled(log, handle));
+    expect((await advance(drive)).status).toBe("waiting");
+    expect(model.requests).toHaveLength(3);
+  }
 });
 
 test("a yield the log refuses gives its label back, so a resume in this process numbers from 1", async () => {

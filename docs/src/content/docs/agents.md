@@ -614,9 +614,11 @@ background**:
   progress. The agent goes on.
 - The label comes from the tool's [`onYield`](/embedding/#tools-and-skills) hook, else its declared
   `label`, else the name the model sees. One that ends in a number is kept; any other is numbered
-  across the run (`build 1`, `build 2`). A label in use, one that reads as another call's (`Build 1`
-  beside `build 1`), or one that reads as one of the host's people or a stem it keeps for other
-  tools is signed `<tool> <k>` instead, with a warning. So is the call of a hook that throws,
+  across the run (`build 1`, `build 2`), skipping a number whose label reads as another call's
+  (`build 2` beside `Build 1`) or as one of the host's [`signers`](/embedding/#runflow-options),
+  such as a child run's. A kept label in use, or one that reads as another call's (`Build 1`
+  beside `build 1`) or a signer's, and a label that reads as one of the host's people or a stem it
+  keeps for other tools, is signed `<tool> <k>` instead, with a warning. So is the call of a hook that throws,
   answers past `YIAN_BACKGROUND_YIELD_GRACE_SECONDS` (2 s) or gives anything but `{label?,
   text?}`. Nothing fails.
 - A call that ends while its hook is asked ends in its window after all: its value is its result,

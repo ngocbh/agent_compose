@@ -34,6 +34,7 @@ import {
 } from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
+import { isList, jsTypeName } from "../typesys/values.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
 import { fileLease, freeLeases, type Lease, leasePath } from "./background_lease.ts";
@@ -232,6 +233,33 @@ interface LiveCall {
   readonly stopped: PromiseWithResolvers<CallEnd | null>;
   /** Aborted once the call is over, which clears its time limit's timer. */
   readonly timer: AbortController;
+}
+
+/**
+ * The labels a host's `signers` gives, none for no `signers`. One that throws, or gives anything but
+ * a list of text, is the host's bug: it is warned of in the caller's context and gives none, so it
+ * costs no call.
+ */
+function signerLabels(signers: (() => readonly string[]) | null): readonly string[] {
+  if (signers === null) return [];
+  const bug = (what: string) => {
+    yianWarn(`a host's background.signers ${what}, so the call's label avoids no signer's`);
+    return [];
+  };
+  let given: unknown;
+  try {
+    given = signers();
+  } catch (error) {
+    let why: string;
+    try {
+      why = error instanceof Error ? error.message : String(error);
+    } catch {
+      why = typeof error;
+    }
+    return bug(`threw (${why})`);
+  }
+  if (isList(given) && given.every((label) => typeof label === "string")) return given;
+  return bug(`must give a list of labels, got ${jsTypeName(given)}`);
 }
 
 /** Why `record` cancels background calls, or `null` when it cancels none. */
@@ -442,15 +470,17 @@ export class LogOwner {
   /**
    * Claim a label for a call of `tool` (the name the model sees) about to move: `label` as given
    * when it ends in a number, else `<label> <k>`, `k` the first number above the run's labels of
-   * that stem (`background`'s) that no open claim of this owner holds. Only the process moving a run
-   * writes its yields, so the claim is exact. A label the run or a claim already holds, one that
-   * reads as another call's (`labelsAlike`), or one `labels` refuse for `tool` (`toolLabelRefusal`)
-   * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
-   * being the tool's own label, which the run checked at its start; `k` is the first number above
-   * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
-   * why it named no label. A fallback warns once, in the caller's context. The claim takes this
-   * owner's lease (`owner()`), and holds until `committed()` or `drop()`; a dropped number is free
-   * again, and a drop that leaves nothing live gives the lease back.
+   * that stem (`background`'s) whose label reads as no other call's, open claim of this owner's or
+   * `labels.signers`' (`labelsAlike`). Only the process moving a run writes its yields, so the claim
+   * is exact. A label the run, a claim or a signer already holds, one that reads as another call's
+   * or a signer's, or one `labels` refuse for `tool` (`toolLabelRefusal`) falls back to
+   * `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem` being the tool's
+   * own label, which the run checked at its start; `k` is the first number above the run's labels
+   * of it that none of these refuse.
+   * So does a call whose hook `failed`, which says why it named no label. A fallback warns once, in
+   * the caller's context. The claim takes this owner's lease (`owner()`), and holds until
+   * `committed()` or `drop()`; a dropped number is free again, and a drop that leaves nothing live
+   * gives the lease back.
    *
    * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
@@ -463,12 +493,19 @@ export class LogOwner {
     failed: string | null = null,
   ): LabelClaim {
     const used = [...background.calls.values()].map((call) => call.label);
-    const taken = [...used, ...this.#claims];
+    const calls = [...used, ...this.#claims];
+    const signers = signerLabels(labels.signers ?? null);
+    const taken = [...calls, ...signers];
+    /** Whether `candidate` reads as `other`. */
+    const alike = (candidate: string) => (other: string) => labelsAlike(candidate, other) !== null;
     /** Why no call of `tool` may sign `candidate`, or `null` when it may. */
     const refusal = (candidate: string): string | null => {
       if (taken.includes(candidate)) return `a background call's label \`${candidate}\` is already used`;
-      const alike = taken.find((other) => labelsAlike(candidate, other) !== null);
-      if (alike !== undefined) return `a background call's label \`${candidate}\` reads as \`${alike}\`, another call's`;
+      const readsAs = alike(candidate);
+      const call = calls.find(readsAs);
+      if (call !== undefined) return `a background call's label \`${candidate}\` reads as \`${call}\`, another call's`;
+      const signer = signers.find(readsAs);
+      if (signer !== undefined) return `a background call's label \`${candidate}\` reads as \`${signer}\`, another sender's`;
       return toolLabelRefusal(candidate, tool, labels);
     };
     /** `base` and its first number above the run's labels of that stem that `fits`. */
@@ -478,7 +515,7 @@ export class LogOwner {
       while (!fits(`${base} ${k}`)) k++;
       return `${base} ${k}`;
     };
-    let claimed = labelStem(label) === label ? numbered(label, (candidate) => !taken.includes(candidate)) : label;
+    let claimed = labelStem(label) === label ? numbered(label, (candidate) => !taken.some(alike(candidate))) : label;
     const why = failed === null ? refusal(claimed) : null;
     if (failed !== null || why !== null) {
       // Only finitely many numbers of a base `labels` allow are refused, so the numbering ends.

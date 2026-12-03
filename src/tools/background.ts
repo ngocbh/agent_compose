@@ -255,12 +255,14 @@ export function readWait(
 }
 
 /**
- * Whom a run's background calls may not sign as: its `people`, and the label stems it keeps for
- * some tools (`reserved`, by stem: the names, as the model sees them, of the tools that may take it).
+ * Whom a run's background calls may not sign as: its `people`, the label stems it keeps for some
+ * tools (`reserved`, by stem: the names, as the model sees them, of the tools that may take it), and
+ * the labels others sign its inboxes with now (`signers`, read at each claim; none when absent).
  */
 export interface BackgroundLabels {
   readonly people: readonly string[];
   readonly reserved: Readonly<Record<string, readonly string[]>>;
+  readonly signers?: (() => readonly string[]) | null;
 }
 
 /** The people a run has when its host names none: the person `yian chat` and `yian run` sign as. */

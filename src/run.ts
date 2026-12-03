@@ -1188,6 +1188,12 @@ export interface BackgroundRunOptions {
   /** Label stems kept for the tools listed by the name the model sees, as `{shell: ["terminal_run"]}`. */
   reserved?: Readonly<Record<string, readonly string[]>> | null;
   /**
+   * The labels others sign the run's inboxes with now, such as its child runs' that still run
+   * (`ChildFlowOwner.signers`): a call's label avoids them as it does another call's. Read at each
+   * claim; one that throws or gives anything but a list of text is warned of and gives none.
+   */
+  signers?: (() => readonly string[]) | null;
+  /**
    * Called in this process once each note of the run's background calls lands, so a host can
    * `advance` a run it doesn't drive. The last given for the run wins; an `advance` that leaves it
    * out keeps it, and `null` clears it.
@@ -1361,20 +1367,22 @@ function checkDriveOptions(options: DriveOptions, takesMemory = false): [string,
 }
 
 /**
- * Return the host's `background` option with its defaults: the people `["the user"]` and no
- * reserved stems.
+ * Return the host's `background` option with its defaults: the people `["the user"]`, no reserved
+ * stems and no signers.
  *
- * @throws TypeError when it isn't an object of `people` (a list of names) and `reserved` (an object
- *   of lists of tool names), or `null`.
+ * @throws TypeError when it isn't an object of `people` (a list of names), `reserved` (an object of
+ *   lists of tool names) and the functions `signers` and `onNote`, or `null`.
  */
 function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabels {
   if (options === null) return { people: DEFAULT_PEOPLE, reserved: {} };
   const given: unknown = options;
   if (!isRecord(given)) throw new YianTypeError("background must be an object or null");
-  const unknown = Object.keys(given).find((key) => !["people", "reserved", "onNote"].includes(key));
+  const unknown = Object.keys(given).find((key) => !["people", "reserved", "signers", "onNote"].includes(key));
   if (unknown !== undefined) throw new YianTypeError(`background has an unknown option ${reprText(unknown)}`);
-  const onNote = given["onNote"] ?? null;
-  if (onNote !== null && typeof onNote !== "function") throw new YianTypeError("background.onNote must be a function or null");
+  for (const name of ["signers", "onNote"]) {
+    const hook = given[name] ?? null;
+    if (hook !== null && typeof hook !== "function") throw new YianTypeError(`background.${name} must be a function or null`);
+  }
   const names = (value: unknown): value is string[] => isList(value) && value.every((name) => typeof name === "string" && name);
   const { people = null, reserved = null } = given;
   if (people !== null && !names(people)) throw new YianTypeError("background.people must be a list of names");
@@ -1383,8 +1391,13 @@ function backgroundLabels(options: BackgroundRunOptions | null): BackgroundLabel
     if (!names(tools)) throw new YianTypeError(`background.reserved[${reprText(stem)}] must be a list of tool names`);
     return [stem, Object.freeze([...tools])] as const;
   });
-  // `Object.fromEntries` defines own data properties, so a `__proto__` stem stays a key.
-  return { people: Object.freeze([...(people ?? DEFAULT_PEOPLE)]), reserved: Object.freeze(Object.fromEntries(stems)) };
+  const signers = (given["signers"] ?? null) as BackgroundLabels["signers"];
+  return {
+    people: Object.freeze([...(people ?? DEFAULT_PEOPLE)]),
+    // `Object.fromEntries` defines own data properties, so a `__proto__` stem stays a key.
+    reserved: Object.freeze(Object.fromEntries(stems)),
+    signers,
+  };
 }
 
 /**

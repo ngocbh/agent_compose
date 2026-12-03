@@ -63,10 +63,14 @@ import { checkInputs, type InputCheck, type InputError } from "./flow_inputs.ts"
 import { labelClashes, labelRefusal, labelsAlike } from "./labels.ts";
 import type { ModelAccess } from "./llm_clients/factory.ts";
 import type { Author, MemoryBase } from "./memory/base.ts";
+import { NodeKind } from "./nodes/base.ts";
 import { checkInputNames } from "./nodes/binding.ts";
+import { outputContractType } from "./nodes/contracts.ts";
 import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
+  type BackgroundCallInfo,
+  backgroundCalls,
   type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
@@ -96,6 +100,8 @@ import {
   runLogPath,
   send,
   type SendOptions,
+  staticNodes,
+  staticPathOf,
   withdraw,
   type WithdrawnEvent,
 } from "./run.ts";
@@ -125,13 +131,17 @@ import { builtinType } from "./typesys/types.ts";
 import {
   buildValueAs,
   isInboxType,
+  isListKind,
   isMemoryType,
   isRecord,
   renderValuePath,
+  type Type,
   TypeCheckError,
   typeEquals,
   TypedValue,
   type Value,
+  ValueKind,
+  type ValueRecord,
   writeAsJson,
   writeAsText,
 } from "./typesys/values.ts";
@@ -996,7 +1006,8 @@ function checkedPeople(people: readonly unknown[], label: string): string[] {
 /**
  * The host's `label` for a child of `owner`, once it reads as no one else's: as `checkedLabel`
  * checks it, and not as its owner's, one of its people's, a label above the owner (`Owned.heard`),
- * or a label of `siblings`, its owner's children that still run.
+ * a label of `siblings`, its owner's children that still run, or one of `calls`, the labels of the
+ * background calls open on the inbox it will report to.
  *
  * @throws {TypeError} When `label` isn't a string.
  * @throws {RangeError} When it is refused.
@@ -1005,6 +1016,7 @@ function checkedChildLabel(
   label: unknown,
   owner: Owned,
   siblings: readonly { readonly id: string; readonly label: string }[],
+  calls: readonly string[],
 ): string {
   const checked = checkedLabel(label, "a child's label");
   const readsAs = (other: string) => labelsAlike(checked, other) !== null;
@@ -1016,7 +1028,21 @@ function checkedChildLabel(
   if (above !== undefined) throw as(`${reprText(above)}, a label above it`);
   const sibling = siblings.find((each) => readsAs(each.label));
   if (sibling !== undefined) throw as(`run ${sibling.id}'s, which still runs`);
+  const call = calls.find(readsAs);
+  if (call !== undefined) throw as(`${reprText(call)}, the label of a background call open on the inbox it reports to`);
   return checked;
+}
+
+/** The labels of the background calls open on `owner`'s inbox, read from its log: none before the log exists. */
+function openCallLabels(owner: OwnerLog): string[] {
+  let calls: readonly BackgroundCallInfo[];
+  try {
+    calls = backgroundCalls(owner.log);
+  } catch (error) {
+    if (isSystemError(error) && error.code === "ENOENT") return [];
+    throw error;
+  }
+  return calls.flatMap((call) => (call.state === "open" && call.inbox === owner.inbox ? [call.label] : []));
 }
 
 /**
@@ -1073,6 +1099,8 @@ export class ChildFlows {
   #started = 0;
   /** The start in progress: starts run one at a time, in call order. */
   #starting: Promise<unknown> = Promise.resolve();
+  /** The run the start in progress reports to and its label, once the label passed its checks; else `null`. */
+  #begun: { readonly runId: string; readonly label: string } | null = null;
   #disposed = false;
   /** Aborted by `haltAll`: a dispose waits no longer. */
   readonly #halting = new AbortController();
@@ -1127,6 +1155,7 @@ export class ChildFlows {
     return new ChildFlowOwner(this, { ...options, log }, owned, {
       start: (flow, inputs, given) => this.#start(owned, reportTo, flow, inputs, given),
       reaches: (id) => this.#reaches(runId, id),
+      signers: () => this.#signers(runId),
       held: (id, call) => this.#heldCall(id, call),
       scheduler: this.#options.scheduler,
       env: this.#options.env,
@@ -1333,84 +1362,90 @@ export class ChildFlows {
       const siblings = [...this.#children.values()]
         .filter((child) => child.owner.runId === owner.runId && this.#driving(child))
         .map((child) => ({ id: child.id, label: child.label }));
-      checkedChildLabel(given.label, owner, siblings);
+      checkedChildLabel(given.label, owner, siblings, reportTo === null ? [] : openCallLabels(reportTo.owner));
+      // It signs that inbox from here on: a call's label claimed there now avoids it (`#signers`).
+      if (reportTo !== null) this.#begun = { runId: reportTo.owner.runId, label: given.label };
     }
-    const { logDir, skillsFor, memories } = this.#options;
     try {
-      await this.#options.preflight(flow, this.#llmConfig, inputs);
-    } catch (error) {
-      throw memories.scrub(error, {});
-    }
-    check();
-    // A memory the start creates is said with the pass.
-    const fresh: Said[] = [];
-    let memory: BoundMemories;
-    try {
-      memory = memories.bind(flow, project, (text) => void fresh.push({ kind: "memory", text }));
-    } catch (error) {
-      throw memories.scrub(error, {});
-    }
-    // Making the run's folder takes its id. A run an earlier process started keeps its folder,
-    // though this driver knows nothing of it, so its id is passed over.
-    let number = this.#started;
-    let log: string | null = null;
-    while (log === null) {
-      number += 1;
+      const { logDir, skillsFor, memories } = this.#options;
       try {
-        log = runLogPath(logDir, `${owner.runId}-r${number}`);
+        await this.#options.preflight(flow, this.#llmConfig, inputs);
       } catch (error) {
-        if (!isSystemError(error) || error.code !== "EEXIST") throw error;
+        throw memories.scrub(error, {});
       }
+      check();
+      // A memory the start creates is said with the pass.
+      const fresh: Said[] = [];
+      let memory: BoundMemories;
+      try {
+        memory = memories.bind(flow, project, (text) => void fresh.push({ kind: "memory", text }));
+      } catch (error) {
+        throw memories.scrub(error, {});
+      }
+      // Making the run's folder takes its id. A run an earlier process started keeps its folder,
+      // though this driver knows nothing of it, so its id is passed over.
+      let number = this.#started;
+      let log: string | null = null;
+      while (log === null) {
+        number += 1;
+        try {
+          log = runLogPath(logDir, `${owner.runId}-r${number}`);
+        } catch (error) {
+          if (!isSystemError(error) || error.code !== "EEXIST") throw error;
+        }
+      }
+      const id = `r${number}`;
+      const runId = `${owner.runId}-${id}`;
+      const label = given.label ?? childLabel(flow.compiled.flowId ?? name, id);
+      // Before its tools are built, as they may make the child an owner.
+      const heard = Object.freeze([owner.label, ...owner.people, ...owner.heard]);
+      this.#owners.set(runId, Object.freeze({ label, people: owner.people, heard, log, reportTo }));
+      const tools = typeof given.tools === "function" ? given.tools(runId) : given.tools;
+      const seq = ++this.#seq;
+      const child: Child = {
+        id,
+        runId,
+        label,
+        owner,
+        reportTo,
+        read: { end: 0, seq: -1 },
+        sends: new Map(),
+        heard: [],
+        told: { seq: 0, calls: new Set(), ended: false },
+        again: [],
+        flow,
+        name,
+        since: this.#options.scheduler.now(),
+        log,
+        // One handler serves `ask` and `ask_user` (passing both is refused).
+        tools: { ...registeredTools(), ...tools, ask: () => pending() },
+        skills: skills ?? skillsFor(flow),
+        memory,
+        status: { run: id, status: "running", log, seq },
+        waiters: new Set(),
+        dirty: false,
+        rest: null,
+        fresh,
+        unread: [],
+        started: false,
+        halt: new AbortController(),
+        done: Promise.resolve(),
+      };
+      this.#children.set(id, child);
+      const started = Promise.withResolvers<void>();
+      child.done = this.#drive(child, inputs, started);
+      try {
+        await started.promise;
+      } catch (error) {
+        this.#children.delete(id);
+        this.#owners.delete(runId);
+        throw error;
+      }
+      this.#started = number;
+      return { id, log, seq };
+    } finally {
+      this.#begun = null;
     }
-    const id = `r${number}`;
-    const runId = `${owner.runId}-${id}`;
-    const label = given.label ?? childLabel(flow.compiled.flowId ?? name, id);
-    // Before its tools are built, as they may make the child an owner.
-    const heard = Object.freeze([owner.label, ...owner.people, ...owner.heard]);
-    this.#owners.set(runId, Object.freeze({ label, people: owner.people, heard, log, reportTo }));
-    const tools = typeof given.tools === "function" ? given.tools(runId) : given.tools;
-    const seq = ++this.#seq;
-    const child: Child = {
-      id,
-      runId,
-      label,
-      owner,
-      reportTo,
-      read: { end: 0, seq: -1 },
-      sends: new Map(),
-      heard: [],
-      told: { seq: 0, calls: new Set(), ended: false },
-      again: [],
-      flow,
-      name,
-      since: this.#options.scheduler.now(),
-      log,
-      // One handler serves `ask` and `ask_user` (passing both is refused).
-      tools: { ...registeredTools(), ...tools, ask: () => pending() },
-      skills: skills ?? skillsFor(flow),
-      memory,
-      status: { run: id, status: "running", log, seq },
-      waiters: new Set(),
-      dirty: false,
-      rest: null,
-      fresh,
-      unread: [],
-      started: false,
-      halt: new AbortController(),
-      done: Promise.resolve(),
-    };
-    this.#children.set(id, child);
-    const started = Promise.withResolvers<void>();
-    child.done = this.#drive(child, inputs, started);
-    try {
-      await started.promise;
-    } catch (error) {
-      this.#children.delete(id);
-      this.#owners.delete(runId);
-      throw error;
-    }
-    this.#started = number;
-    return { id, log, seq };
   }
 
   /**
@@ -1521,8 +1556,9 @@ export class ChildFlows {
    * With `options.resent`, the call may have been made before, as a resumed agent's call is: a
    * refusal saying it landed or the run moved past it (`ended`, `unknown_call`, `call_settled`)
    * returns the status with no note. The child's log records `options.from`'s `by` as who made
-   * the call, and each user message in `value` with no author is signed with its label
-   * (`signedBy`); without it (the default), the host itself, recorded as no one, signs nothing.
+   * the call, and each user message in `value` with no author is signed with its label where the
+   * question's declared type allows an author (`signedAs`, as a start's inputs are); without it
+   * (the default), the host itself, recorded as no one, signs nothing.
    *
    * @throws {RangeError} When no child has the id.
    * @throws {TypeError} When `value` is `undefined`.
@@ -1531,15 +1567,22 @@ export class ChildFlows {
    */
   answer(id: string, call: string, value: unknown, options: Sent = {}): Promise<ChildStatus> {
     const child = this.#child(id);
+    // A run refuses a value nested deeper, which `complete` reports, so the walks read no further.
+    const levels = () => withEnv(this.#options.env, () => current().maxValueNesting);
+    // The call as the child's log lists it, read by the refusal, which goes first, for the answer.
+    let open: PendingCall | null = null;
     const refusal = () => {
-      const signed = signedMessageAt(value);
+      const signed = signedMessageAt(value, levels());
       if (signed !== null) return { reason: "signed_message" as const, note: signedNote(signed) };
-      if (this.#held(child, call) === null) return null;
+      open = this.#openCall(child, call);
+      if (open?.held !== true) return null;
       return { reason: "held_call" as const, note: `call '${call}' is a held tool call, not a question` };
     };
     const from = options.from ?? null;
-    const output = from === null ? value : signedBy(value, from.label);
-    const answer = (log: string, delivery: DeliveryOptions) => complete(log, call, { output }, delivery);
+    const answer = (log: string, delivery: DeliveryOptions) => {
+      const output = from === null ? value : signedAs(answerType(child.flow, open), value, from.label, levels());
+      return complete(log, call, { output }, delivery);
+    };
     return this.#deliver(child, answer, { ...options, refusal });
   }
 
@@ -1750,10 +1793,27 @@ export class ChildFlows {
     return !ENDED.has(child.status.status) && !child.halt.signal.aborted;
   }
 
+  /**
+   * The labels that sign run `runId`'s inbox now: those of the children that report to it and still
+   * run, and of a start there under way with the host's label (`#begun`).
+   */
+  #signers(runId: string): string[] {
+    const live = [...this.#children.values()].filter((child) => child.reportTo?.owner.runId === runId && this.#driving(child));
+    const begun = this.#begun?.runId === runId ? [this.#begun.label] : [];
+    // The start under way is a live child too once it holds its run id.
+    return [...new Set([...live.map((child) => child.label), ...begun])];
+  }
+
   /** `child`'s call `call` as its log lists it now, when a host's check holds it; else `null`. */
   #held(child: Child, call: string): PendingCall | null {
+    const open = this.#openCall(child, call);
+    return open?.held === true ? open : null;
+  }
+
+  /** `child`'s open call `call` as its log lists it now; `null` for none. */
+  #openCall(child: Child, call: string): PendingCall | null {
     if (!child.started) return null;
-    return pendingCalls(child.log).find((each) => each.callId === call && each.held) ?? null;
+    return pendingCalls(child.log).find((each) => each.callId === call) ?? null;
   }
 
   /** `OwnerCore.held`. @throws {RangeError} When no child has the id. */
@@ -1858,7 +1918,8 @@ export class ChildFlows {
     const onNote = (note: NoteEvent) => {
       if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);
     };
-    const background = { people, reserved: this.#options.background?.reserved ?? null, onNote };
+    const reserved = this.#options.background?.reserved ?? null;
+    const background = { people, reserved, signers: () => this.#signers(child.runId), onNote };
     const common = {
       tools: child.tools,
       skills: child.skills,
@@ -2312,6 +2373,8 @@ interface OwnerCore {
     options: ChildStartOptions,
   ): Promise<StartedChild>;
   reaches(id: string): boolean;
+  /** The labels that sign the owner's run's inbox now (`ChildFlowOwner.signers`). */
+  signers(): string[];
   /** Child `id`'s held call `call`, or `null`; what reading its log throws goes through `memories.scrub`. */
   held(id: string, call: string): HeldChildCall | null;
   readonly scheduler: Scheduler;
@@ -2520,6 +2583,15 @@ export class ChildFlowOwner {
    */
   hold(): Promise<ReportHold> {
     return this.#core.holdReports();
+  }
+
+  /**
+   * The labels that sign its run's inbox now: those of the runs that report there and still run, and
+   * of a start there under way whose label, the host's, passed its checks. Pass it to its run as
+   * `background.signers`, so the labels of the run's background calls avoid theirs.
+   */
+  signers(): readonly string[] {
+    return this.#core.signers();
   }
 
   /**
@@ -2841,7 +2913,7 @@ function checkedRecord(record: PressRecord | null): PressRecord {
  */
 function signedMessageAt(
   value: unknown,
-  levels = Infinity,
+  levels: number,
   path: readonly (string | number)[] = [],
 ): (string | number)[] | null {
   if (typeof value !== "object" || value === null) return null;
@@ -2861,30 +2933,106 @@ function signedMessageAt(
 
 /**
  * `value` with each user message in it that has no author signed by `label`: every object, at any
- * depth, that reads as a user `Message` (`checkMessage`) with no `author`. What the owner's model
+ * depth, that reads as a user `Message` with no `author` (`unsignedMessage`). What the owner's model
  * passes speaks as the owner, never as the child's own user. A message with an author is
- * `signedMessageAt`'s to refuse. Only `levels` levels below `value` are read, as there.
+ * `signedMessageAt`'s to refuse. Only `levels` levels below `value` are read, as there. A value
+ * with nothing to sign comes back as it is, itself.
  */
-function signedBy(value: unknown, label: string, levels = Infinity): unknown {
+function signedBy(value: unknown, label: string, levels: number): unknown {
   // Only JSON's arrays and objects: a host's value, such as a `FileRef`, stays as it is.
   if (!Array.isArray(value) && !isRecord(value)) return value;
-  const { role, author } = value as { role?: unknown; author?: unknown };
-  const unsigned = role === "user" && (author === undefined || author === null);
-  if (unsigned && isMessage(value)) return { ...value, author: label };
+  if (unsignedMessage(value)) return { ...value, author: label };
   if (levels <= 0) return value;
-  if (Array.isArray(value)) return value.map((item) => signedBy(item, label, levels - 1));
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, signedBy(item, label, levels - 1)]));
+  return eachSigned(value, (item) => signedBy(item, label, levels - 1));
 }
 
-/** Whether `value` reads as a `Message`. */
-function isMessage(value: unknown): boolean {
+/**
+ * `value`, of the declared type `type`, with each user message in it that has no author signed by
+ * `label` where the type allows an author. A record type whose `author` field takes the label, such
+ * as `Message`, signs a value that reads as a user `Message` with none (`unsignedMessage`). A type
+ * that says nothing of its value's shape (`Any`, `object`, a `dict`, a list of no item type, or no
+ * type: `null`) signs any, as `signedBy` does. A list, a record or a union is read through its items,
+ * its fields or its members, at any depth: a union signs when any member takes the value signed,
+ * which the run then reads as that member. Anything else is left as given, a closed record with no
+ * `author` field among them: the run reads it as data, as it reads text. Only `levels` levels below
+ * `value` are read, as `signedBy` reads them. A value with nothing to sign comes back as it is, itself.
+ */
+function signedAs(type: Type | null, value: unknown, label: string, levels: number): unknown {
+  if (!Array.isArray(value) && !isRecord(value)) return value;
+  if (type === null || shapeless(type)) return signedBy(value, label, levels);
+  if (type.members !== undefined) {
+    for (const member of type.members) {
+      const signed = signedAs(member, value, label, levels);
+      if (signed !== value && fits(member, signed)) return signed;
+    }
+    return value;
+  }
+  if (type.fields !== undefined && isRecord(value)) {
+    const author = type.fields.get("author");
+    if (author !== undefined && unsignedMessage(value) && fits(author, label)) return { ...value, author: label };
+    if (levels <= 0) return value;
+    // A field the type doesn't have is the check's to refuse.
+    return eachSigned(value, (item, key) => {
+      const field = type.fields!.get(key as string);
+      return field === undefined ? item : signedAs(field, item, label, levels - 1);
+    });
+  }
+  if (isListKind(type.kind) && type.element !== undefined && Array.isArray(value) && levels > 0) {
+    return eachSigned(value, (item) => signedAs(type.element!, item, label, levels - 1));
+  }
+  return value;
+}
+
+/**
+ * The type `complete` checks an answer to `call` against: the declared output of the TOOL node of
+ * `flow` that asks it. `null` for no call, an untyped question, or an agent's call, whose answer
+ * its model reads as text.
+ */
+function answerType(flow: ComposedFlow, call: PendingCall | null): Type | null {
+  if (call === null) return null;
+  const path = staticPathOf(call.node);
+  const node = staticNodes(flow).find(([each]) => each === path)?.[1];
+  return node?.kind === NodeKind.TOOL ? outputContractType(node.outputContract) : null;
+}
+
+/** Whether `value` reads as a user `Message` with no author, which the owner's label signs. */
+function unsignedMessage(value: unknown): value is ValueRecord {
+  if (!isRecord(value) || value["role"] !== "user") return false;
+  return (value["author"] === undefined || value["author"] === null) && isMessage(value);
+}
+
+/** `value` with `sign` applied to each of its items or fields, by index or key; `value` itself when none changed. */
+function eachSigned(value: unknown[] | ValueRecord, sign: (item: unknown, at: number | string) => unknown): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map(sign);
+    return items.every((item, index) => item === value[index]) ? value : items;
+  }
+  const entries = Object.entries(value);
+  const signed = entries.map(([key, item]) => [key, sign(item, key)] as const);
+  return signed.every(([, item], index) => item === entries[index]![1]) ? value : Object.fromEntries(signed);
+}
+
+/** Whether `type` says nothing of its value's shape: `Any`, or an `object`, a `dict` or a list with no item type. */
+function shapeless(type: Type): boolean {
+  if (type.kind === ValueKind.ANY) return true;
+  const plain = type.fields === undefined && type.members === undefined && type.element === undefined;
+  return plain && (type.kind === ValueKind.OBJECT || isListKind(type.kind));
+}
+
+/** Whether `value` fits `type`. */
+function fits(type: Type, value: unknown): boolean {
   try {
-    buildValueAs(MESSAGE, value);
+    buildValueAs(type, value);
     return true;
   } catch (error) {
     if (error instanceof TypeCheckError) return false;
     throw error;
   }
+}
+
+/** Whether `value` reads as a `Message`. */
+function isMessage(value: unknown): boolean {
+  return fits(MESSAGE, value);
 }
 
 /** The note refusing a value that signs a message at `path`. */
@@ -2893,10 +3041,10 @@ function signedNote(path: readonly (string | number)[]): string {
 }
 
 /**
- * Return `inputs` with each user message in them signed by `owner`'s label (`signedBy`), once a run
- * of `flow` would start with them: `checkInputs` with the children's environment, the memory inputs
- * left to the host (`memories.bind`). They may give no memory input, and sign no message, as an
- * answer's may not.
+ * Return `inputs` with each user message in them signed by `owner`'s label where its input's type
+ * allows an author (`signedAs`), once a run of `flow` would start with them: `checkInputs` with the
+ * children's environment, the memory inputs left to the host (`memories.bind`). They may give no
+ * memory input, and sign no message, as an answer's may not.
  *
  * @throws {ReportedToolError} `bad inputs: <why>`, with every reason the run would give.
  * @throws {DefaultsError} When a `YIAN_*` value in the children's environment is bad; and what else
@@ -2920,8 +3068,11 @@ async function checkStartInputs(
   const levels = withEnv(env, () => current().maxValueNesting);
   const signed = signedMessageAt(given, levels);
   if (signed !== null) throw bad(signedNote(signed));
-  // Checked as the run gets them, signed.
-  const own = signedBy(inputs, owner.label, levels) as Readonly<Record<string, unknown>>;
+  // Checked as the run gets them, signed; an unknown input is left as given, for the check to refuse.
+  const types = new Map(flow.input.map((param) => [param.name, param.contract?.type ?? null]));
+  const sign = ([name, value]: [string, unknown]) =>
+    [name, types.has(name) ? signedAs(types.get(name)!, value, owner.label, levels - 1) : value];
+  const own = (isRecord(inputs) ? Object.fromEntries(Object.entries(inputs).map(sign)) : inputs) as Record<string, unknown>;
   let check: InputCheck;
   try {
     check = await checkInputs(flow, own, { env, memoriesBoundLater: true });

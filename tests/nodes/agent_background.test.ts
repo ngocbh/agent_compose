@@ -304,7 +304,7 @@ test.each([
 });
 
 test("a steer's move runs in the window's own context, never inside the sender's send", async () => {
-  // The real owner's claim, over a run whose map holds `build 1`, so the stem `Build` falls back with a warning.
+  // The real owner's claim, over a run whose map holds `build 1`, so the label `Build 1` falls back with a warning.
   const owner = new BackgroundOwners({ deliver: async () => ({ seq: 1 }), timers: virtualScheduler(0), lease: () => ({ release() {} }) });
   const log = owner.forLog("/runs/r.jsonl", { runId: "r", log: "/runs/r.jsonl", delivery: null, scheduler: virtualScheduler(0), limits: { noteChars: 100, maxEventBytes: 1_000, maxNotes: 20 }, watchSeconds: 1 });
   const map = new BackgroundState();
@@ -312,7 +312,7 @@ test("a steer's move runs in the window's own context, never inside the sender's
   const labels = { people: ["the user"], reserved: {} };
   const background = { ...fakeBackground(), claimLabel: (label: string, tool: string, stem: string) => log.claimLabel(label, map, tool, stem, labels) };
   const scheduler = virtualScheduler(0);
-  const deploy = untilAborted({ wait: 5, label: "Build" }, "deploy");
+  const deploy = untilAborted({ wait: 5, label: "Build 1" }, "deploy");
   const inbox = steerInbox([], scheduler);
   const [run, sender] = [[] as string[], [] as string[]];
   void scheduler.sleep(1_000).then(() => withWarnings((message) => void sender.push(message), () => inbox.land("hi")));
