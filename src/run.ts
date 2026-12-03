@@ -1189,7 +1189,8 @@ export interface BackgroundRunOptions {
   reserved?: Readonly<Record<string, readonly string[]>> | null;
   /**
    * The labels others sign the run's inboxes with now, such as its child runs' that still run
-   * (`ChildFlowOwner.signers`): a call's label avoids them as it does another call's. Read at each claim.
+   * (`ChildFlowOwner.signers`): a call's label avoids them as it does another call's. Read at each
+   * claim; one that throws or gives anything but a list of text is warned of and gives none.
    */
   signers?: (() => readonly string[]) | null;
   /**

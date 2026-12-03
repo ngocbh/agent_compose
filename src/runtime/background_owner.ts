@@ -34,6 +34,7 @@ import {
 } from "../tools/background.ts";
 import { isThenable } from "../tools/gate.ts";
 import { YianRangeError } from "../typesys/errors.ts";
+import { isList, jsTypeName } from "../typesys/values.ts";
 import { defaultRunId } from "../typesys/seeding.ts";
 import type { BackgroundState } from "./background.ts";
 import { fileLease, freeLeases, type Lease, leasePath } from "./background_lease.ts";
@@ -232,6 +233,33 @@ interface LiveCall {
   readonly stopped: PromiseWithResolvers<CallEnd | null>;
   /** Aborted once the call is over, which clears its time limit's timer. */
   readonly timer: AbortController;
+}
+
+/**
+ * The labels a host's `signers` gives, none for no `signers`. One that throws, or gives anything but
+ * a list of text, is the host's bug: it is warned of in the caller's context and gives none, so it
+ * costs no call.
+ */
+function signerLabels(signers: (() => readonly string[]) | null): readonly string[] {
+  if (signers === null) return [];
+  const bug = (what: string) => {
+    yianWarn(`a host's background.signers ${what}, so the call's label avoids no signer's`);
+    return [];
+  };
+  let given: unknown;
+  try {
+    given = signers();
+  } catch (error) {
+    let why: string;
+    try {
+      why = error instanceof Error ? error.message : String(error);
+    } catch {
+      why = typeof error;
+    }
+    return bug(`threw (${why})`);
+  }
+  if (isList(given) && given.every((label) => typeof label === "string")) return given;
+  return bug(`must give a list of labels, got ${jsTypeName(given)}`);
 }
 
 /** Why `record` cancels background calls, or `null` when it cancels none. */
@@ -465,7 +493,7 @@ export class LogOwner {
   ): LabelClaim {
     const used = [...background.calls.values()].map((call) => call.label);
     const calls = [...used, ...this.#claims];
-    const signers = labels.signers?.() ?? [];
+    const signers = signerLabels(labels.signers ?? null);
     const taken = [...calls, ...signers];
     /** Why no call of `tool` may sign `candidate`, or `null` when it may. */
     const refusal = (candidate: string): string | null => {
