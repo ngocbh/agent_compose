@@ -167,6 +167,9 @@ test("background options are checked", async () => {
   await expect(runFlow(flow, {}, { ...options, background: { onNote: "later" } as never })).rejects.toThrow(
     "background.onNote must be a function or null",
   );
+  await expect(runFlow(flow, {}, { ...options, background: { signers: ["build 1"] } as never })).rejects.toThrow(
+    "background.signers must be a function or null",
+  );
 });
 
 test("labels: a stem, and the default people", () => {

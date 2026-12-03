@@ -67,6 +67,8 @@ import { checkInputNames } from "./nodes/binding.ts";
 import { isSystemError, processWarn, removeEmptyDir, type Scheduler, sleepUntil, warn } from "./platform.ts";
 import {
   advance,
+  type BackgroundCallInfo,
+  backgroundCalls,
   type BackgroundRunOptions,
   type BeforeToolCall,
   cancel,
@@ -999,7 +1001,8 @@ function checkedPeople(people: readonly unknown[], label: string): string[] {
 /**
  * The host's `label` for a child of `owner`, once it reads as no one else's: as `checkedLabel`
  * checks it, and not as its owner's, one of its people's, a label above the owner (`Owned.heard`),
- * or a label of `siblings`, its owner's children that still run.
+ * a label of `siblings`, its owner's children that still run, or one of `calls`, the labels of the
+ * background calls open on the inbox it will report to.
  *
  * @throws {TypeError} When `label` isn't a string.
  * @throws {RangeError} When it is refused.
@@ -1008,6 +1011,7 @@ function checkedChildLabel(
   label: unknown,
   owner: Owned,
   siblings: readonly { readonly id: string; readonly label: string }[],
+  calls: readonly string[],
 ): string {
   const checked = checkedLabel(label, "a child's label");
   const readsAs = (other: string) => labelsAlike(checked, other) !== null;
@@ -1019,7 +1023,21 @@ function checkedChildLabel(
   if (above !== undefined) throw as(`${reprText(above)}, a label above it`);
   const sibling = siblings.find((each) => readsAs(each.label));
   if (sibling !== undefined) throw as(`run ${sibling.id}'s, which still runs`);
+  const call = calls.find(readsAs);
+  if (call !== undefined) throw as(`${reprText(call)}, the label of a background call open on the inbox it reports to`);
   return checked;
+}
+
+/** The labels of the background calls open on `owner`'s inbox, read from its log: none before the log exists. */
+function openCallLabels(owner: OwnerLog): string[] {
+  let calls: readonly BackgroundCallInfo[];
+  try {
+    calls = backgroundCalls(owner.log);
+  } catch (error) {
+    if (isSystemError(error) && error.code === "ENOENT") return [];
+    throw error;
+  }
+  return calls.flatMap((call) => (call.state === "open" && call.inbox === owner.inbox ? [call.label] : []));
 }
 
 /**
@@ -1076,6 +1094,8 @@ export class ChildFlows {
   #started = 0;
   /** The start in progress: starts run one at a time, in call order. */
   #starting: Promise<unknown> = Promise.resolve();
+  /** The run the start in progress reports to and its label, once the label passed its checks; else `null`. */
+  #begun: { readonly runId: string; readonly label: string } | null = null;
   #disposed = false;
   /** Aborted by `haltAll`: a dispose waits no longer. */
   readonly #halting = new AbortController();
@@ -1130,6 +1150,7 @@ export class ChildFlows {
     return new ChildFlowOwner(this, { ...options, log }, owned, {
       start: (flow, inputs, given) => this.#start(owned, reportTo, flow, inputs, given),
       reaches: (id) => this.#reaches(runId, id),
+      signers: () => this.#signers(runId),
       held: (id, call) => this.#heldCall(id, call),
       scheduler: this.#options.scheduler,
       env: this.#options.env,
@@ -1306,7 +1327,8 @@ export class ChildFlows {
     const project = options.project ?? null;
     const label = options.label ?? null;
     const given = { name, tools, skills, project, label };
-    const turn = this.#starting.then(() => this.#begin(owner, reportTo, flow, inputs, given, signal));
+    const begin = () => this.#begin(owner, reportTo, flow, inputs, given, signal).finally(() => (this.#begun = null));
+    const turn = this.#starting.then(begin);
     this.#starting = turn.catch(() => {});
     return turn;
   }
@@ -1336,7 +1358,9 @@ export class ChildFlows {
       const siblings = [...this.#children.values()]
         .filter((child) => child.owner.runId === owner.runId && this.#driving(child))
         .map((child) => ({ id: child.id, label: child.label }));
-      checkedChildLabel(given.label, owner, siblings);
+      checkedChildLabel(given.label, owner, siblings, reportTo === null ? [] : openCallLabels(reportTo.owner));
+      // It signs that inbox from here on: a call's label claimed there now avoids it (`#signers`).
+      if (reportTo !== null) this.#begun = { runId: reportTo.owner.runId, label: given.label };
     }
     const { logDir, skillsFor, memories } = this.#options;
     try {
@@ -1757,6 +1781,17 @@ export class ChildFlows {
     return !ENDED.has(child.status.status) && !child.halt.signal.aborted;
   }
 
+  /**
+   * The labels that sign run `runId`'s inbox now: those of the children that report to it and still
+   * run, and of a start there under way (`#begun`).
+   */
+  #signers(runId: string): string[] {
+    const live = [...this.#children.values()].filter((child) => child.reportTo?.owner.runId === runId && this.#driving(child));
+    const begun = this.#begun?.runId === runId ? [this.#begun.label] : [];
+    // The start under way is a live child too once it holds its run id.
+    return [...new Set([...live.map((child) => child.label), ...begun])];
+  }
+
   /** `child`'s call `call` as its log lists it now, when a host's check holds it; else `null`. */
   #held(child: Child, call: string): PendingCall | null {
     if (!child.started) return null;
@@ -1865,7 +1900,8 @@ export class ChildFlows {
     const onNote = (note: NoteEvent) => {
       if ((note.kind !== "note" || !note.quiet) && this.#driving(child)) this.nudge(child.id);
     };
-    const background = { people, reserved: this.#options.background?.reserved ?? null, onNote };
+    const reserved = this.#options.background?.reserved ?? null;
+    const background = { people, reserved, signers: () => this.#signers(child.runId), onNote };
     const common = {
       tools: child.tools,
       skills: child.skills,
@@ -2319,6 +2355,8 @@ interface OwnerCore {
     options: ChildStartOptions,
   ): Promise<StartedChild>;
   reaches(id: string): boolean;
+  /** The labels that sign the owner's run's inbox now (`ChildFlowOwner.signers`). */
+  signers(): string[];
   /** Child `id`'s held call `call`, or `null`; what reading its log throws goes through `memories.scrub`. */
   held(id: string, call: string): HeldChildCall | null;
   readonly scheduler: Scheduler;
@@ -2527,6 +2565,15 @@ export class ChildFlowOwner {
    */
   hold(): Promise<ReportHold> {
     return this.#core.holdReports();
+  }
+
+  /**
+   * The labels that sign its run's inbox now: those of the runs that report there and still run, and
+   * of a start there whose label passed its checks. Pass it to its run as `background.signers`, so
+   * the labels of the run's background calls avoid theirs.
+   */
+  signers(): readonly string[] {
+    return this.#core.signers();
   }
 
   /**

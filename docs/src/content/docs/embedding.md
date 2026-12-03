@@ -174,7 +174,7 @@ A root named `<fill>` (or `<fill>~1`, ...) is always refused, and while a host f
 | `context` | `undefined` | Your app object; tools read it as `ctx.context`. Never recorded |
 | `completesCalls` | `false` | Set it when your host answers pending calls (see [Pending host calls](#pending-host-calls)); a tool module's tool can pend only then. `advance` takes it too. Never recorded |
 | `beforeToolCall` | none | Checks each tool call an agent's model makes before it runs (see [Gate tool calls](#gate-tool-calls)). `advance` takes it too. Never recorded, but the run records that it is gated |
-| `background` | none | `{people, reserved, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); and `onNote(note)`, called in this process as `{log, handle, kind, quiet, seq, outcome}` once a call's end note lands (`end`), a note it sent while it ran lands (`note`, with `quiet` and no `outcome`), it ended while you [held notes](#hold-background-notes) (`held`), the run refused its end note (`refused`; for both, the seq of the `background_settled` that settled it), or your `withdraw` took one of its notes (`taken`), so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
+| `background` | none | `{people, reserved, signers, onNote}`: the names a background call's label may not read as (default `["the user"]`); label stems kept for the tools named, as `{shell: ["terminal_run"]}` (see [Background calls](/agents/#background-calls)); `signers()`, read at each call's move, which gives the labels others sign the run's inboxes with now, such as its [child runs'](#child-flows) (`owner.signers()`), which a call's label avoids as it does another call's; and `onNote(note)`, called in this process as `{log, handle, kind, quiet, seq, outcome}` once a call's end note lands (`end`), a note it sent while it ran lands (`note`, with `quiet` and no `outcome`), it ended while you [held notes](#hold-background-notes) (`held`), the run refused its end note (`refused`; for both, the seq of the `background_settled` that settled it), or your `withdraw` took one of its notes (`taken`), so you can `advance` a run you don't drive. yian never moves a waiting run itself. A note that lands while this process moves the run steers it instead, and an `advance` from `onNote` then throws `RunBusyError`. A promise `onNote` returns that rejects is warned of. The last `onNote` given for the run wins, an `advance` that leaves it out keeps it, and `null` clears it. `advance` takes it too. Never recorded |
 | `onEvent`, `onStream` | none | Event callbacks (see [Events](#events)) |
 | `onConsole` | none | Takes each line the run's CODE nodes print, and what a tool module prints during a node's call, as `{ runId, node, method, text }`, instead of `console`; `advance` takes it too |
 | `live` | none | A `LiveChannel` a viewer follows |
@@ -843,8 +843,12 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   - No label may read as `yian` or `office`, a relay (the word `via`), or a child's (ending in
     `r<n>`). This holds for lookalikes too, so `Bob, ∨ia Ada` and `greet г3` are refused.
   - No person may read as the owner or another person. A label you give a child also may not read
-    as its owner's, a person's, a label above it in the tree, or a sibling's that still runs. An
-    owner of a run the driver started has that run's label.
+    as its owner's, a person's, a label above it in the tree, a sibling's that still runs, or the
+    label of a background call open on the inbox it reports to. An owner of a run the driver
+    started has that run's label.
+  - The other way round, give an owner's run `background: {signers: () => owner.signers()}`:
+    `signers()` lists the labels of the runs that report to its inbox and still run, and of a
+    start there under way, so its background calls' labels avoid theirs.
 
   Check names before a run, such as a person you add, with the checks the driver makes:
   `labelRefusal(label)` gives why yian refuses a label alone (`{code, reason}`), or `null`;
@@ -1059,9 +1063,10 @@ const next = await advance({ log, tools: { ...tools, [owner.group]: flows } });
   reads as a `Message` with an `author` or an action part, whatever type the question declares.
 - **Background calls.** A child's agents may move tool calls to the
   [background](/agents/#background-calls):
-  - Each pass gives the child's run `background: {people, reserved, onNote}`. Its `people` are
-    `the user`, the owner's label, its people and every label above it, so no call's label reads
-    as theirs. `reserved` comes from the driver's option `background: {reserved}`
+  - Each pass gives the child's run `background: {people, reserved, signers, onNote}`. Its
+    `people` are `the user`, the owner's label, its people and every label above it, and its
+    `signers` the labels of the runs that report to its inbox and still run, so no call's label
+    reads as theirs. `reserved` comes from the driver's option `background: {reserved}`
     (`ChildFlowsOptions.background`).
   - When a call's note lands, the driver runs one more pass, whose take reads it. A note held,
     refused or taken gets a pass too, which refreshes the status's count. A quiet note of a call

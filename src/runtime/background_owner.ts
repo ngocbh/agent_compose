@@ -442,15 +442,16 @@ export class LogOwner {
   /**
    * Claim a label for a call of `tool` (the name the model sees) about to move: `label` as given
    * when it ends in a number, else `<label> <k>`, `k` the first number above the run's labels of
-   * that stem (`background`'s) that no open claim of this owner holds. Only the process moving a run
-   * writes its yields, so the claim is exact. A label the run or a claim already holds, one that
-   * reads as another call's (`labelsAlike`), or one `labels` refuse for `tool` (`toolLabelRefusal`)
-   * falls back to `<tool> <k>`, or to `<stem> <k>` when `labels` refuse the name itself, `stem`
-   * being the tool's own label, which the run checked at its start; `k` is the first number above
-   * the run's labels of it that none of these refuse. So does a call whose hook `failed`, which says
-   * why it named no label. A fallback warns once, in the caller's context. The claim takes this
-   * owner's lease (`owner()`), and holds until `committed()` or `drop()`; a dropped number is free
-   * again, and a drop that leaves nothing live gives the lease back.
+   * that stem (`background`'s) that no open claim of this owner, nor `labels.signers`, holds. Only
+   * the process moving a run writes its yields, so the claim is exact. A label the run, a claim or a
+   * signer already holds, one that reads as another call's or a signer's (`labelsAlike`), or one
+   * `labels` refuse for `tool` (`toolLabelRefusal`) falls back to `<tool> <k>`, or to `<stem> <k>`
+   * when `labels` refuse the name itself, `stem` being the tool's own label, which the run checked
+   * at its start; `k` is the first number above the run's labels of it that none of these refuse.
+   * So does a call whose hook `failed`, which says why it named no label. A fallback warns once, in
+   * the caller's context. The claim takes this owner's lease (`owner()`), and holds until
+   * `committed()` or `drop()`; a dropped number is free again, and a drop that leaves nothing live
+   * gives the lease back.
    *
    * @throws RangeError when `labels` refuse `stem` too, which a run's start rules out.
    */
@@ -463,12 +464,17 @@ export class LogOwner {
     failed: string | null = null,
   ): LabelClaim {
     const used = [...background.calls.values()].map((call) => call.label);
-    const taken = [...used, ...this.#claims];
+    const calls = [...used, ...this.#claims];
+    const signers = labels.signers?.() ?? [];
+    const taken = [...calls, ...signers];
     /** Why no call of `tool` may sign `candidate`, or `null` when it may. */
     const refusal = (candidate: string): string | null => {
       if (taken.includes(candidate)) return `a background call's label \`${candidate}\` is already used`;
-      const alike = taken.find((other) => labelsAlike(candidate, other) !== null);
-      if (alike !== undefined) return `a background call's label \`${candidate}\` reads as \`${alike}\`, another call's`;
+      const readsAs = (other: string) => labelsAlike(candidate, other) !== null;
+      const call = calls.find(readsAs);
+      if (call !== undefined) return `a background call's label \`${candidate}\` reads as \`${call}\`, another call's`;
+      const signer = signers.find(readsAs);
+      if (signer !== undefined) return `a background call's label \`${candidate}\` reads as \`${signer}\`, another sender's`;
       return toolLabelRefusal(candidate, tool, labels);
     };
     /** `base` and its first number above the run's labels of that stem that `fits`. */

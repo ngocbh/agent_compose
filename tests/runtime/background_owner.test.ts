@@ -341,6 +341,24 @@ test("a fallback label is checked against the run's people and reserved stems to
   ]);
 });
 
+test("a label avoids the labels the host's signers give: the next free number, else the tool's name, with a warning", () => {
+  const log = owners().owners.forLog(LOG, SEGMENT);
+  const map = mapWith(["build 1"]);
+  const labels = { ...LABELS, signers: () => ["build 2", "Deploy 1"] };
+  const warned: string[] = [];
+  const claimed = withWarnings(
+    (message) => void warned.push(message),
+    () => [
+      log.claimLabel("build", map, "build", "build", labels).label,
+      log.claimLabel("deploy 1", map, "deploy", "deploy", labels).label,
+    ],
+  );
+  expect(claimed).toEqual(["build 3", "deploy 2"]);
+  expect(warned).toEqual([
+    "a background call's label `deploy 1` reads as `Deploy 1`, another sender's, so it is signed `deploy 2`",
+  ]);
+});
+
 test("warnOnce warns of each topic once per log, in the caller's context", () => {
   const { owners: background } = owners({ warn: () => { throw new Error("not the owner's sink"); } });
   const log = background.forLog(LOG, SEGMENT);

@@ -65,12 +65,13 @@ import { BackgroundDetached, isBackgroundCancelled } from "../src/tools/backgrou
 import type { JsonObject } from "../src/typesys/json.ts";
 import { TypedValue } from "../src/typesys/values.ts";
 import { withAppendHook } from "./helpers/append_hook.ts";
-import { slowTool } from "./helpers/background_flows.ts";
-import { callReply, NO_ENV, serving, textReply } from "./helpers/run_state_fixtures.ts";
+import { chatLoop, slowTool } from "./helpers/background_flows.ts";
+import { callReply, NO_ENV, serving, textReply, userText } from "./helpers/run_state_fixtures.ts";
 import { heldScheduler } from "./helpers/schedulers.ts";
 
 const TIMEOUT = 10_000;
 const CHAT = "chat-1";
+const OPENAI = { provider: "openai", model: "test-model" };
 
 let root: string;
 let runs: ChildFlows | null;
@@ -2818,6 +2819,68 @@ describe("labels", () => {
       await owner.stop(shell.id);
       expect((await settled(children, shell.id, waiting.seq)).status).toBe("cancelled");
       await owner.start(greet, { who: "e" }, { label: "shell 1" });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a child's label can't read as a background call's open on the inbox it reports to, and a call's avoids a child's",
+    async () => {
+      const seen: string[][] = [];
+      let owner: ChildFlowOwner | null = null;
+      const children = childRuns({ preflight: () => void seen.push([...owner!.signers()]) });
+      const log = join(root, "boss.jsonl");
+      owner = children.owner({ runId: CHAT, group: "flows", label: "yian-chat", log, inbox: "m" });
+      const build = slowTool({ wait: 0 });
+      const model = new ScriptedModel([callReply(["build", {}, "c1"]), textReply("started")], OPENAI);
+      const signers = () => owner!.signers();
+      const options = { log, env: NO_ENV, tools: { build: build.tool }, models: serving(model), background: { signers } };
+      expect((await runFlow(await flow(chatLoop()), {}, { ...options, runId: CHAT })).status).toBe("waiting");
+      // Its children's reports would steer its agent.
+      const hold = await owner.hold();
+      const asking = await owner.start(await flow(ASK), {}, { label: "build 1" });
+      await settled(children, asking.id);
+      await send(log, "m", userText("go"), { env: NO_ENV });
+      expect((await advance(options)).status).toBe("waiting");
+      // The call's label takes the next number past the child's.
+      expect(backgroundCalls(log)).toEqual([expect.objectContaining({ label: "build 2", inbox: "m", state: "open" })]);
+      const greet = await flow(GREET);
+      await expect(owner.start(greet, { who: "a" }, { label: "Build 2" })).rejects.toThrow(
+        "a child's label 'Build 2' reads as 'build 2', the label of a background call open on the inbox it reports to",
+      );
+      // Once the call has ended, its label is free.
+      build.finish("done");
+      await until(() => backgroundCalls(log).length === 0);
+      await owner.start(greet, { who: "a" }, { label: "Build 2" });
+      // A start's label is a signer from its check on, before its run starts.
+      expect(seen).toEqual([["build 1"], ["build 1", "Build 2"]]);
+      await hold.release();
+      await disposeBackground(log);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "the runs that report to a child's inbox and still run sign it, so its background calls' labels avoid theirs",
+    async () => {
+      const passes: (readonly string[])[] = [];
+      const children = childRuns({
+        advance: (options) => {
+          passes.push(options.background?.signers?.() ?? []);
+          return advance(options);
+        },
+      });
+      await chat(children).start(await flow(HUB, "hub.yaml"), {});
+      const waiting = await settled(children, "r1");
+      const hub = children.owner({ runId: `${CHAT}-r1`, group: "flows", inbox: "news" });
+      expect(hub.signers()).toEqual([]);
+      await hub.start(await flow(ASK), {}, { label: "shell 1" });
+      expect(hub.signers()).toEqual(["shell 1"]);
+      // The chat's runs report to no inbox of its run.
+      expect(chat(children).signers()).toEqual([]);
+      // The question is news for the hub, whose pass that reads it is given the shell's label.
+      expect(await settled(children, "r1", waiting.seq)).toMatchObject({ status: "succeeded", output: "hub got 1" });
+      expect(passes).toEqual([["shell 1"]]);
     },
     TIMEOUT,
   );
