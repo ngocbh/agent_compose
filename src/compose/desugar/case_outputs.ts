@@ -25,7 +25,7 @@
  * desugar (the `output:` walk — a within-phase peer).
  */
 
-import { type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
+import { escapeText, type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
 import {
   conditionRefs,
   ExpressionError,
@@ -100,7 +100,11 @@ export function expandCaseOutputs(
   /** Expand the strings of one `llm_config` layer, each named by its field and located at its value. */
   const expandLayer = (layer: unknown, label: string, fallback: SourceRange | null): unknown =>
     mapLayerStrings(layer, resolveOrigin, fallback, (text, path, range) =>
-      expander(caseIds, targets, label + path.map((part) => `.${part}`).join(""), { range, diagnostics, spellings })(
+      expander(caseIds, targets, label + path.map((part) => `.${escapeText(String(part))}`).join(""), {
+        range,
+        diagnostics,
+        spellings,
+      })(
         text,
       ),
     );

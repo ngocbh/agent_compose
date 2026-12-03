@@ -1,0 +1,18 @@
+# A flow's `output:` record names the output's fields, so an empty key names none: it is refused
+# at the key, not left to fail when the run starts.
+kind: load
+flow: |
+  id: f
+  name: f
+  nodes:
+    a: !str y
+  output: {"": 1}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: flow output names must be non-empty strings
+      # The key on line 5.
+      frames:
+      - label: flow.yaml
+        range: [5, 10, 5, 12]

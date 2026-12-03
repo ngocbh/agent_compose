@@ -9,7 +9,7 @@
  * sources of `gate`.
  */
 
-import { reprText } from "../diagnostics.ts";
+import { escapeText, reprText } from "../diagnostics.ts";
 import { ToolSpec } from "../llm/messages.ts";
 import { YianRangeError } from "../typesys/errors.ts";
 import { isRecord } from "../typesys/values.ts";
@@ -75,27 +75,29 @@ export function parseToolGrants(raw: readonly unknown[], where: string): ToolGra
     if (keys.length === 0) fail("entry {} names no group; write `{github: [search]}`", index);
     const group = keys[0]!;
     const value = (entry as Record<string, unknown>)[group];
+    // The group as the messages below show it.
+    const name = escapeText(group);
     if (keys.length > 1) {
       const count = keys.length === 2 ? "two" : String(keys.length);
       const first = Array.isArray(value) ? flowText(value) : `[${flowText(value)}]`;
-      fail(`entry with ${count} keys; write one group per entry: \`- ${group}: ${first}\``, index);
+      fail(`entry with ${count} keys; write one group per entry: \`- ${name}: ${first}\``, index);
     }
     if (group === "") fail("entry names an empty group", index);
     const shown = flowText(entry);
     if (!Array.isArray(value)) {
-      const example = typeof value === "string" && value !== "" ? value : "read";
-      fail(`entry ${shown} must list tools; write \`{${group}: [${example}]}\``, index);
+      const example = typeof value === "string" && value !== "" ? flowText(value) : "read";
+      fail(`entry ${shown} must list tools; write \`{${name}: [${example}]}\``, index);
     }
     const tools = value as unknown[];
     if (tools.length === 0) {
-      fail(`entry ${shown} lists no tools; write \`{${group}: [read]}\` or \`${group}\``, index);
+      fail(`entry ${shown} lists no tools; write \`{${name}: [read]}\` or \`${name}\``, index);
     }
     if (!tools.every((tool) => typeof tool === "string" && tool !== "")) {
-      fail(`entry ${shown} must list tool names; write \`{${group}: [read]}\``, index);
+      fail(`entry ${shown} must list tool names; write \`{${name}: [read]}\``, index);
     }
     for (const tool of tools as string[]) {
       const key = `group:${JSON.stringify([group, tool])}`;
-      if (seen.has(key)) fail(`grants ${group}.${tool} twice`, index);
+      if (seen.has(key)) fail(`grants ${name}.${escapeText(tool)} twice`, index);
       seen.add(key);
     }
     const names = Object.freeze([...(tools as string[])]);
@@ -430,11 +432,11 @@ function andText(items: readonly string[]): string {
 
 /** Return a YAML value in flow style, for a message: `x`, `[x, y]`, `{a: [x]}`. */
 function flowText(value: unknown): string {
-  if (typeof value === "string") return value === "" ? "''" : value;
+  if (typeof value === "string") return value === "" ? "''" : escapeText(value);
   if (Array.isArray(value)) return `[${value.map(flowText).join(", ")}]`;
   if (isRecord(value)) {
     return `{${Object.entries(value)
-      .map(([key, item]) => `${key}: ${flowText(item)}`)
+      .map(([key, item]) => `${flowText(key)}: ${flowText(item)}`)
       .join(", ")}}`;
   }
   return String(value);

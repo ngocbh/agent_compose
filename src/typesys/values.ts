@@ -21,7 +21,7 @@ import { types } from "node:util";
 
 import { current } from "../defaults.ts";
 import { compareCodeUnits, reprText } from "../diagnostics.ts";
-import { YianRangeError, YianTypeError } from "./errors.ts";
+import { EmptyFieldNameError, YianRangeError, YianTypeError } from "./errors.ts";
 import { freezeParsed, type JsonObject, logJson, parseJson } from "./json.ts";
 import type { Recall, RecordedMemoryTool } from "./memory.ts";
 import { parseDate, parseDatetime } from "./temporal.ts";
@@ -1594,7 +1594,8 @@ function validateTypeShape(typ: unknown, active: Set<Type>, validated: Set<Type>
       }
       for (const [name, fieldType] of fields) {
         if (!isNonEmptyString(name)) {
-          throw new YianTypeError("type field names must be non-empty strings");
+          const Refusal = name === "" ? EmptyFieldNameError : YianTypeError;
+          throw new Refusal("type field names must be non-empty strings");
         }
         validateTypeMetadataString(name);
         validateTypeShape(fieldType, active, validated);

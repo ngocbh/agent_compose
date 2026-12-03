@@ -12,7 +12,7 @@
  * opaque `ContractOrigins` without leaking YAML concepts below Compose.
  */
 
-import { type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
+import { escapeText, type OriginRef, reprText, type SourceRange } from "../../diagnostics.ts";
 import { current } from "../../defaults.ts";
 import {
   comparePaths,
@@ -439,14 +439,16 @@ function untaggedDeclarationError(
   const { declarationLabel, requireDefault } = options;
   const noun = declarationLabel === "input" ? "flow input" : declarationLabel;
   const head = `${noun} ${reprText(name)}`;
+  // The name as the examples below write it.
+  const shown = escapeText(name);
   if (isRecord(value)) {
-    const record = name
+    const record = shown
       .split("_")
       .map((part) => part.slice(0, 1).toUpperCase() + part.slice(1))
       .join("");
     return (
       `${head}: name the record in \`typedefs:\` and tag the ${declarationLabel} ` +
-      `with it, e.g. \`${name}: !${record || "Record"}\``
+      `with it, e.g. \`${shown}: !${record || "Record"}\``
     );
   }
   if (typeof value === "string") {
@@ -474,11 +476,11 @@ function untaggedDeclarationError(
   }
   const [tag, example] = exampleDefault(value);
   if (requireDefault) {
-    return `${head}: a ${declarationLabel} is a tag with a default, e.g. \`${name}: !${tag} ${example}\``;
+    return `${head}: a ${declarationLabel} is a tag with a default, e.g. \`${shown}: !${tag} ${example}\``;
   }
   return (
     `${head}: an ${declarationLabel} is a tag with an optional default, ` +
-    `e.g. \`${name}: !${tag}\` or \`${name}: !${tag} ${example}\``
+    `e.g. \`${shown}: !${tag}\` or \`${shown}: !${tag} ${example}\``
   );
 }
 
@@ -602,8 +604,8 @@ export function readSourceParameters(
         if (declarationCursor.included && declarationCursor.tag === null) {
           const noun = declarationLabel === "input" ? "flow input" : declarationLabel;
           const tagged = requireDefault
-            ? `a tag and a default, e.g. \`${name}: !str <text>\``
-            : `a tag, e.g. \`${name}: !str\``;
+            ? `a tag and a default, e.g. \`${escapeText(name)}: !str <text>\``
+            : `a tag, e.g. \`${escapeText(name)}: !str\``;
           throw diagnostics.error(
             `${noun} ${reprText(name)}: \`!include\` gives text, not a type; declare it with ${tagged}`,
             { range: declarationCursor.range },

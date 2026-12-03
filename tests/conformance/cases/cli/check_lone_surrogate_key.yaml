@@ -1,0 +1,23 @@
+# A flow input key holding a lone surrogate (YAML's "\ud83d" escape writes one) is a clean load
+# error: the message escapes it, so the JSON document is well-formed.
+kind: cli
+flow: |
+  id: f
+  name: f
+  input:
+    "\ud83d": !str
+  nodes:
+    a: !str y
+  output: ${a.output}
+args: [check, --json, flow.yaml]
+expect:
+  exit: 1
+  json:
+    format: yian.cli.v1
+    flows:
+      - path: flow.yaml
+        ok: false
+        diagnostics:
+          - code: compose.load
+            message: 'flow input ''\ud83d'' must be an identifier (ASCII letters, digits, and _, not starting with a digit) so ${input.\ud83d} can read it; try ''_'''
+            frames: [{label: flow.yaml, range: [4, 3, 4, 11]}]

@@ -1,0 +1,26 @@
+# An output name holding a lone surrogate ("\ud83d", a YAML escape) names no field a run log can
+# write, so it is refused at its key, here in a def whose caller reads the output.
+kind: load
+flow: |
+  id: f
+  name: f
+  defs:
+    d:
+      nodes:
+        a: !str y
+      output: {"\ud83d": "${a.output}"}
+  nodes:
+    c: {kind: call, call: d}
+  output: ${c.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "defs entry 'd': flow output '\\ud83d': text holding a lone surrogate is not a yian value"
+      frames:
+      - label: flow.yaml
+        range: [5, 5, 8, 1]
+        note: definition 'd'
+      # The key, on line 7.
+      - label: flow.yaml
+        range: [7, 14, 7, 22]

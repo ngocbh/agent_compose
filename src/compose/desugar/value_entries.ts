@@ -23,21 +23,18 @@
  */
 
 import { reprText } from "../../diagnostics.ts";
-import { type OutputContract, type ValueContract, type ValuePath, ValueTemplate } from "../../nodes/contracts.ts";
+import { type OutputContract, type ValueContract, ValueTemplate } from "../../nodes/contracts.ts";
 import { YianRangeError } from "../../typesys/errors.ts";
 import type { TypeRegistry } from "../../typesys/types.ts";
-import { isList, isRecord, type Type, ValueKind } from "../../typesys/values.ts";
+import { isRecord, type Type, ValueKind } from "../../typesys/values.ts";
 import type { LoadDiagnostics } from "../helpers/errors.ts";
 import { literalContract } from "../../compile/output_contracts.ts";
 import { pathLabel, readTaggedValue, suggestTag } from "../helpers/tags.ts";
+import { emptyRecordKeyError } from "../helpers/value_nesting.ts";
 import { type BuildContext, type NodeDescriptor, siteKey } from "../nodes/base.ts";
 import { CodeDescriptor, type CodeDescriptorFields } from "../nodes/code.ts";
 import type { SourceCatalogBuilder } from "../source/catalog.ts";
 import type { SourceCursor } from "../source/index.ts";
-
-/** Why a written-out `!object` can't hold a mapping with an empty key. */
-const EMPTY_RECORD_KEY =
-  "a record key can't be empty; a written-out `!object` keeps its keys as record fields";
 
 /**
  * Report whether a value entry keeps the record its written-out mapping spells.
@@ -161,7 +158,10 @@ export function readValueEntry(
       range: cursor.range ?? cursor.keyRange,
     });
   }
-  if (infersRecord(contract.type, cursor.value)) rejectEmptyRecordKeys(nodeId, cursor, { diagnostics });
+  if (infersRecord(contract.type, cursor.value)) {
+    const empty = emptyRecordKeyError(cursor, (path) => reprText(pathLabel(nodeId, path)), diagnostics);
+    if (empty !== null) throw empty;
+  }
   const valueRange = cursor.range;
   const fieldRanges =
     valueRange !== null
@@ -192,36 +192,3 @@ export function isValueEntry(descriptor: NodeDescriptor): descriptor is ValueEnt
   return descriptor instanceof ValueEntryDescriptor;
 }
 
-/**
- * Reject an empty key in a kept record.
- *
- * @param nodeId The entry id.
- * @param cursor The kept record, or a part of it outside any nested tag, which does not contain
- *   itself.
- * @param options.diagnostics Factory for located load errors.
- * @param options.path Where `cursor` sits in the entry's value; defaults to the value itself.
- * @throws LoadError at the mapping, named `'<id>'` or `'<id>.<path>'`.
- */
-function rejectEmptyRecordKeys(
-  nodeId: string,
-  cursor: SourceCursor,
-  options: { diagnostics: LoadDiagnostics; path?: ValuePath },
-): void {
-  const { diagnostics, path = [] } = options;
-  const value = cursor.value;
-  let keys: (string | number)[];
-  if (isRecord(value)) {
-    if (Object.hasOwn(value, "")) {
-      throw diagnostics.error(`${reprText(pathLabel(nodeId, path))}: ${EMPTY_RECORD_KEY}`, { range: cursor.range });
-    }
-    keys = Object.keys(value);
-  } else if (isList(value)) {
-    keys = value.map((_item, index) => index);
-  } else {
-    return;
-  }
-  for (const key of keys) {
-    const child = cursor.child(key);
-    if (child.tag === null) rejectEmptyRecordKeys(nodeId, child, { diagnostics, path: [...path, key] });
-  }
-}

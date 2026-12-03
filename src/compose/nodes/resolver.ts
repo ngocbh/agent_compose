@@ -30,7 +30,7 @@ import {
   ValueContract,
 } from "../../nodes/contracts.ts";
 import { EndNode } from "../../nodes/end/node.ts";
-import { YianTypeError } from "../../typesys/errors.ts";
+import { EmptyFieldNameError, YianTypeError } from "../../typesys/errors.ts";
 import { BUILTIN_TYPE_NAMES } from "../../typesys/types.ts";
 import { jsTypeName, type Type } from "../../typesys/values.ts";
 import { LoadDiagnostics, LoadError } from "../helpers/errors.ts";
@@ -132,6 +132,47 @@ export function childSignature(loaded: ResolvedChild): ChildSignature {
     output,
     outputNames: Object.freeze(declaredOutputs.map(([name]) => name)),
   });
+}
+
+/** Each assembled flow's finder for an empty key in its `output:`, by its compiled flow. */
+const emptyOutputKeys = new WeakMap<CompiledFlow, () => LoadError | null>();
+
+/**
+ * Record how to find an empty key in the `output:` of the flow `compiled` was assembled from, for
+ * when reading its signature names a field `""`.
+ */
+export function noteEmptyOutputKey(compiled: CompiledFlow, find: () => LoadError | null): void {
+  emptyOutputKeys.set(compiled, find);
+}
+
+/**
+ * Return `error` as the located error for the empty key in `compiled`'s `output:` that caused it,
+ * when it is an `EmptyFieldNameError` and that key is found; else `error` itself.
+ */
+export function emptyOutputKeyCause(error: unknown, compiled: CompiledFlow): unknown {
+  if (!(error instanceof EmptyFieldNameError)) return error;
+  return emptyOutputKeys.get(compiled)?.() ?? error;
+}
+
+/**
+ * Return `childSignature(child)`, or throw the located error for an empty key in the child's
+ * `output:` when one makes its contract name a field `""`.
+ */
+export function readChildSignature(child: ResolvedChild): ChildSignature {
+  try {
+    return childSignature(child);
+  } catch (error) {
+    throw emptyOutputKeyCause(error, child.compiled);
+  }
+}
+
+/**
+ * Build a root flow's signature at load when its `output:` holds an empty key, so an output
+ * contract that would name a field `""` fails at that key rather than when its run starts.
+ */
+export function checkRootOutputNames(flow: ResolvedChild): void {
+  if (emptyOutputKeys.get(flow.compiled)?.() == null) return;
+  readChildSignature(flow);
 }
 
 /**

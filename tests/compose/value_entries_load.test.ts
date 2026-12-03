@@ -481,7 +481,7 @@ describe("the build-cache reader", () => {
   });
 });
 
-const EMPTY_KEY = "a record key can't be empty; a written-out `!object` keeps its keys as record fields";
+const EMPTY_KEY = "a record key can't be empty; a written-out record keeps its keys as record fields";
 
 test.each([
   ['  r: !object {"": 1, a: 2}\n', "r", "  r: !object"],

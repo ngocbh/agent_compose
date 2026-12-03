@@ -1,6 +1,6 @@
 /**
  * Reject a written-out value that nests deeper than a yian value may, or holds a lone
- * surrogate, as a load error.
+ * surrogate, as a load error; and find an empty key in a record written out.
  *
  * A value written in a flow file is checked at load with the counting the run-time check
  * applies to it (`rejectDeepNesting`), so it fails before any recursive load walker reads it,
@@ -12,16 +12,21 @@
  */
 
 import { reprText, type SourceRange } from "../../diagnostics.ts";
+import type { ValuePath } from "../../nodes/contracts.ts";
 import type { SourceCursor } from "../source/index.ts";
+import { type TypeRegistry, typeFor } from "../../typesys/types.ts";
 import {
+  isList,
+  isRecord,
   recursiveEntryPath,
   rejectDeepNesting,
   rejectLoneSurrogates,
   renderValuePath,
   TypeCheckError,
+  ValueKind,
   type ValueRecord,
 } from "../../typesys/values.ts";
-import type { LoadDiagnostics } from "./errors.ts";
+import type { LoadDiagnostics, LoadError } from "./errors.ts";
 
 /**
  * Reject `value` if it nests deeper than `current().maxValueNesting` levels, or if text or a
@@ -80,5 +85,65 @@ export function checkEnvValues(
         { range },
       );
     }
+  }
+}
+
+/** Why a record written out in a flow can't hold an empty key. */
+const EMPTY_RECORD_KEY = "a record key can't be empty; a written-out record keeps its keys as record fields";
+
+/**
+ * Return the error for the first empty key in the record written at `cursor`, or in a record nested
+ * in it outside any nested tag, which types its own value; `null` when there is none, or when the
+ * value holds itself through a recursive alias, which the pass that names its site reports.
+ *
+ * @param cursor The written value; its own tag is the caller's to judge.
+ * @param label Names the record holding the empty key, given its path in the value.
+ * @param diagnostics Factory for located load errors.
+ * @returns A LoadError at that record: `<label>: a record key can't be empty; ...`.
+ */
+export function emptyRecordKeyError(
+  cursor: SourceCursor,
+  label: (path: ValuePath) => string,
+  diagnostics: LoadDiagnostics,
+): LoadError | null {
+  const value = cursor.value;
+  if (recursiveEntryPath(value) !== null) return null;
+  const found = emptyKeyIn(value, cursor, []);
+  if (found === null) return null;
+  const [record, path] = found;
+  return diagnostics.error(`${label(path)}: ${EMPTY_RECORD_KEY}`, { range: record.range });
+}
+
+/** Return the record in `value`, written at `cursor` and at `path`, that holds an empty key, and its path. */
+function emptyKeyIn(value: unknown, cursor: SourceCursor, path: ValuePath): [SourceCursor, ValuePath] | null {
+  let entries: [string | number, unknown][];
+  if (isRecord(value)) {
+    if (Object.hasOwn(value, "")) return [cursor, path];
+    entries = Object.entries(value);
+  } else if (isList(value)) {
+    entries = value.map((item, index) => [index, item]);
+  } else {
+    return null;
+  }
+  for (const [key, item] of entries) {
+    const child = cursor.child(key);
+    if (child.tag !== null) continue;
+    const found = emptyKeyIn(item, child, [...path, key]);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * Whether `tag` names a bare, non-optional `object`, whose written-out record keeps its keys as
+ * record fields; a tag that names no type is the tag reader's to report.
+ */
+export function namesBareObject(tag: string, registry: TypeRegistry): boolean {
+  try {
+    const typ = typeFor(tag, registry);
+    return typ.kind === ValueKind.OBJECT && typ.fields === undefined && !typ.nullable;
+  } catch (error) {
+    if (error instanceof TypeCheckError) return false;
+    throw error;
   }
 }
