@@ -35,7 +35,7 @@ const LIST_TYPE =
   "a type can't be a YAML list: write a record as one mapping of its fields, as in {a: int, b: str}, " +
   "and a list type as list(T)";
 
-const LIMIT_TEXT = "the limit for a type (each record and list is a level)";
+const LIMIT_TEXT = "the limit for a type (each record, dict and list is a level)";
 
 // Start each test from the built-in values, whatever `YIAN_*` variables the shell sets.
 beforeEach(() => install(BUILTIN));

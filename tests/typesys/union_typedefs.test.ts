@@ -230,7 +230,7 @@ function typeForError(text: string, reg: TypeRegistry = trades()): string {
 /** The overlap error for `label`, members `a` and `b`, with the `file` note if `files`. */
 function overlap(label: string, a: string, b: string, files = false): string {
   const why = files
-    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, `Any` and a " +
+    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, a dict, `Any` and a " +
       "record of that shape)"
     : "";
   return (
@@ -318,8 +318,9 @@ describe("resolution errors", () => {
   });
 
   test("overlapping records with a file field explain the file overlap", () => {
-    const reg = readTypedefs({ F: { f: "file" }, G: { f: "object" } });
+    const reg = readTypedefs({ F: { f: "file" }, G: { f: "object" }, D: { f: "dict(str, Optional(str))" } });
     expect(typeForError("Union(F, G)", reg)).toBe(overlap("Union(F, G)", "F", "G", true));
+    expect(typeForError("Union(F, D)", reg)).toBe(overlap("Union(F, D)", "F", "D", true));
   });
 });
 

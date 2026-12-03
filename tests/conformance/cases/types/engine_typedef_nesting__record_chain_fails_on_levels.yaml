@@ -21,7 +21,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: 'bad typedefs: typedef ''T5'' field ''a'': type nests deeper than 5 levels, the limit for a type (each record and list is a level); its type ''T4'' adds 5'
+      message: 'bad typedefs: typedef ''T5'' field ''a'': type nests deeper than 5 levels, the limit for a type (each record, dict and list is a level); its type ''T4'' adds 5'
       frames:
       - label: flow.yaml
         range: [9, 11, 9, 13]

@@ -59,6 +59,7 @@ import {
   buildValueAs,
   canonicalTypeLabel,
   isList,
+  isListKind,
   isRecord,
   type Type,
   TypeCheckError,
@@ -523,7 +524,7 @@ function missingInTree(
     }
     return null;
   }
-  if (isList(node) && declared.element !== undefined) {
+  if (isList(node) && isListKind(declared.kind) && declared.element !== undefined) {
     for (const [index, item] of node.entries()) {
       const found = missingInTree(item, declared.element, [...path, index], stringContract);
       if (found !== null) return found;

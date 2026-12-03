@@ -31,6 +31,7 @@ import { messagesKey, NEW_MESSAGES } from "../../typesys/pool.ts";
 import { typeName } from "../../typesys/types.ts";
 import {
   canonicalTypeLabel,
+  isDictType,
   isListKind,
   isRecord,
   listKindForElement,
@@ -180,7 +181,8 @@ function inferProvenType(value: unknown, options: Parameters<typeof inferInlineB
  * A refined record is closed: each declared field must either be required or nullable, and every
  * child type is checked recursively. A union requires each member to be proven. An unrefined
  * object remains valid as a whole value. Every list storage kind, including `list(Optional(Any))`
- * with no element, requires a recursively proven structural element.
+ * with no element, requires a recursively proven structural element, and a dict a proven value
+ * type.
  *
  * @param typ The type to prove without copying or mutating it.
  * @param options.bindingLabel The author-facing node/input path included in inference errors.
@@ -221,6 +223,8 @@ export function requireProvenType(
     if (typ.element === undefined) {
       throw fail(`list type ${reprText(canonicalTypeLabel(typ))} has no proven element type`);
     }
+    prove(typ.element);
+  } else if (isDictType(typ)) {
     prove(typ.element);
   }
 

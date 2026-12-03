@@ -73,7 +73,7 @@ describe("Any type shape", () => {
     [
       "element",
       { element: Type.scalar(ValueKind.STRING) },
-      /only list types may declare an element type/,
+      /only list and dict types may declare an element type/,
     ],
   ] as const)("rejects %s", (_name, refinement, message) => {
     const typ = new Type({ kind: ValueKind.ANY, ...refinement });
@@ -177,7 +177,7 @@ function typedefsError(raw: Readonly<Record<string, unknown>>): string {
 /** The overlap error for `label`, members `a` and `b`, with the `file` note if `files`. */
 function overlap(label: string, a: string, b: string, files = false): string {
   const why = files
-    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, `Any` and a " +
+    ? " (a `file` slot reads `{uri, mime, name}`, so `file` overlaps `object`, a dict, `Any` and a " +
       "record of that shape)"
     : "";
   return (

@@ -23,6 +23,7 @@ import {
   suggestedLiteral,
   suggestTag,
   TaggedSlot,
+  tagText,
   yamlQuoted,
 } from "../../src/compose/helpers/tags.ts";
 import { SourceCatalogBuilder } from "../../src/compose/source/catalog.ts";
@@ -105,13 +106,26 @@ describe("readTagType", () => {
     expect(message).toContain("separate a type's arguments with `;`, with no space, as in `!Union(Buy;Sell)`");
   });
 
+  test.each(["dict", "Dict"])("a bare %p tag names a dict's key type", (tag) => {
+    expect(rejected(tag).message).toContain(`'${tag}' takes two types: write ${tag}(str, V)`);
+  });
+
+  test("a dict key's hint in a tag is spelled as a tag holds it", () => {
+    expect(rejected("dict(int;float)").message).toBe(
+      "'x': `!dict(int;float)` is not a type (a dict's keys are text: write 'dict(str;float)', not 'dict(int;float)')",
+    );
+    expect(rejected("list(dict(Literal(a;b);Buy))").message).toContain(
+      "write 'dict(str;Buy)', not 'dict(Literal(a;b);Buy)'",
+    );
+  });
+
   test("an unknown inner name gets no misleading head hint", () => {
     expect(rejected("list(Strr)").message).not.toContain("Did you mean");
   });
 
   test.each([
-    ["dict[str, int]", "`!object`"],
-    ["list[dict[str, int]]", "`!list(object)`"],
+    ["dict[str, int]", "`!dict(str;int)`"],
+    ["list[dict[str, int]]", "`!list(dict(str;int))`"],
   ])("a bracket dict %p suggests %p", (tag, spelled) => {
     expect(rejected(tag).message).toContain(`write ${spelled}`);
   });
@@ -166,6 +180,16 @@ describe("suggestTag", () => {
     expect(suggestTag("b", t("list(Buy)", registry), null, { registry })).toBe(
       "`b: !list(Buy)`",
     );
+  });
+
+  test("spells a dict with its value type", () => {
+    expect(tagText(t("dict(str, Buy)"), { registry: REG })).toBe("dict(str;Buy)");
+    expect(suggestTag("d", t("dict(str, int)"), "${x}")).toBe("`d: !dict(str;int) ${x}`");
+    expect(suggestTag("d", t("Optional(dict(str, list(Buy)))"), null, { registry: REG })).toBe(
+      "`d: !Optional(dict(str;list(Buy)))`",
+    );
+    // With no typedef to name its values, the dict can't be a tag.
+    expect(suggestTag("d", t("dict(str, Buy)"), null)).toContain("typedefs:");
   });
 
   test("needs a type or its text", () => {
@@ -256,6 +280,9 @@ describe("message pieces", () => {
     expect(namedTypeLabel(t("Buy"), REG)).toBe("Buy");
     expect(namedTypeLabel(t("Optional(Decision)"), REG)).toBe("Optional(Decision)");
     expect(namedTypeLabel(t("list(Buy)"), REG)).toBe("list(Buy)");
+    expect(namedTypeLabel(t("dict(str, Buy)"), REG)).toBe("dict(str,Buy)");
+    expect(namedTypeLabel(t("Optional(list(dict(str, Decision)))"), REG)).toBe("Optional(list(dict(str,Decision)))");
+    expect(namedTypeLabel(t("dict(str, int)"), REG)).toBe("dict(str,int)");
     expect(namedTypeLabel(t("Optional(int(1..12))"), REG)).toBe("Optional(int(1..12))");
     expect(namedTypeLabel(t("Buy"), EMPTY)).toBe('{"action":Literal(buy),"conviction":float}');
   });

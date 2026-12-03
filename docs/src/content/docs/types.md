@@ -58,7 +58,7 @@ unknown name is a load error that suggests a close match.
 | `Optional(X)` | An `X`, or null |
 | `Literal(a, b, c)` | One of these texts, written as names or quoted strings, not numbers |
 | `Union(A, B)` | A value of one of these records (see [Unions](#unions)) |
-| `dict(K, V)` | The same as `object`; `K` and `V` must name known types |
+| `dict(str, V)` | A JSON object whose keys are text and whose values are `V`s (any type but an inbox or a memory); `str` is the only key type |
 | `Inbox(X)` | A handle on an inbox of `X` events (see [Inboxes and waiting](/inboxes/)) |
 | `FileMemory` | A memory, written only as a flow input's tag (see [Memory](/memory/)) |
 | `VectorDBMemory(T)` | A memory of items whose fields are the record `T`, or text only when written `VectorDBMemory`; a flow input's tag only (see [Memory](/memory/#vectordbmemory)) |

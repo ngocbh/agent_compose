@@ -20,7 +20,7 @@ expect:
   load:
     diagnostics:
     - code: compose.load
-      message: 'bad type expression ''list(T4)'': type nests deeper than 5 levels once its typedef names are expanded, the limit for a type (each record and list is a level)'
+      message: 'bad type expression ''list(T4)'': type nests deeper than 5 levels once its typedef names are expanded, the limit for a type (each record, dict and list is a level)'
       frames:
       - label: flow.yaml
         range: [11, 9, 11, 18]

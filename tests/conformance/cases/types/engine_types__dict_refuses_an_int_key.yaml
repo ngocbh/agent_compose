@@ -1,0 +1,19 @@
+# A dict's keys are text: any key type but `str` is refused at load, naming the fix.
+kind: load
+flow: |
+  id: t
+  name: t
+  input:
+    scores: !dict(int;float)
+  output: !int
+  kind: code
+  code: |
+    return 1
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "'scores': `!dict(int;float)` is not a type (a dict's keys are text: write 'dict(str;float)', not 'dict(int;float)')"
+      frames:
+      - label: flow.yaml
+        range: [4, 11, 4, 27]

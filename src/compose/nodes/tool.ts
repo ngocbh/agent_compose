@@ -45,6 +45,7 @@ import {
   isInboxType,
   isMemoryType,
   isList,
+  isListKind,
   isRecord,
   joinedType,
   listKindForElement,
@@ -1145,8 +1146,8 @@ function fieldSchema(name: string, typ: Type, required: boolean): Readonly<Recor
   if (typ.tags !== undefined && typ.tags.size > 0) {
     // A Literal enum: the allowed values.
     entry["enum"] = [...typ.tags].sort(compareCodeUnits);
-  } else if (typ.element?.tags !== undefined && typ.element.tags.size > 0) {
-    // A list of a Literal enum: the element's values.
+  } else if (isListKind(typ.kind) && typ.element?.tags !== undefined && typ.element.tags.size > 0) {
+    // A list of a Literal enum: the element's values. A dict of one gets none, as `object` doesn't.
     entry["enum"] = [...typ.element.tags].sort(compareCodeUnits);
   }
   const fields = recordFieldSchemas(typ);

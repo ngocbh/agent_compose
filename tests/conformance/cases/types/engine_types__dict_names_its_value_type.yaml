@@ -1,0 +1,25 @@
+# A dict keeps its value type, and its label names it: the input loads, and the binding that
+# can't fit names the dict.
+kind: load
+flow: |
+  id: t
+  name: t
+  input:
+    d: !dict(str;list(int))
+  nodes:
+    use:
+      kind: code
+      input:
+        n: !int ${input.d}
+      code: |
+        return inputs["n"]
+      output: !int
+  output: ${use.output}
+expect:
+  load:
+    diagnostics:
+    - code: compose.load
+      message: "node 'use' input 'n': declared int, but the value is dict(str,list(int))"
+      frames:
+      - label: flow.yaml
+        range: [9, 10, 9, 25]

@@ -66,7 +66,7 @@ test("a bracket typedef shows the parenthesized spelling", async () => {
 test.each([
   ["Optional[str]", "Optional(str)"],
   ["int[1, 12]", "int(1..12)"],
-  ["dict[str, int]", "object"],
+  ["dict[str, int]", "dict(str;int)"],
 ])("a bracket node output %p shows the tag in the parenthesized spelling", async (declared, spelled) => {
   const text =
     NODE_HEADER +
@@ -184,7 +184,7 @@ describe("untagged declarations", () => {
     ["xs: list", "flow input 'xs': 'list' takes a type: write list(X)"],
     ["xs: List", "flow input 'xs': 'List' takes a type: write List(X)"],
     ["xs: list = []", "flow input 'xs': 'list' takes a type: write list(X)"],
-    ["m: dict", "flow input 'm': 'dict' takes two types: write dict(K, V)"],
+    ["m: dict", "flow input 'm': 'dict' takes two types: write dict(str, V)"],
     [
       "cfg: {a: int}",
       "flow input 'cfg': name the record in `typedefs:` and tag the input with it, " +

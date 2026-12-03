@@ -130,9 +130,11 @@ import { YianRangeError, YianTypeError } from "./typesys/errors.ts";
 import { builtinType } from "./typesys/types.ts";
 import {
   buildValueAs,
+  isDictType,
   isInboxType,
   isListKind,
   isMemoryType,
+  isPlainObject,
   isRecord,
   renderValuePath,
   type Type,
@@ -3012,11 +3014,10 @@ function eachSigned(value: unknown[] | ValueRecord, sign: (item: unknown, at: nu
   return signed.every(([, item], index) => item === entries[index]![1]) ? value : Object.fromEntries(signed);
 }
 
-/** Whether `type` says nothing of its value's shape: `Any`, or an `object`, a `dict` or a list with no item type. */
+/** Whether `type` says nothing of its value's shape: `Any`, `object`, a `dict`, or a list with no item type. */
 function shapeless(type: Type): boolean {
-  if (type.kind === ValueKind.ANY) return true;
-  const plain = type.fields === undefined && type.members === undefined && type.element === undefined;
-  return plain && (type.kind === ValueKind.OBJECT || isListKind(type.kind));
+  if (type.kind === ValueKind.ANY || isPlainObject(type) || isDictType(type)) return true;
+  return isListKind(type.kind) && type.element === undefined;
 }
 
 /** Whether `value` fits `type`. */

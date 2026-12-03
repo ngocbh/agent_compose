@@ -98,6 +98,14 @@ test("tagged template missing a required field names it", async () => {
   );
 });
 
+test("a list template into a dict slot is disjoint, with no hint from its items", async () => {
+  const error = await loadErrorOf(codeFlow("!dict(str;Rec) [{a: '${p.output}'}]"));
+
+  expect(error.diagnostic.message).toBe(
+    "node 'c' input 'x': declared dict(str,Rec), but the value is " + '[{"a":str}]',
+  );
+});
+
 test("tagged template with a str reference into a float fails", async () => {
   const error = await loadErrorOf(codeFlow("!Buy {conviction: '${p.output}'}"));
 

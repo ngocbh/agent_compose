@@ -188,7 +188,8 @@ text, which prompts may call too: `upper`, `lower`, `join(value, sep="\n")`,
 | `str`, `int`, `float`, `bool` | `int` is any size; an int fits a `float` |
 | `date`, `datetime` | Text such as `2026-10-14`, `2026-10-14T10:30:00Z` |
 | `int(1..12)`, `int(0..)`, `float(0.0..1.0)` | Inclusive ranges; one end may be open |
-| `object`, `dict(K, V)` | Any JSON object; `K` and `V` must name known types |
+| `object` | Any JSON object |
+| `dict(str, V)` | A JSON object whose keys are text and whose values are `V`s (any type but an inbox or a memory); `str` is the only key type |
 | `Any` | Any JSON value but null; fills only an `Any` slot unless tagged or narrowed |
 | `None`, `Optional(X)` | Null; `X` or null |
 | `list(X)` | Holds null only if `X` does: `list(Optional(int))` |

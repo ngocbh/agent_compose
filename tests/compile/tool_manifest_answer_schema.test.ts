@@ -3,7 +3,9 @@ import { expect, test } from "bun:test";
 
 import { flowFingerprint, flowManifest } from "../../src/compile/manifest.ts";
 import { loadFlow } from "../../src/compose/loader.ts";
+import { answerSchema } from "../../src/compose/nodes/tool.ts";
 import type { JsonObject } from "../../src/typesys/json.ts";
+import { readTypedefs, typeFor } from "../../src/typesys/types.ts";
 import { outputTag } from "../helpers/output_tags.ts";
 
 /** Return an ask flow whose node `q` declares `output` and waits `timeout`. */
@@ -61,4 +63,27 @@ test("Optional(T) and T give one answer schema", async () => {
   const optional = await nodeManifest(askFlow("Optional(str)"), "q");
   const plain = await nodeManifest(askFlow("str"), "q");
   expect(optional["answer_schema"]).toEqual(plain["answer_schema"]);
+});
+
+test("a dict field's entry is an object with no enum, whatever its value type", async () => {
+  const picksFlow = (picks: string) => `id: f
+name: f
+typedefs:
+  Ans:
+    picks: ${picks}
+nodes:
+  q:
+    kind: call
+    call: ask
+    input:
+      prompt: Pick.
+      timeout: 1h
+    output: !Ans
+output: \${q.output}
+`;
+  const ans = typeFor("Ans", readTypedefs({ Ans: { picks: "dict(str, Literal(yes, no))" } }));
+  expect(answerSchema(ans)).toEqual([{ name: "picks", type: "object", required: true }]);
+  expect((await nodeManifest(picksFlow("dict(str, Literal(yes, no))"), "q"))["answer_schema"]).toEqual(
+    (await nodeManifest(picksFlow("object"), "q"))["answer_schema"],
+  );
 });
