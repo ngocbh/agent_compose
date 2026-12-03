@@ -301,16 +301,16 @@ test("labels are claimed at the yield: concurrent moves get distinct numbers, an
   expect(log.claimLabel("shell 7", map, "shell", "shell", LABELS).label).toBe("shell 7");
 });
 
-test("a label that reads as another call's falls back to the tool's name, numbered past it, with a warning", () => {
+test("a numbered label that reads as another call's falls back to the tool's name, numbered past it, with a warning", () => {
   const log = owners().owners.forLog(LOG, SEGMENT);
   const map = mapWith(["build 1"]);
   const warned: string[] = [];
   const labels = withWarnings(
     (message) => void warned.push(message),
     () => [
-      log.claimLabel("Build", map, "deploy", "Build", LABELS).label,
-      log.claimLabel("buiӏd", map, "build", "buiӏd", LABELS).label,
-      log.claimLabel("ｂｕｉｌｄ", map, "build", "ｂｕｉｌｄ", LABELS).label,
+      log.claimLabel("Build 1", map, "deploy", "Build", LABELS).label,
+      log.claimLabel("buiӏd 1", map, "build", "buiӏd", LABELS).label,
+      log.claimLabel("ｂｕｉｌｄ 1", map, "build", "ｂｕｉｌｄ", LABELS).label,
     ],
   );
   expect(labels).toEqual(["deploy 1", "build 2", "build 3"]);
@@ -329,7 +329,7 @@ test("a fallback label is checked against the run's people and reserved stems to
     (message) => void warned.push(message),
     () => [
       // `deploy 1` reads as a person, so the fallback numbers past it.
-      log.claimLabel("Build", map, "deploy", "Build", { people: ["Deploy 1"], reserved: {} }).label,
+      log.claimLabel("Build 1", map, "deploy", "Build", { people: ["Deploy 1"], reserved: {} }).label,
       // The tool's own name takes a stem kept for another tool, so its declared label signs the fallback.
       log.claimLabel("build 1", map, "shell", "sh", { people: [], reserved: { shell: ["terminal_run"] } }).label,
     ],
@@ -357,6 +357,21 @@ test("a label avoids the labels the host's signers give: the next free number, e
   expect(warned).toEqual([
     "a background call's label `deploy 1` reads as `Deploy 1`, another sender's, so it is signed `deploy 2`",
   ]);
+});
+
+test("a stem's numbering skips a label that reads as another call's or a signer's, so the stem stays", () => {
+  const log = owners().owners.forLog(LOG, SEGMENT);
+  const warned: string[] = [];
+  const signers = { ...LABELS, signers: () => ["Deploy 1"] };
+  const claimed = withWarnings(
+    (message) => void warned.push(message),
+    () => [
+      log.claimLabel("deploy", mapWith(["Deploy 1"]), "shell", "shell", LABELS).label,
+      log.claimLabel("deploy", new BackgroundState(), "shell", "shell", signers).label,
+    ],
+  );
+  expect(claimed).toEqual(["deploy 2", "deploy 3"]);
+  expect(warned).toEqual([]);
 });
 
 test("warnOnce warns of each topic once per log, in the caller's context", () => {
