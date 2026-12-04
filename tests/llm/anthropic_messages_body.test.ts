@@ -616,24 +616,97 @@ describe("assistant messages", () => {
   });
 });
 
-describe("refused parts", () => {
-  const media = new MediaPart({ mime: "image/png", url: "https://x.test/a.png" });
-  const withMedia: [string, Message][] = [
-    ["system", message("system", text("Look."), media)],
-    ["user", message("user", text("Look."), media)],
-    ["assistant", message("assistant", text("Here."), media)],
-    ["tool", message("tool", result("call_1", "6"), media)],
-  ];
-  for (const [role, carrier] of withMedia) {
-    test(`media parts are refused in a ${role} message`, () => {
-      refuses(() => bodyOf([user("Hi."), carrier]), "the anthropic_messages route does not send media parts yet");
+/** An inline image of `mime`. */
+function image(mime = "image/png", data = "iVBORw0KGgo="): MediaPart {
+  return new MediaPart({ mime, data });
+}
+
+describe("user images", () => {
+  test("an inline image is sent as a base64 image block, in part order with the texts", () => {
+    expect(sent([message("user", text("Look."), image(), text("And this."))])).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Look." },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+          { type: "text", text: "And this." },
+        ],
+      },
+    ]);
+  });
+
+  test("one text with one image stays a list, and an image alone is a list", () => {
+    const block = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+    expect(sent([message("user", text("Look."), image())])).toEqual([
+      { role: "user", content: [{ type: "text", text: "Look." }, block] },
+    ]);
+    expect(sent([message("user", image())])).toEqual([{ role: "user", content: [block] }]);
+  });
+
+  for (const mime of ["image/jpeg", "image/png", "image/gif", "image/webp"]) {
+    test(`an ${mime} image is sent with its media type`, () => {
+      expect(sent([message("user", image(mime, "AAAA"))])).toEqual([
+        { role: "user", content: [{ type: "image", source: { type: "base64", media_type: mime, data: "AAAA" } }] },
+      ]);
     });
   }
 
+  test("an image after a tool result goes in the same user turn", () => {
+    expect(sent([user("Hi."), assistant(call("call_1", {})), tool(result("call_1", "6")), message("user", image())]))
+      .toEqual([
+        { role: "user", content: "Hi." },
+        { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "double", input: {} }] },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", content: "6", tool_use_id: "call_1", is_error: false },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+          ],
+        },
+      ]);
+  });
+});
+
+describe("refused parts", () => {
+  const media = image();
+  const withMedia: [string, Message, string][] = [
+    ["system", message("system", text("Look."), media), "a system"],
+    ["assistant", message("assistant", text("Here."), media), "an assistant"],
+    ["tool", message("tool", result("call_1", "6"), media), "a tool"],
+  ];
+  for (const [, carrier, where] of withMedia) {
+    test(`a media part is refused in ${where} message`, () => {
+      refuses(
+        () => bodyOf([user("Hi."), carrier]),
+        `the anthropic_messages route cannot send a MediaPart in ${where} message`,
+      );
+    });
+  }
+
+  test("a media part given by url or file is refused", () => {
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", url: "https://x.test/a.png" }))]),
+      "the anthropic_messages route cannot send a media part given by url; it sends inline base64 data only",
+    );
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", file: { uri: "media/a.png" } }))]),
+      "the anthropic_messages route cannot send a media part given by file; it sends inline base64 data only",
+    );
+  });
+
+  const notAnImage = (mime: string): string =>
+    `the anthropic_messages route cannot send ${mime} media; it sends image/jpeg, image/png, image/gif or image/webp`;
+
+  test("media of a type other than JPEG, PNG, GIF or WebP is refused", () => {
+    for (const mime of ["image/svg+xml", "application/pdf", "audio/wav"]) {
+      refuses(() => bodyOf([message("user", image(mime))]), notAnImage(mime));
+    }
+  });
+
   test("a media part is refused before a wrong part", () => {
     refuses(
-      () => bodyOf([message("user", call("call_1", {})), message("user", media)]),
-      "the anthropic_messages route does not send media parts yet",
+      () => bodyOf([message("user", call("call_1", {})), message("user", image("image/svg+xml"))]),
+      notAnImage("image/svg+xml"),
     );
   });
 
