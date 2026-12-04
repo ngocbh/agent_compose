@@ -42,6 +42,13 @@ export {
 } from "./config.ts";
 export { callCredentials, scrubCallCredentials } from "./connection.ts";
 export type { Embed, Embedder, EmbeddingModel } from "../llm/embeddings.ts";
-export { chatModelFromConfig, defaultEmbed, defaultModelAccess, embedderFromConfig, type ModelAccess } from "./factory.ts";
+export {
+  chatModelFromConfig,
+  chatModelTakesImages,
+  defaultEmbed,
+  defaultModelAccess,
+  embedderFromConfig,
+  type ModelAccess,
+} from "./factory.ts";
 export { type ListModelsOptions, listModels, ModelListError } from "./model_list.ts";
 export { type Issue, ValidationError } from "./provider_blocks.ts";
