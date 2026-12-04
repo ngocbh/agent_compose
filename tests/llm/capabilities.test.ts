@@ -6,7 +6,14 @@ import { modelProfile } from "../../src/llm/capabilities.ts";
 import { getKnownModels } from "../../src/llm_clients/model_catalog.ts";
 
 describe("modelProfile", () => {
-  const DEFAULT = { maxTokens: 4096n, inPlaceSystem: false, namedToolChoice: true, reasoningSplit: false, schemaAsTool: false };
+  const DEFAULT = {
+    maxTokens: 4096n,
+    inPlaceSystem: false,
+    namedToolChoice: true,
+    reasoningSplit: false,
+    schemaAsTool: false,
+    imageInput: false,
+  };
 
   test("a model no row names gets the defaults, on every protocol", () => {
     for (const protocol of ["anthropic_messages", "openai_chat", "openai_responses", "gemini"]) {
@@ -20,8 +27,14 @@ describe("modelProfile", () => {
       maxTokens: 128000n,
       inPlaceSystem: true,
       namedToolChoice: false,
+      imageInput: true,
     });
-    expect(modelProfile("anthropic_messages", "claude-opus-5")).toEqual({ ...DEFAULT, maxTokens: 128000n, inPlaceSystem: true });
+    expect(modelProfile("anthropic_messages", "claude-opus-5")).toEqual({
+      ...DEFAULT,
+      maxTokens: 128000n,
+      inPlaceSystem: true,
+      imageInput: true,
+    });
     expect(modelProfile("openai_chat", "claude-opus-5-5")).toEqual(DEFAULT);
     expect(modelProfile("anthropic_messages", "MiniMax-M2.7")).toEqual(DEFAULT);
   });
@@ -31,6 +44,17 @@ describe("modelProfile", () => {
     expect(modelProfile("anthropic_messages", "claude-sonnet-4-5-20990101").maxTokens).toBe(4096n);
     expect(modelProfile("anthropic_messages", "claude-opus-5-5-20260101").namedToolChoice).toBe(false);
     expect(modelProfile("anthropic_messages", "claude-mythos-5-20260101").inPlaceSystem).toBe(true);
+  });
+
+  test("Claude 3 and later take images on anthropic_messages only, and an unknown model doesn't", () => {
+    for (const model of ["claude-3-haiku-20240307", "claude-3-5-sonnet-latest", "claude-sonnet-4-5", "claude-opus-5-5"]) {
+      expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(true);
+    }
+    expect(modelProfile("openai_chat", "claude-sonnet-4-5").imageInput).toBe(false);
+    expect(modelProfile("openai_chat", "gpt-4o").imageInput).toBe(false);
+    for (const model of ["claude-2.1", "claude-instant-1.2", "my-proxy-model"]) {
+      expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(false);
+    }
   });
 
   test("DeepSeek's thinking models and MiniMax M2.x refuse a named tool choice; MiniMax splits reasoning", () => {
@@ -65,5 +89,9 @@ describe("modelProfile", () => {
   test("every Anthropic catalog model has its own max_tokens", () => {
     expect(claudes.length).toBeGreaterThan(0);
     for (const model of claudes) expect(modelProfile("anthropic_messages", model).maxTokens, model).not.toBe(4096n);
+  });
+
+  test("every Anthropic catalog model takes images", () => {
+    for (const model of claudes) expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(true);
   });
 });

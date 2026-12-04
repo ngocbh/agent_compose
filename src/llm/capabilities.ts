@@ -26,6 +26,8 @@ export interface ModelProfile {
    * format (a legacy deployment).
    */
   readonly schemaAsTool: boolean;
+  /** Whether the route sends an image part to this model. */
+  readonly imageInput: boolean;
 }
 
 /** A model's profile when no row matches it. */
@@ -35,6 +37,7 @@ const DEFAULT_PROFILE: ModelProfile = Object.freeze({
   namedToolChoice: true,
   reasoningSplit: false,
   schemaAsTool: false,
+  imageInput: false,
 });
 
 const ANTHROPIC = "anthropic_messages";
@@ -100,6 +103,10 @@ const ROWS: readonly Row[] = Object.freeze([
     ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-mythos-5-1"].map(prefix),
     { namedToolChoice: false },
   ),
+  // Claude 3 and later take images (models.dev `modalities.input`). The flag is set only where the
+  // route's adapter sends an image, and an unknown model stays without it, so a host refuses an
+  // image up front rather than the call failing mid-turn.
+  ...rows(ANTHROPIC, [/^claude-(?:3|haiku|sonnet|opus|fable|mythos)/], { imageInput: true }),
   // DeepSeek's thinking models (`deepseek-reasoner`, `deepseek-v4-*` and later) accept the `tools`
   // array but 400 on `tool_choice` (Oh My Pi's integration guide); their tool-calling examples
   // (api-docs.deepseek.com/guides/tool_calls) send `tools` alone. MiniMax's M2.x reasoning models
