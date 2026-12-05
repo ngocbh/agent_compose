@@ -316,6 +316,7 @@ test("a host can tell whether the model a config builds takes an image, without 
   expect(chatModelTakesImages({ provider: "anthropic", model: "claude-sonnet-4-5" }, { env })).toBe(true);
   expect(chatModelTakesImages({ provider: "openai", model: "gpt-5" }, { env })).toBe(true);
   expect(chatModelTakesImages({ provider: "deepseek", model: "deepseek-chat" }, { env })).toBe(false);
+  expect(chatModelTakesImages({ provider: "google", model: "models/gemini-2.5-flash" }, { env })).toBe(true);
   expect(chatModelTakesImages({ provider: "anthropic", model: "my-proxy-model" }, { env })).toBe(false);
   expect(() => chatModelTakesImages({}, { env })).toThrow(RangeError);
 });

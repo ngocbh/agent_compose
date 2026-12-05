@@ -43,6 +43,7 @@ const DEFAULT_PROFILE: ModelProfile = Object.freeze({
 const ANTHROPIC = "anthropic_messages";
 const CHAT = "openai_chat";
 const RESPONSES = "openai_responses";
+const GEMINI = "gemini";
 
 /** One table row: the protocol, the model (an exact id, or a pattern) and the fields it sets. */
 type Row = readonly [protocol: string, model: string | RegExp, fields: Partial<ModelProfile>];
@@ -125,6 +126,10 @@ const ROWS: readonly Row[] = Object.freeze([
     ...rows(protocol, OPENAI_VISION, { imageInput: true }),
     ...rows(protocol, [prefix("gpt-5.3-codex-spark")], { imageInput: false }),
   ]),
+  // Gemini's models take images (models.dev `modalities.input`), but for its speech and embedding
+  // models. The route sees the id without `models/`; a tuned model stays false.
+  ...rows(GEMINI, [/^gemini-/], { imageInput: true }),
+  ...rows(GEMINI, [/-tts/, /^gemini-embedding/], { imageInput: false }),
   // DeepSeek's thinking models (`deepseek-reasoner`, `deepseek-v4-*` and later) accept the `tools`
   // array but 400 on `tool_choice` (Oh My Pi's integration guide); their tool-calling examples
   // (api-docs.deepseek.com/guides/tool_calls) send `tools` alone. MiniMax's M2.x reasoning models

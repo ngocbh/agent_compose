@@ -94,6 +94,31 @@ describe("modelProfile", () => {
     expect(modelProfile("anthropic_messages", "gpt-4o").imageInput).toBe(false);
   });
 
+  test("Gemini's chat models take images on the gemini route; TTS, embedding and tuned models don't", () => {
+    const vision = [
+      "gemini-2.0-flash",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-image",
+      "gemini-3.1-pro-preview",
+      "gemini-4-neon",
+      "gemini-flash-latest",
+    ];
+    for (const model of vision) {
+      expect(modelProfile("gemini", model).imageInput, model).toBe(true);
+    }
+    const textOnly = [
+      "gemini-2.5-flash-preview-tts",
+      "gemini-3.1-flash-tts-preview",
+      "gemini-embedding-001",
+      "tunedModels/my-model",
+      "gemma-3-27b-it",
+    ];
+    for (const model of textOnly) {
+      expect(modelProfile("gemini", model).imageInput, model).toBe(false);
+    }
+    expect(modelProfile("openai_chat", "gemini-2.5-flash").imageInput).toBe(false);
+  });
+
   test("DeepSeek's thinking models and MiniMax M2.x refuse a named tool choice; MiniMax splits reasoning", () => {
     for (const model of ["deepseek-reasoner", "deepseek-v4-pro", "deepseek-v5-pro"]) {
       expect(modelProfile("openai_chat", model)).toEqual({ ...DEFAULT, namedToolChoice: false });
@@ -130,6 +155,12 @@ describe("modelProfile", () => {
 
   test("every Anthropic catalog model takes images", () => {
     for (const model of claudes) expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(true);
+  });
+
+  test("every Google catalog model takes images on the gemini route", () => {
+    const geminis = getKnownModels()["google"] ?? [];
+    expect(geminis.length).toBeGreaterThan(0);
+    for (const model of geminis) expect(modelProfile("gemini", model).imageInput, model).toBe(true);
   });
 
   test("every OpenAI catalog model takes images on Responses", () => {
