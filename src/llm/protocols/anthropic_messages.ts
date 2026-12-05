@@ -60,12 +60,12 @@ import {
   type ToolSpec,
   Usage,
 } from "../messages.ts";
-import { eventData, notIntMessage, tokenCount, usageOrProtocolError, wrongPart } from "./common.ts";
+import { checkMedia, eventData, notIntMessage, tokenCount, usageOrProtocolError, wrongPart } from "./common.ts";
 
 /** The protocol id, in `Finish.protocol` and replay records. */
 export const PROTOCOL = "anthropic_messages";
 // The image types the API takes, sent inline as base64.
-const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const EMPTY_USER = "an empty user message was not sent; Anthropic rejects empty content";
 // The `tool_choice` type for each choice yian names by string.
 const CHOICE_TYPES = { auto: "auto", required: "any", none: "none" } as const;
@@ -394,9 +394,7 @@ export class AnthropicMessages implements SseProtocol {
 
   /** Return the `system` field (or `null`) and the rendered turns, as LangChain formats them. */
   #messages(messages: readonly Message[]): [JsonValue | null, JsonObject[]] {
-    for (const message of messages) {
-      for (const part of message.parts) if (part instanceof MediaPart) checkMedia(part, message.role);
-    }
+    checkMedia(PROTOCOL, messages, IMAGE_TYPES);
     const turns = merge(messages);
     // A user turn with nothing to send is left out, so an assistant turn before it is final.
     const lastNonSystem = turns.findLastIndex(
@@ -521,25 +519,6 @@ function merge(messages: readonly Message[]): Turn[] {
     else turns.push({ role: "user", blocks });
   }
   return turns;
-}
-
-/**
- * Refuse a media part this route can't send: one outside a user message, one not given as inline
- * data, or one of a type the API doesn't take as an image.
- */
-function checkMedia(part: MediaPart, role: string): void {
-  if (role !== "user") throw new YianTypeError(wrongPart(PROTOCOL, part, role));
-  if (part.data === null) {
-    const given = part.url !== null ? "url" : "file";
-    throw new YianTypeError(
-      `the ${PROTOCOL} route cannot send a media part given by ${given}; it sends inline base64 data only`,
-    );
-  }
-  if (!IMAGE_TYPES.has(part.mime)) {
-    throw new YianTypeError(
-      `the ${PROTOCOL} route cannot send ${part.mime} media; it sends image/jpeg, image/png, image/gif or image/webp`,
-    );
-  }
 }
 
 /** Render a user message's part: a text as a `text` block, an inline image as an `image` block. */

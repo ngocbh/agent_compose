@@ -4,7 +4,8 @@
  *
  * Messages are formatted as LangChain's Google client formats them, so requests stay the same,
  * with its gaps closed: every system message's text joins `systemInstruction`, each user message
- * is its own `user` content (an empty one is not sent, with a warning), each run of tool messages
+ * is its own `user` content of its texts and inline PNG, JPEG, WebP, HEIC or HEIF images as
+ * `inlineData` parts (an empty one is not sent, with a warning), each run of tool messages
  * becomes one `user` content of `functionResponse` parts carrying the call ids, and an assistant
  * message is a `model` content of its text and `functionCall` parts in part order, its reasoning
  * and refusals left out. A text or call part's thought signature goes back from its replay record
@@ -57,6 +58,7 @@ import {
 } from "../messages.ts";
 import {
   callId,
+  checkMedia,
   eventData,
   httpCodeKind,
   notIntMessage,
@@ -67,7 +69,8 @@ import {
 
 /** The protocol id, in `Finish.protocol` and replay records. */
 export const PROTOCOL = "gemini";
-const NO_MEDIA = "the gemini route does not send media parts yet";
+// The image types Gemini reads, sent inline as base64 (Gemini API docs, "Image understanding").
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif"];
 const EMPTY_USER = "an empty user message was not sent; Gemini rejects empty content";
 // The fields of a text, call or reasoning part's replay record.
 const PART_FIELDS = ["thought_signature"];
@@ -160,11 +163,12 @@ export class Gemini implements SseProtocol {
    *
    * Every system message's non-empty text parts, wherever the message is, join
    * `systemInstruction.parts` in order. A user message is a `user` content of its non-empty text
-   * parts; one with none is not sent, with a warning through `warn` (once per instance). Each
-   * run of tool messages is one `user` content of a `functionResponse` per result, with the
-   * result's call id and name; only a user or model content that is sent ends
-   * the run, so a system message or a skipped message in between does not. Its `response` is the
-   * result's text read as JSON when that is a plain object, else `{output: <the value>}`, or
+   * parts and inline images, in part order, an image as `inlineData`; one with none is not sent,
+   * with a warning through `warn` (once per instance). Each run of tool messages is one `user`
+   * content of a `functionResponse` per result, with the result's call id and name; only a user or
+   * model content that is sent ends the run, so a system message or a skipped message in between
+   * does not. Its `response` is the result's text read as JSON when that is a plain object, else
+   * `{output: <the value>}`, or
    * `{output: <the text>}` when the text is not plain JSON. `isError` is not sent. An assistant
    * message is a `model` content in part order: a text part as `{text}`, a call as
    * `functionCall` with its id, name and arguments (`{}` for an invalid call); reasoning and
@@ -189,8 +193,9 @@ export class Gemini implements SseProtocol {
    * `parallelToolCalls` is not sent. The block is merged last: its lists and scalars replace
    * yian's, its maps merge into them, and a `null` leaf is not sent.
    *
-   * @throws {TypeError} If a message holds a media part (checked first) or a part its role
-   *   cannot carry.
+   * @throws {TypeError} If a message holds a media part this route can't send (checked first:
+   *   outside a user message, not inline, or not a PNG, JPEG, WebP, HEIC or HEIF image) or a part
+   *   its role cannot carry.
    */
   buildBody(request: Request): JsonObject {
     const [system, contents] = this.#contents(request.messages.map((message) => withAuthorWrapper(message)));
@@ -368,9 +373,7 @@ export class Gemini implements SseProtocol {
 
   /** Return the `systemInstruction` parts and the `contents`. */
   #contents(messages: readonly Message[]): [JsonObject[], JsonObject[]] {
-    if (messages.some((message) => message.parts.some((part) => part instanceof MediaPart))) {
-      throw new YianTypeError(NO_MEDIA);
-    }
+    checkMedia(PROTOCOL, messages, IMAGE_TYPES);
     const system: JsonObject[] = [];
     const contents: JsonObject[] = [];
     // The parts of the content the current run of tool messages goes into, or `null` outside a
@@ -388,10 +391,10 @@ export class Gemini implements SseProtocol {
           contents.push({ role: "user", parts: results });
         }
       } else if (message.role === "system") {
-        system.push(...textParts(message));
+        system.push(...inputParts(message));
       } else {
         const user = message.role === "user";
-        const parts = user ? textParts(message) : this.#modelParts(message);
+        const parts = user ? inputParts(message) : this.#modelParts(message);
         if (parts.length > 0) {
           contents.push({ role: user ? "user" : "model", parts });
           results = null;
@@ -500,16 +503,22 @@ function thoughtSignature(
 }
 
 /**
- * Return a system or user message's non-empty texts as `{text}` parts; Gemini refuses an empty
- * text part ("Unable to submit request because it has an empty text parameter").
+ * Return a system or user message's non-empty texts as `{text}` parts and its inline images as
+ * `inlineData` parts, in part order; an empty text is left out, as Gemini refuses one ("Unable to
+ * submit request because it has an empty text parameter").
  *
- * @throws {TypeError} If the message holds a part that is not text.
+ * @throws {TypeError} If the message holds a part that is neither text nor media.
  */
-function textParts(message: Message): JsonObject[] {
+function inputParts(message: Message): JsonObject[] {
   const parts: JsonObject[] = [];
   for (const part of message.parts) {
-    if (!(part instanceof TextPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
-    if (part.text !== "") parts.push({ text: part.text });
+    if (part instanceof TextPart) {
+      if (part.text !== "") parts.push({ text: part.text });
+    } else if (part instanceof MediaPart) {
+      parts.push({ inlineData: { mimeType: part.mime, data: part.data! } });
+    } else {
+      throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
+    }
   }
   return parts;
 }

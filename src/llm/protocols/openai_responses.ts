@@ -7,7 +7,8 @@
  * reasoning is included, and reasoning is replayed only with it. The ChatGPT subscription is
  * always stateless, with rules of its own besides: no message ids, no call status, default
  * `instructions`. An `openai` block with `store: false` makes the API key route stateless too.
- * Every call streams.
+ * A user message's inline JPEG, PNG, GIF or WebP image is sent as an `input_image` part holding a
+ * data URL. Every call streams.
  *
  * Replies parse into parts whose payloads are replay records, so the next turn can replay them.
  * A reply that failed or stopped early raises `ProviderError`, except a stop at
@@ -56,6 +57,7 @@ import {
   Usage,
 } from "../messages.ts";
 import {
+  checkMedia,
   eventData,
   notIntMessage,
   OPENAI_STREAM_ERROR_KINDS,
@@ -69,7 +71,8 @@ export const PROTOCOL = "openai_responses";
 /** The subscription's `instructions` when the conversation has no system text. */
 export const DEFAULT_INSTRUCTIONS = "You are a helpful assistant.";
 const ENCRYPTED_REASONING = "reasoning.encrypted_content";
-const NO_MEDIA = "the openai_responses route does not send media parts yet";
+// The image types the API takes, sent inline as a data URL.
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const SUBSCRIPTION_TEXT_ONLY = "OpenAI subscription instructions must contain only text";
 // The fields each part's replay record may hold besides its envelope.
 const ITEM_FIELDS = ["item"];
@@ -160,7 +163,8 @@ export class OpenAIResponses implements SseProtocol {
    * An assistant message whose replay records can't be used is sent from its neutral fields,
    * and `onReplayDegraded` is called once for it; a throw from the callback propagates.
    *
-   * @throws {TypeError} If a message holds a media part or a part its role cannot carry.
+   * @throws {TypeError} If a message holds a media part this route can't send (outside a user
+   *   message, not inline, or not a JPEG, PNG, GIF or WebP image) or a part its role cannot carry.
    */
   buildBody(request: Request): JsonObject {
     const [items, instructions] = this.#input(request.messages);
@@ -447,6 +451,7 @@ export class OpenAIResponses implements SseProtocol {
     const instructions: string[] = [];
     // The call ids of every function call sent so far, kept as items are appended.
     const callIds = new Set<string>();
+    checkMedia(PROTOCOL, messages, IMAGE_TYPES);
     for (const message of messages.map((each) => withAuthorWrapper(each))) {
       if (message.role === "system" && this.#stateless) {
         const text = instructionText(message, this.subscription);
@@ -458,7 +463,6 @@ export class OpenAIResponses implements SseProtocol {
         this.#assistant(message, items, callIds);
       } else {
         for (const part of message.parts) {
-          if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
           if (!(part instanceof ToolResultPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
           // Responses has no error flag; the error text is the output.
           items.push({ type: "function_call_output", call_id: part.callId, output: part.content });
@@ -523,8 +527,9 @@ export class OpenAIResponses implements SseProtocol {
     // stateless) no encrypted content.
     let unpaired = false;
     for (const part of message.parts) {
-      if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
-      if (part instanceof ToolResultPart) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
+      if (part instanceof ToolResultPart || part instanceof MediaPart) {
+        throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
+      }
       if (part.providerPayload === null) {
         if (part instanceof ReasoningPart) unpaired = true;
         records.push(null);
@@ -850,17 +855,20 @@ function dropNulls<T extends JsonValue>(value: T): T {
 /**
  * Render a system or user message; `null` when it has no parts.
  *
- * One text part is sent as a string, several as `input_text` parts.
+ * One text part is sent as a string; otherwise each part goes in order, a text as an `input_text`
+ * part and an inline image as an `input_image` part holding a data URL.
  */
 function inputMessage(message: Message): JsonObject | null {
-  const texts: string[] = [];
+  const parts: JsonObject[] = [];
   for (const part of message.parts) {
-    if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
-    if (!(part instanceof TextPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
-    texts.push(part.text);
+    if (part instanceof TextPart) parts.push({ type: "input_text", text: part.text });
+    else if (part instanceof MediaPart) {
+      parts.push({ type: "input_image", image_url: `data:${part.mime};base64,${part.data!}` });
+    } else throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
   }
-  if (texts.length === 0) return null;
-  const content: JsonValue = texts.length === 1 ? texts[0]! : texts.map((text) => ({ type: "input_text", text }));
+  if (parts.length === 0) return null;
+  const only = message.parts[0];
+  const content: JsonValue = parts.length === 1 && only instanceof TextPart ? only.text : parts;
   return { type: "message", role: message.role, content };
 }
 
@@ -872,10 +880,9 @@ function inputMessage(message: Message): JsonObject | null {
  *
  * @param subscription Whether the request goes to the subscription, whose refusal of a part
  *   that isn't text has its own message.
- * @throws {TypeError} If the message holds a media part or another part that isn't text.
+ * @throws {TypeError} If the message holds a part that isn't text.
  */
 function instructionText(message: Message, subscription: boolean): string {
-  if (message.parts.some((part) => part instanceof MediaPart)) throw new YianTypeError(NO_MEDIA);
   const texts: string[] = [];
   for (const part of message.parts) {
     if (part instanceof TextPart) texts.push(part.text);

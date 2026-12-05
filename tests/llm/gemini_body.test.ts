@@ -1,7 +1,7 @@
 /**
  * Tests for Gemini body building in `src/llm/protocols/gemini.ts`: the protocol object, the
- * contents (system, user, tool and assistant messages), tool results and their ids, the media and
- * wrong-part refusals, tools, the tool choice, the output format, the block, determinism, thought
+ * contents (system, user, tool and assistant messages), user images, tool results and their ids,
+ * the media and wrong-part refusals, tools, the tool choice, the output format, the block, determinism, thought
  * signatures sent back from replay records and the placeholder signature.
  */
 
@@ -447,14 +447,87 @@ describe("assistant", () => {
   });
 });
 
-describe("refusals", () => {
-  const media = new MediaPart({ mime: "image/png", url: "https://example.com/a.png" });
+/** An inline image of `mime`. */
+function image(mime = "image/png", data = "iVBORw0KGgo="): MediaPart {
+  return new MediaPart({ mime, data });
+}
 
-  test("a media part is refused, checked before any other part", () => {
-    refuses(() => bodyOf([user("Hi."), message("user", media)]), "the gemini route does not send media parts yet");
+describe("user images", () => {
+  test("an inline image is sent as an inlineData part, in part order with the texts", () => {
+    expect(contents([message("user", text("Look."), image(), text("And this."))])).toEqual([
+      {
+        role: "user",
+        parts: [{ text: "Look." }, { inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } }, { text: "And this." }],
+      },
+    ]);
+  });
+
+  test("an image alone is sent, with no empty-message warning", () => {
+    let sent: JsonValue | undefined;
+    expect(warnings(() => (sent = contents([message("user", image())])))).toEqual([]);
+    expect(sent).toEqual([{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } }] }]);
+  });
+
+  for (const mime of ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif"]) {
+    test(`an ${mime} image is sent with its media type`, () => {
+      expect(contents([message("user", image(mime, "AAAA"))])).toEqual([
+        { role: "user", parts: [{ inlineData: { mimeType: mime, data: "AAAA" } }] },
+      ]);
+    });
+  }
+
+  test("an authored message's wrapper goes around its texts and images", () => {
+    const look = new Message({ role: "user", parts: [text("Look."), image()], author: "alice" });
+    expect(contents([look])).toEqual([
+      {
+        role: "user",
+        parts: [
+          { text: '<authored_message author="alice">' },
+          { text: "Look." },
+          { inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } },
+          { text: "</authored_message>" },
+        ],
+      },
+    ]);
+  });
+});
+
+describe("refusals", () => {
+  const withMedia: [Message, string][] = [
+    [message("system", text("Look."), image()), "a system"],
+    [own(text("Here."), image()), "an assistant"],
+    [message("tool", result("call_1", "6"), image()), "a tool"],
+  ];
+  for (const [carrier, where] of withMedia) {
+    test(`a media part is refused in ${where} message`, () => {
+      refuses(() => bodyOf([user("Hi."), carrier]), `the gemini route cannot send a MediaPart in ${where} message`);
+    });
+  }
+
+  test("a media part given by url or file is refused", () => {
     refuses(
-      () => bodyOf([message("user", call("call_1", {})), message("user", media)]),
-      "the gemini route does not send media parts yet",
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", url: "https://example.com/a.png" }))]),
+      "the gemini route cannot send a media part given by url; it sends inline base64 data only",
+    );
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", file: { uri: "media/a.png" } }))]),
+      "the gemini route cannot send a media part given by file; it sends inline base64 data only",
+    );
+  });
+
+  const notAnImage = (mime: string): string =>
+    `the gemini route cannot send ${mime} media; it sends image/png, image/jpeg, image/webp, image/heic or image/heif`;
+
+  test("media of a type other than PNG, JPEG, WebP, HEIC or HEIF is refused", () => {
+    for (const mime of ["image/gif", "image/svg+xml", "application/pdf", "audio/wav"]) {
+      refuses(() => bodyOf([message("user", image(mime))]), notAnImage(mime));
+    }
+  });
+
+  test("a media part is refused before a wrong part in an earlier message", () => {
+    refuses(
+      () => bodyOf([message("user", call("call_1", {})), message("user", image("image/gif"))]),
+      notAnImage("image/gif"),
     );
   });
 

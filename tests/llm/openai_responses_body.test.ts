@@ -152,24 +152,6 @@ describe("system and user messages", () => {
     ]);
   });
 
-  const media = new MediaPart({ mime: "image/png", url: "https://x.test/a.png" });
-  const withMedia: [string, Message][] = [
-    ["system", message("system", new TextPart("Look."), media)],
-    ["user", message("user", new TextPart("Look."), media)],
-    ["assistant", message("assistant", new TextPart("Here."), media)],
-    ["tool", message("tool", result("call_1", "6"), media)],
-  ];
-  for (const subscription of [false, true]) {
-    for (const [role, carrier] of withMedia) {
-      test(`media parts are refused in a ${role} message (subscription ${subscription})`, () => {
-        refuses(
-          () => bodyOf([user("Hi."), carrier], { subscription }),
-          "the openai_responses route does not send media parts yet",
-        );
-      });
-    }
-  }
-
   const wrongParts: [string, Message, string][] = [
     ["user", message("user", result("call_1", "6")), "cannot send a ToolResultPart in a user message"],
     ["tool", message("tool", new TextPart("6")), "cannot send a TextPart in a tool message"],
@@ -187,6 +169,109 @@ describe("system and user messages", () => {
       expect(input).toEqual([{ type: "message", role: "user", content: "Hi." }]);
     });
   }
+});
+
+/** An inline image of `mime`. */
+function image(mime = "image/png", data = "iVBORw0KGgo="): MediaPart {
+  return new MediaPart({ mime, data });
+}
+
+/** The `input_image` part an inline image of `mime` is sent as. */
+function inputImage(mime = "image/png", data = "iVBORw0KGgo="): JsonObject {
+  return { type: "input_image", image_url: `data:${mime};base64,${data}` };
+}
+
+describe("user images", () => {
+  for (const subscription of [false, true]) {
+    test(`an inline image is sent as an input_image data URL, in part order with the texts (subscription ${subscription})`, () => {
+      const look = message("user", new TextPart("Look."), image(), new TextPart("And this."));
+      expect(bodyOf([look], { subscription })["input"]).toEqual([
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Look." }, inputImage(), { type: "input_text", text: "And this." }],
+        },
+      ]);
+    });
+  }
+
+  test("one text with one image is a list, and an image alone is a list", () => {
+    expect(bodyOf([message("user", new TextPart("Look."), image())])["input"]).toEqual([
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Look." }, inputImage()] },
+    ]);
+    expect(bodyOf([message("user", image())])["input"]).toEqual([
+      { type: "message", role: "user", content: [inputImage()] },
+    ]);
+  });
+
+  for (const mime of ["image/jpeg", "image/png", "image/gif", "image/webp"]) {
+    test(`an ${mime} image is sent with its media type`, () => {
+      expect(bodyOf([message("user", image(mime, "AAAA"))])["input"]).toEqual([
+        { type: "message", role: "user", content: [inputImage(mime, "AAAA")] },
+      ]);
+    });
+  }
+
+  test("an authored message's wrapper goes around its texts and images", () => {
+    const look = new Message({ role: "user", parts: [new TextPart("Look."), image()], author: "alice" });
+    expect(bodyOf([look])["input"]).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: '<authored_message author="alice">' },
+          { type: "input_text", text: "Look." },
+          inputImage(),
+          { type: "input_text", text: "</authored_message>" },
+        ],
+      },
+    ]);
+  });
+});
+
+describe("refused media", () => {
+  const withMedia: [Message, string][] = [
+    [message("system", new TextPart("Look."), image()), "a system"],
+    [message("assistant", new TextPart("Here."), image()), "an assistant"],
+    [message("tool", result("call_1", "6"), image()), "a tool"],
+  ];
+  for (const subscription of [false, true]) {
+    for (const [carrier, where] of withMedia) {
+      test(`a media part is refused in ${where} message (subscription ${subscription})`, () => {
+        refuses(
+          () => bodyOf([user("Hi."), carrier], { subscription }),
+          `the openai_responses route cannot send a MediaPart in ${where} message`,
+        );
+      });
+    }
+  }
+
+  test("a media part given by url or file is refused", () => {
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", url: "https://x.test/a.png" }))]),
+      "the openai_responses route cannot send a media part given by url; it sends inline base64 data only",
+    );
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", file: { uri: "media/a.png" } }))]),
+      "the openai_responses route cannot send a media part given by file; it sends inline base64 data only",
+    );
+  });
+
+  const notAnImage = (mime: string): string =>
+    `the openai_responses route cannot send ${mime} media; it sends image/jpeg, image/png, image/gif or image/webp`;
+
+  test("media of a type other than JPEG, PNG, GIF or WebP is refused", () => {
+    for (const mime of ["image/svg+xml", "image/heic", "application/pdf", "audio/wav"]) {
+      refuses(() => bodyOf([message("user", image(mime))]), notAnImage(mime));
+    }
+  });
+
+  test("a media part is refused before a wrong part in an earlier message", () => {
+    refuses(
+      () => bodyOf([message("user", result("call_1", "6")), message("user", image("image/svg+xml"))]),
+      notAnImage("image/svg+xml"),
+    );
+  });
 });
 
 const KEY: ReplayKey = { protocol: PROTOCOL, provider: "openai", model: "gpt-5.5" };
@@ -1058,11 +1143,10 @@ describe("stateless requests", () => {
     }
   });
 
-  test("media in a system message is refused", () => {
-    const media = new MediaPart({ mime: "image/png", url: "https://x.test/a.png" });
+  test("media in a system message is refused, not sent as instructions", () => {
     refuses(
-      () => bodyOf([message("system", new TextPart("Look."), media), user("Hi.")], { block: { store: false } }),
-      "the openai_responses route does not send media parts yet",
+      () => bodyOf([message("system", new TextPart("Look."), image()), user("Hi.")], { block: { store: false } }),
+      "the openai_responses route cannot send a MediaPart in a system message",
     );
   });
 });

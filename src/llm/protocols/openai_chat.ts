@@ -7,7 +7,8 @@
  * a few request rules, which `ChatOptions` holds per route: DeepSeek gets earlier reasoning back
  * as `reasoning_content`, MiniMax's reasoning models get `reasoning_split`, some models refuse a
  * named tool choice, and most Azure deployments refuse `parallel_tool_calls`. A user message's
- * author is folded into its first and last texts as the author wrapper.
+ * author is folded into its first and last texts as the author wrapper, and its inline JPEG, PNG,
+ * GIF or WebP image is sent as an `image_url` part holding a data URL.
  *
  * Replies stream text, reasoning and tool calls as deltas; a refusal is collected into one part.
  * A call without an id, or with one an earlier call took, gets `yian_call_<n>`. The finish is
@@ -60,6 +61,7 @@ import {
 } from "../messages.ts";
 import {
   callId,
+  checkMedia,
   eventData,
   httpCodeKind,
   notIntMessage,
@@ -71,7 +73,8 @@ import {
 
 /** The protocol id, in `Finish.protocol` and replay records. */
 export const PROTOCOL = "openai_chat";
-const NO_MEDIA = "the openai_chat route does not send media parts yet";
+// The image types the API takes, sent inline as a data URL.
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 // The wire field a reasoning record names when its text may be echoed.
 const ECHOED_FIELD = "reasoning_content";
 // Error chunk codes: the OpenAI stream table, plus OpenRouter's content filter codes. Any other
@@ -221,7 +224,8 @@ export class OpenAIChat implements SseProtocol {
    * with no reasoning to echo is sent with `reasoning_content: ""` (tools added only by the
    * provider block don't count).
    *
-   * @throws {TypeError} If a message holds a media part or a part its role cannot carry.
+   * @throws {TypeError} If a message holds a media part this route can't send (outside a user
+   *   message, not inline, or not a JPEG, PNG, GIF or WebP image) or a part its role cannot carry.
    */
   buildBody(request: Request): JsonObject {
     const body: JsonObject = {
@@ -447,6 +451,7 @@ export class OpenAIChat implements SseProtocol {
     // DeepSeek refuses a request with tools unless every earlier assistant turn carries
     // `reasoning_content`; without tools it ignores the field.
     const requireReasoning = this.options.echoReasoningContent && request.tools.length > 0;
+    checkMedia(PROTOCOL, request.messages, IMAGE_TYPES);
     const rendered: JsonObject[] = [];
     for (const message of request.messages) {
       // Folded inline, so a one-text message still goes as a string.
@@ -458,7 +463,6 @@ export class OpenAIChat implements SseProtocol {
         rendered.push(this.#assistant(shown, requireReasoning));
       } else {
         for (const part of shown.parts) {
-          if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
           if (!(part instanceof ToolResultPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
           // Chat Completions has no error flag; the error text is the content.
           rendered.push({ role: "tool", tool_call_id: part.callId, content: part.content });
@@ -483,7 +487,6 @@ export class OpenAIChat implements SseProtocol {
     const reasoning: string[] = [];
     let reason: ReplayDegradedReason | null = null;
     for (const part of message.parts) {
-      if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
       if (part instanceof ToolResultPart) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
       if (part instanceof TextPart) {
         texts.push(part.text);
@@ -704,17 +707,20 @@ function toolCall(part: ToolCallPart, args: string): JsonObject {
 /**
  * Render a system or user message; `null` when it has no parts.
  *
- * One text part is sent as a string, several as `text` parts.
+ * One text part is sent as a string; otherwise each part goes in order, a text as a `text` part
+ * and an inline image as an `image_url` part holding a data URL.
  */
 function inputMessage(message: Message): JsonObject | null {
-  const texts: string[] = [];
+  const parts: JsonObject[] = [];
   for (const part of message.parts) {
-    if (part instanceof MediaPart) throw new YianTypeError(NO_MEDIA);
-    if (!(part instanceof TextPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
-    texts.push(part.text);
+    if (part instanceof TextPart) parts.push({ type: "text", text: part.text });
+    else if (part instanceof MediaPart) {
+      parts.push({ type: "image_url", image_url: { url: `data:${part.mime};base64,${part.data!}` } });
+    } else throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
   }
-  if (texts.length === 0) return null;
-  const content: JsonValue = texts.length === 1 ? texts[0]! : texts.map((text) => ({ type: "text", text }));
+  if (parts.length === 0) return null;
+  const only = message.parts[0];
+  const content: JsonValue = parts.length === 1 && only instanceof TextPart ? only.text : parts;
   return { role: message.role, content };
 }
 
