@@ -121,8 +121,10 @@ const ROWS: readonly Row[] = Object.freeze([
   ...rows(ANTHROPIC, [/^claude-(?:3|haiku|sonnet|opus|fable|mythos)/], { imageInput: true }),
   // On Chat Completions only OpenAI's own ids: the profile has no provider, and an Azure id is a
   // deployment name, so a vendor's model stays without the flag.
-  ...rows(CHAT, OPENAI_VISION, { imageInput: true }),
-  ...rows(CHAT, [prefix("gpt-5.3-codex-spark")], { imageInput: false }),
+  ...[CHAT, RESPONSES].flatMap((protocol) => [
+    ...rows(protocol, OPENAI_VISION, { imageInput: true }),
+    ...rows(protocol, [prefix("gpt-5.3-codex-spark")], { imageInput: false }),
+  ]),
   // DeepSeek's thinking models (`deepseek-reasoner`, `deepseek-v4-*` and later) accept the `tools`
   // array but 400 on `tool_choice` (Oh My Pi's integration guide); their tool-calling examples
   // (api-docs.deepseek.com/guides/tool_calls) send `tools` alone. MiniMax's M2.x reasoning models

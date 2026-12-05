@@ -84,8 +84,8 @@ describe("modelProfile", () => {
     "o4-mini-deep-research",
     "gpt-oss-120b",
   ];
-  test("OpenAI's vision models take images on Chat Completions; other OpenAI and vendor models don't", () => {
-    for (const protocol of ["openai_chat"]) {
+  test("OpenAI's vision models take images on both OpenAI APIs; other OpenAI and vendor models don't", () => {
+    for (const protocol of ["openai_chat", "openai_responses"]) {
       for (const model of openaiVision) expect(modelProfile(protocol, model).imageInput, `${protocol} ${model}`).toBe(true);
       for (const model of [...openaiTextOnly, "grok-4", "qwen3.6-plus", "my-deploy"]) {
         expect(modelProfile(protocol, model).imageInput, `${protocol} ${model}`).toBe(false);
@@ -130,5 +130,11 @@ describe("modelProfile", () => {
 
   test("every Anthropic catalog model takes images", () => {
     for (const model of claudes) expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(true);
+  });
+
+  test("every OpenAI catalog model takes images on Responses", () => {
+    const gpts = getKnownModels()["openai"] ?? [];
+    expect(gpts.length).toBeGreaterThan(0);
+    for (const model of gpts) expect(modelProfile("openai_responses", model).imageInput, model).toBe(true);
   });
 });

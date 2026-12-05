@@ -314,7 +314,8 @@ test("structured_output reaches the built model and its credential-free target, 
 
 test("a host can tell whether the model a config builds takes an image, without reading a key", () => {
   expect(chatModelTakesImages({ provider: "anthropic", model: "claude-sonnet-4-5" }, { env })).toBe(true);
-  expect(chatModelTakesImages({ provider: "openai", model: "gpt-5" }, { env })).toBe(false);
+  expect(chatModelTakesImages({ provider: "openai", model: "gpt-5" }, { env })).toBe(true);
+  expect(chatModelTakesImages({ provider: "deepseek", model: "deepseek-chat" }, { env })).toBe(false);
   expect(chatModelTakesImages({ provider: "anthropic", model: "my-proxy-model" }, { env })).toBe(false);
   expect(() => chatModelTakesImages({}, { env })).toThrow(RangeError);
 });
