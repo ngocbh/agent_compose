@@ -57,6 +57,18 @@ function rows(protocol: string, models: readonly (string | RegExp)[], fields: Pa
   return models.map((model) => [protocol, model, fields] as const);
 }
 
+// OpenAI's models that take images (models.dev `modalities.input`), with their dated snapshots:
+// GPT-4o and GPT-4.1 with their small variants, GPT-5 and later, o1, o3 and their pro variants,
+// and o4-mini. GPT-4.5 has no models.dev entry; o1-mini, o3-mini, the deep-research models,
+// GPT-5.3-Codex-Spark and the audio, search and transcription models take text only.
+const OPENAI_VISION: readonly RegExp[] = [
+  /^gpt-4o(?:-mini)?(?:-\d{4}-\d{2}-\d{2})?$/,
+  /^gpt-4\.1(?:-mini|-nano)?(?:-\d{4}-\d{2}-\d{2})?$/,
+  /^gpt-(?:[5-9]|[1-9]\d)/,
+  /^o[13](?:-pro)?(?:-\d{4}-\d{2}-\d{2})?$/,
+  /^o4-mini(?:-\d{4}-\d{2}-\d{2})?$/,
+];
+
 const ROWS: readonly Row[] = Object.freeze([
   // The default `max_tokens` by exact id, from langchain-anthropic 1.7.5's model profiles; those
   // carry no limits for the Mythos models (not on models.dev), so theirs are the 128K max output
@@ -107,6 +119,10 @@ const ROWS: readonly Row[] = Object.freeze([
   // route's adapter sends an image, and an unknown model stays without it, so a host refuses an
   // image up front rather than the call failing mid-turn.
   ...rows(ANTHROPIC, [/^claude-(?:3|haiku|sonnet|opus|fable|mythos)/], { imageInput: true }),
+  // On Chat Completions only OpenAI's own ids: the profile has no provider, and an Azure id is a
+  // deployment name, so a vendor's model stays without the flag.
+  ...rows(CHAT, OPENAI_VISION, { imageInput: true }),
+  ...rows(CHAT, [prefix("gpt-5.3-codex-spark")], { imageInput: false }),
   // DeepSeek's thinking models (`deepseek-reasoner`, `deepseek-v4-*` and later) accept the `tools`
   // array but 400 on `tool_choice` (Oh My Pi's integration guide); their tool-calling examples
   // (api-docs.deepseek.com/guides/tool_calls) send `tools` alone. MiniMax's M2.x reasoning models

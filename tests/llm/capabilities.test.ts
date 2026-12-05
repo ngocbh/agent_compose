@@ -51,10 +51,47 @@ describe("modelProfile", () => {
       expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(true);
     }
     expect(modelProfile("openai_chat", "claude-sonnet-4-5").imageInput).toBe(false);
-    expect(modelProfile("openai_chat", "gpt-4o").imageInput).toBe(false);
     for (const model of ["claude-2.1", "claude-instant-1.2", "my-proxy-model"]) {
       expect(modelProfile("anthropic_messages", model).imageInput, model).toBe(false);
     }
+  });
+
+  const openaiVision = [
+    "gpt-4o",
+    "gpt-4o-mini",
+    "gpt-4o-2024-08-06",
+    "gpt-4.1",
+    "gpt-4.1-nano",
+    "gpt-5",
+    "gpt-5.5-pro",
+    "gpt-6-sol",
+    "o1",
+    "o1-2024-12-17",
+    "o1-pro",
+    "o3",
+    "o3-pro",
+    "o4-mini",
+  ];
+  const openaiTextOnly = [
+    "gpt-3.5-turbo",
+    "gpt-4",
+    "gpt-4.5-preview",
+    "gpt-4o-transcribe",
+    "gpt-4o-search-preview",
+    "gpt-5.3-codex-spark",
+    "o1-mini",
+    "o3-mini",
+    "o4-mini-deep-research",
+    "gpt-oss-120b",
+  ];
+  test("OpenAI's vision models take images on Chat Completions; other OpenAI and vendor models don't", () => {
+    for (const protocol of ["openai_chat"]) {
+      for (const model of openaiVision) expect(modelProfile(protocol, model).imageInput, `${protocol} ${model}`).toBe(true);
+      for (const model of [...openaiTextOnly, "grok-4", "qwen3.6-plus", "my-deploy"]) {
+        expect(modelProfile(protocol, model).imageInput, `${protocol} ${model}`).toBe(false);
+      }
+    }
+    expect(modelProfile("anthropic_messages", "gpt-4o").imageInput).toBe(false);
   });
 
   test("DeepSeek's thinking models and MiniMax M2.x refuse a named tool choice; MiniMax splits reasoning", () => {
