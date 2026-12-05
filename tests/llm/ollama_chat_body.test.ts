@@ -3,7 +3,7 @@
  * fixed fields and their order, system, user, assistant and tool messages sent in place, call ids
  * and tool results, thinking sent back from matching replay records and left out when one can't be
  * used, tools with their schemas as written, the tool choice left out, the output format, the
- * block, the copies, and the media and wrong-part refusals.
+ * block, the copies, user images, and the media and wrong-part refusals.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -32,7 +32,6 @@ import { OllamaChat, PROTOCOL } from "../../src/llm/protocols/ollama_chat.ts";
 import { type JsonObject, type JsonValue, parseJson } from "../../src/typesys/json.ts";
 
 const QWEN = "qwen3";
-const NO_MEDIA = "the ollama_chat route does not send media parts yet";
 
 function message(role: Role, ...parts: Part[]): Message {
   return new Message({ role, parts });
@@ -635,13 +634,78 @@ describe("copies", () => {
   });
 });
 
-describe("refusals", () => {
-  const media = new MediaPart({ mime: "image/png", url: "https://example.com/a.png" });
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
-  test("a media part is refused, checked before any other part", () => {
-    refuses(() => bodyOf([user("Hi."), message("user", media)]), NO_MEDIA);
-    refuses(() => bodyOf([assistant(text("A."), media)]), NO_MEDIA);
-    refuses(() => bodyOf([message("user", call("call_1", {})), assistant(media)]), NO_MEDIA);
+/** An inline image of `mime`. */
+function image(mime = "image/png", data = "iVBORw0KGgo="): MediaPart {
+  return new MediaPart({ mime, data });
+}
+
+describe("user images", () => {
+  test("a user message's inline images go in images, in order, beside its joined text", () => {
+    const look = message("user", text("Look."), image("image/png", "AAAA"), text("And this."), image("image/jpeg", "BBBB"));
+    expect(sent([look])).toEqual([{ role: "user", content: "Look.\nAnd this.", images: ["AAAA", "BBBB"] }]);
+  });
+
+  test("an image alone is sent without content", () => {
+    expect(sent([message("user", image())])).toEqual([{ role: "user", images: ["iVBORw0KGgo="] }]);
+  });
+
+  for (const mime of IMAGE_TYPES) {
+    test(`an ${mime} image is sent`, () => {
+      expect(sent([message("user", image(mime, "AAAA"))])).toEqual([{ role: "user", images: ["AAAA"] }]);
+    });
+  }
+
+  test("an authored message's wrapper goes around its text, and its images beside it", () => {
+    const look = new Message({ role: "user", parts: [text("Look."), image()], author: "alice" });
+    expect(sent([look])).toEqual([
+      {
+        role: "user",
+        content: '<authored_message author="alice">\nLook.\n</authored_message>',
+        images: ["iVBORw0KGgo="],
+      },
+    ]);
+  });
+});
+
+describe("refusals", () => {
+  const withMedia: [Message, string][] = [
+    [message("system", text("Look."), image()), "a system"],
+    [assistant(text("Here."), image()), "an assistant"],
+    [message("tool", result("call_1", "6"), image()), "a tool"],
+  ];
+  for (const [carrier, where] of withMedia) {
+    test(`a media part is refused in ${where} message`, () => {
+      refuses(() => bodyOf([user("Hi."), carrier]), `the ollama_chat route cannot send a MediaPart in ${where} message`);
+    });
+  }
+
+  test("a media part given by url or file is refused", () => {
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", url: "https://example.com/a.png" }))]),
+      "the ollama_chat route cannot send a media part given by url; it sends inline base64 data only",
+    );
+    refuses(
+      () => bodyOf([message("user", new MediaPart({ mime: "image/png", file: { uri: "media/a.png" } }))]),
+      "the ollama_chat route cannot send a media part given by file; it sends inline base64 data only",
+    );
+  });
+
+  const notAnImage = (mime: string): string =>
+    `the ollama_chat route cannot send ${mime} media; it sends image/jpeg, image/png, image/gif or image/webp`;
+
+  test("media of a type other than JPEG, PNG, GIF or WebP is refused", () => {
+    for (const mime of ["image/svg+xml", "image/heic", "application/pdf", "audio/wav"]) {
+      refuses(() => bodyOf([message("user", image(mime))]), notAnImage(mime));
+    }
+  });
+
+  test("a media part is refused before a wrong part in an earlier message", () => {
+    refuses(
+      () => bodyOf([message("user", call("call_1", {})), message("user", image("image/svg+xml"))]),
+      notAnImage("image/svg+xml"),
+    );
   });
 
   test("a part a role cannot carry is refused", () => {

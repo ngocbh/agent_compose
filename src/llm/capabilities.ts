@@ -44,6 +44,7 @@ const ANTHROPIC = "anthropic_messages";
 const CHAT = "openai_chat";
 const RESPONSES = "openai_responses";
 const GEMINI = "gemini";
+const OLLAMA = "ollama_chat";
 
 /** One table row: the protocol, the model (an exact id, or a pattern) and the fields it sets. */
 type Row = readonly [protocol: string, model: string | RegExp, fields: Partial<ModelProfile>];
@@ -68,6 +69,23 @@ const OPENAI_VISION: readonly RegExp[] = [
   /^gpt-(?:[5-9]|[1-9]\d)/,
   /^o[13](?:-pro)?(?:-\d{4}-\d{2}-\d{2})?$/,
   /^o4-mini(?:-\d{4}-\d{2}-\d{2})?$/,
+];
+
+// Ollama library families that take images (the Input column of each family's tags
+// page on ollama.com/library), matched on the name before any `:tag`.
+const OLLAMA_VISION = [
+  "llava",
+  "bakllava",
+  "llama3.2-vision",
+  "llama4",
+  "gemma3",
+  "qwen2.5vl",
+  "qwen3-vl",
+  "minicpm-v",
+  "moondream",
+  "granite3.2-vision",
+  "mistral-small3.1",
+  "mistral-small3.2",
 ];
 
 const ROWS: readonly Row[] = Object.freeze([
@@ -130,6 +148,9 @@ const ROWS: readonly Row[] = Object.freeze([
   // models. The route sees the id without `models/`; a tuned model stays false.
   ...rows(GEMINI, [/^gemini-/], { imageInput: true }),
   ...rows(GEMINI, [/-tts/, /^gemini-embedding/], { imageInput: false }),
+  // Ollama's vision families at any tag, but gemma3's 1b and 270m tags, which take text only.
+  ...rows(OLLAMA, OLLAMA_VISION.map((family) => new RegExp(`${prefix(family).source}(?::|$)`)), { imageInput: true }),
+  ...rows(OLLAMA, [/^gemma3:(?:1b|270m)(?:-|$)/], { imageInput: false }),
   // DeepSeek's thinking models (`deepseek-reasoner`, `deepseek-v4-*` and later) accept the `tools`
   // array but 400 on `tool_choice` (Oh My Pi's integration guide); their tool-calling examples
   // (api-docs.deepseek.com/guides/tool_calls) send `tools` alone. MiniMax's M2.x reasoning models

@@ -119,6 +119,39 @@ describe("modelProfile", () => {
     expect(modelProfile("openai_chat", "gemini-2.5-flash").imageInput).toBe(false);
   });
 
+  test("Ollama's vision families take images on ollama_chat, at any tag but gemma3's text-only sizes", () => {
+    const vision = [
+      "llava",
+      "llava:13b",
+      "bakllava:latest",
+      "llama3.2-vision:11b",
+      "llama4:scout",
+      "gemma3",
+      "gemma3:4b",
+      "gemma3:27b-it-qat",
+      "qwen2.5vl:7b",
+      "qwen3-vl:8b",
+      "minicpm-v",
+      "moondream:1.8b",
+      "granite3.2-vision:2b",
+      "mistral-small3.1:24b",
+      "mistral-small3.2",
+    ];
+    for (const model of vision) expect(modelProfile("ollama_chat", model).imageInput, model).toBe(true);
+    const textOnly = [
+      "gemma3:1b",
+      "gemma3:1b-it-qat",
+      "gemma3:270m",
+      "gemma3:270m-it-fp16",
+      "llama3.2:3b",
+      "qwen3:latest",
+      "mistral-small:24b",
+      "gpt-oss:latest",
+    ];
+    for (const model of textOnly) expect(modelProfile("ollama_chat", model).imageInput, model).toBe(false);
+    expect(modelProfile("openai_chat", "llava").imageInput).toBe(false);
+  });
+
   test("DeepSeek's thinking models and MiniMax M2.x refuse a named tool choice; MiniMax splits reasoning", () => {
     for (const model of ["deepseek-reasoner", "deepseek-v4-pro", "deepseek-v5-pro"]) {
       expect(modelProfile("openai_chat", model)).toEqual({ ...DEFAULT, namedToolChoice: false });

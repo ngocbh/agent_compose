@@ -7,7 +7,8 @@
  * `outputFormat`, `messages` and `tools`, in that order, then the provider block merged over them;
  * `think`, `keep_alive`, `logprobs`, `top_logprobs` and `options.*` come only from the block. Every
  * message is sent in place, neither merged nor lifted, with empty fields left out: a system or user
- * message as its text parts joined with `"\n"`, an assistant message as its joined text, its
+ * message as its text parts joined with `"\n"` (a user message's inline JPEG, PNG, GIF or WebP
+ * images in `images` as base64), an assistant message as its joined text, its
  * thinking and its calls (with their ids) in part order, its refusals left out, and each tool
  * result as its own `tool` message carrying the tool's name and the call id. Thinking goes back
  * only from reasoning this route parsed for the same provider, model and account; one record that
@@ -61,11 +62,14 @@ import {
   type ToolSpec,
   Usage,
 } from "../messages.ts";
-import { callId, notIntMessage, tokenCount, usageOrProtocolError, wrongPart } from "./common.ts";
+import { callId, checkMedia, notIntMessage, tokenCount, usageOrProtocolError, wrongPart } from "./common.ts";
 
 /** The protocol id, in `Finish.protocol` and replay records. */
 export const PROTOCOL = "ollama_chat";
-const NO_MEDIA = "the ollama_chat route does not send media parts yet";
+// The image types both of Ollama's engines decode: its MLX runner registers the gif, jpeg, png and
+// webp decoders for every model (mlxrunner/model/media.go), and its llama.cpp runner reads JPEG,
+// PNG and GIF through stb_image and gets WebP converted to PNG first (llm/llama_server.go).
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
 /** A text or reasoning part being streamed. */
 type Prose = { kind: "text" | "reasoning"; text: string };
@@ -127,8 +131,9 @@ export class OllamaChat implements NdjsonProtocol {
    * there is one, `messages`, and `tools` (`[]` with none), then the block merged over them.
    *
    * Every message is sent in place. A system or user message is `{role, content}`, its text parts
-   * joined with `"\n"`; a user message's author is sent as the author wrapper, each tag on its own
-   * line, and the author tag is escaped in user and tool text. An assistant message is
+   * joined with `"\n"`, and a user message's inline images go in `images` as base64, in order; a
+   * user message's author is sent as the author wrapper, each tag on its own line, and the author
+   * tag is escaped in user and tool text. An assistant message is
    * `{role, content, thinking, tool_calls}`: its text parts joined with `"\n"`, its reasoning
    * texts joined with `""`, and each call in part order as `{id, function: {name, arguments}}`,
    * the arguments copied (`{}` for an invalid call); refusal parts are not sent. Reasoning goes
@@ -144,18 +149,17 @@ export class OllamaChat implements NdjsonProtocol {
    * is merged last: its lists and scalars replace yian's, its maps merge into them, and a `null`
    * leaf is not sent.
    *
-   * @throws {TypeError} If a message holds a media part (checked first) or a part its role
-   *   cannot carry.
+   * @throws {TypeError} If a message holds a media part this route can't send (checked first:
+   *   outside a user message, not inline, or not a JPEG, PNG, GIF or WebP image) or a part its
+   *   role cannot carry.
    */
   buildBody(request: Request): JsonObject {
-    if (request.messages.some((message) => message.parts.some((part) => part instanceof MediaPart))) {
-      throw new YianTypeError(NO_MEDIA);
-    }
+    checkMedia(PROTOCOL, request.messages, IMAGE_TYPES);
     const messages: JsonObject[] = [];
     for (const message of request.messages.map((each) => withAuthorWrapper(each))) {
       if (message.role === "tool") messages.push(...message.parts.map(toolMessage));
       else if (message.role === "assistant") messages.push(this.#assistant(message));
-      else messages.push(withContent({ role: message.role }, joinedText(message)));
+      else messages.push(inputMessage(message));
     }
     const body: JsonObject = { model: this.model, stream: true, options: {} };
     if (request.outputFormat !== null) body["format"] = copyJson(request.outputFormat.schema);
@@ -331,17 +335,22 @@ export class OllamaChat implements NdjsonProtocol {
 }
 
 /**
- * Return a system or user message's text parts joined with `"\n"`.
+ * Render a system or user message: its text parts joined with `"\n"` as `content`, and its inline
+ * images' base64 data as `images`, each left out when empty.
  *
- * @throws {TypeError} If the message holds a part that is not text.
+ * @throws {TypeError} If the message holds a part that is neither text nor media.
  */
-function joinedText(message: Message): string {
-  return message.parts
-    .map((part) => {
-      if (!(part instanceof TextPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
-      return part.text;
-    })
-    .join("\n");
+function inputMessage(message: Message): JsonObject {
+  const texts: string[] = [];
+  const images: string[] = [];
+  for (const part of message.parts) {
+    if (part instanceof TextPart) texts.push(part.text);
+    else if (part instanceof MediaPart) images.push(part.data!);
+    else throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));
+  }
+  const rendered = withContent({ role: message.role }, texts.join("\n"));
+  if (images.length > 0) rendered["images"] = images;
+  return rendered;
 }
 
 /**
