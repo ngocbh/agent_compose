@@ -6,7 +6,8 @@
  * lifted to `system`, and a later system message stays in place only where the model accepts
  * it, else it is hoisted to `system` with a warning. An assistant message is sent as its blocks
  * in part order, so a replayed turn goes back as the API sent it; its thinking goes back with its
- * signature to the provider and account that wrote it, from any Claude model. Tool ids the API
+ * signature to the provider and account that wrote it, from any Claude model. A user message's
+ * inline JPEG, PNG, GIF or WebP image is sent as a base64 `image` block. Tool ids the API
  * refuses are hashed to ones it accepts, the same on the call and its result. Tools are sent with
  * their schema as `input_schema`, and a tool choice only with tools. Every call streams.
  *
@@ -63,7 +64,8 @@ import { eventData, notIntMessage, tokenCount, usageOrProtocolError, wrongPart }
 
 /** The protocol id, in `Finish.protocol` and replay records. */
 export const PROTOCOL = "anthropic_messages";
-const NO_MEDIA = "the anthropic_messages route does not send media parts yet";
+// The image types the API takes, sent inline as base64.
+const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const EMPTY_USER = "an empty user message was not sent; Anthropic rejects empty content";
 // The `tool_choice` type for each choice yian names by string.
 const CHOICE_TYPES = { auto: "auto", required: "any", none: "none" } as const;
@@ -190,7 +192,8 @@ export class AnthropicMessages implements SseProtocol {
    * propagates). The final assistant message is stripped at the end, and an empty assistant
    * message is skipped unless it is the final one.
    *
-   * @throws {TypeError} If a message holds a media part or a part its role cannot carry, a
+   * @throws {TypeError} If a message holds a media part this route can't send (outside a user
+   *   message, not inline, or not a JPEG, PNG, GIF or WebP image) or a part its role cannot carry, a
    *   system message must be hoisted when `system` is already set, or a tool's parameters have
    *   a top-level `oneOf` or `anyOf`.
    */
@@ -391,8 +394,8 @@ export class AnthropicMessages implements SseProtocol {
 
   /** Return the `system` field (or `null`) and the rendered turns, as LangChain formats them. */
   #messages(messages: readonly Message[]): [JsonValue | null, JsonObject[]] {
-    if (messages.some((message) => message.parts.some((part) => part instanceof MediaPart))) {
-      throw new YianTypeError(NO_MEDIA);
+    for (const message of messages) {
+      for (const part of message.parts) if (part instanceof MediaPart) checkMedia(part, message.role);
     }
     const turns = merge(messages);
     // A user turn with nothing to send is left out, so an assistant turn before it is final.
@@ -495,8 +498,8 @@ export class AnthropicMessages implements SseProtocol {
 
 /**
  * Merge the conversation into turns: consecutive system messages into one, runs of user and
- * tool messages into one user turn (a text block per user text part, a `tool_result` per tool
- * result, in order). A system, user or tool message without parts adds nothing.
+ * tool messages into one user turn (a block per user text or image part, a `tool_result` per
+ * tool result, in order). A system, user or tool message without parts adds nothing.
  */
 function merge(messages: readonly Message[]): Turn[] {
   const turns: Turn[] = [];
@@ -513,14 +516,42 @@ function merge(messages: readonly Message[]): Turn[] {
       else turns.push({ role: "system", texts });
       continue;
     }
-    const blocks = message.role === "user" ? textsOf(message).map(textBlock) : message.parts.map(toolResult);
+    const blocks = message.role === "user" ? message.parts.map(userBlock) : message.parts.map(toolResult);
     if (last?.role === "user") last.blocks.push(...blocks);
     else turns.push({ role: "user", blocks });
   }
   return turns;
 }
 
-/** Return a system or user message's texts. */
+/**
+ * Refuse a media part this route can't send: one outside a user message, one not given as inline
+ * data, or one of a type the API doesn't take as an image.
+ */
+function checkMedia(part: MediaPart, role: string): void {
+  if (role !== "user") throw new YianTypeError(wrongPart(PROTOCOL, part, role));
+  if (part.data === null) {
+    const given = part.url !== null ? "url" : "file";
+    throw new YianTypeError(
+      `the ${PROTOCOL} route cannot send a media part given by ${given}; it sends inline base64 data only`,
+    );
+  }
+  if (!IMAGE_TYPES.has(part.mime)) {
+    throw new YianTypeError(
+      `the ${PROTOCOL} route cannot send ${part.mime} media; it sends image/jpeg, image/png, image/gif or image/webp`,
+    );
+  }
+}
+
+/** Render a user message's part: a text as a `text` block, an inline image as an `image` block. */
+function userBlock(part: Part): JsonObject {
+  if (part instanceof TextPart) return textBlock(part.text);
+  if (part instanceof MediaPart) {
+    return { type: "image", source: { type: "base64", media_type: part.mime, data: part.data! } };
+  }
+  throw new YianTypeError(wrongPart(PROTOCOL, part, "user"));
+}
+
+/** Return a system message's texts. */
 function textsOf(message: Message): string[] {
   return message.parts.map((part) => {
     if (!(part instanceof TextPart)) throw new YianTypeError(wrongPart(PROTOCOL, part, message.role));

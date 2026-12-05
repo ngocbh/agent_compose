@@ -45,7 +45,12 @@ import {
   SUPPORTED_LLM_PROVIDERS,
 } from "../../src/llm_clients/config.ts";
 import { OPENAI_COMPATIBLE } from "../../src/llm_clients/endpoints.ts";
-import { chatModelFromConfig, chatModelTarget, DEDICATED_PROVIDERS } from "../../src/llm_clients/factory.ts";
+import {
+  chatModelFromConfig,
+  chatModelTakesImages,
+  chatModelTarget,
+  DEDICATED_PROVIDERS,
+} from "../../src/llm_clients/factory.ts";
 import { getKnownModels, getModelOptions, isKnownModel, MODEL_OPTIONS } from "../../src/llm_clients/model_catalog.ts";
 import { listModels, ModelListError } from "../../src/llm_clients/model_list.ts";
 import { ValidationError } from "../../src/llm_clients/provider_blocks.ts";
@@ -305,6 +310,13 @@ test("structured_output reaches the built model and its credential-free target, 
     expect((await build(config)).structuredOutput).toBe(expected);
     expect(chatModelTarget(config, { env }).structuredOutput).toBe(expected);
   }
+});
+
+test("a host can tell whether the model a config builds takes an image, without reading a key", () => {
+  expect(chatModelTakesImages({ provider: "anthropic", model: "claude-sonnet-4-5" }, { env })).toBe(true);
+  expect(chatModelTakesImages({ provider: "openai", model: "gpt-5" }, { env })).toBe(false);
+  expect(chatModelTakesImages({ provider: "anthropic", model: "my-proxy-model" }, { env })).toBe(false);
+  expect(() => chatModelTakesImages({}, { env })).toThrow(RangeError);
 });
 
 test("structured_output takes only native or prompt, and dumps when set", () => {

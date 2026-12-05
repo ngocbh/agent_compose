@@ -24,6 +24,7 @@ import {
   type Secret,
   SubscriptionAuth,
 } from "../llm/auth.ts";
+import { modelProfile } from "../llm/capabilities.ts";
 import { type Embed, type Embedder, type EmbeddingModel, openaiEmbeddings } from "../llm/embeddings.ts";
 import type { ChatModel, StructuredOutput } from "../llm/events.ts";
 import { RouteModel, type WireProtocol } from "../llm/executor.ts";
@@ -694,6 +695,23 @@ export function chatModelTarget(
   const block = protocol === ANTHROPIC_MESSAGES ? validated.blockFor(provider) : null;
   const structuredOutput = validated.structuredOutput ?? "native";
   return { provider, model, protocol, block, subscription, structuredOutput };
+}
+
+/**
+ * Return whether the model `chatModelFromConfig(config)` would build takes an image part, so a
+ * host can refuse an image before it sends one. Only a route whose adapter sends images says
+ * true, and a model yian doesn't know says false. Reads no credential, as `chatModelTarget`.
+ *
+ * Throws as `chatModelTarget` does: `RangeError` if `checkModelConfig` rejects the config, or no
+ * layer sets the provider or its model; a `TypeCheckError` for a record that holds a non-yian
+ * value.
+ */
+export function chatModelTakesImages(
+  config: Readonly<Record<string, unknown>> | LLMConfig,
+  options: { env?: Env; snapshot?: ConnectionSnapshot } = {},
+): boolean {
+  const target = chatModelTarget(config, options);
+  return target.protocol !== null && modelProfile(target.protocol, target.model).imageInput;
 }
 
 /**
